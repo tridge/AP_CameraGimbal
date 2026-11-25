@@ -117,6 +117,10 @@ struct ca_thermal_stream {
     ThermalCodec codec;
     Bytes header;
     std::mutex record_lock;
+    /* The open raw file's name, for the uploader. Its own lock, held only to copy the name: record_lock is held for
+     * as long as the card takes to flush when a recording ends, and the main loop must not wait for that. */
+    std::mutex published_lock;
+    std::string published_path;
     int record_fd = -1;
     ca_card_writer *record_out = nullptr;   // queues Clusters for the card
     bool record_stalled = false;
@@ -384,6 +388,10 @@ static int close_recording(ca_thermal_stream *s)
     s->record_fd = -1;
     s->record_open = false;
     ++s->record_generation;
+    {
+        std::lock_guard<std::mutex> published(s->published_lock); /* after the flush: it is open until then */
+        s->published_path.clear();
+    }
     ca_log("raw thermal recording stopped: %s%s", s->record_path.c_str(),
            result < 0 ? " (flush failed)" : "");
     errno = saved;
@@ -416,8 +424,23 @@ static int open_recording(ca_thermal_stream *s)
     s->record_stalled = false;
     s->record_start = mono_us();
     s->record_epoch = s->record_previous = s->next_record = 0;
+    {
+        std::lock_guard<std::mutex> published(s->published_lock);
+        s->published_path = s->record_path;
+    }
     ca_log("raw thermal recording started: %s (%u fps)", s->record_path.c_str(), s->record_fps);
     return 0;
+}
+
+bool ca_thermal_stream_record_path(ca_thermal_stream *s, char *path, size_t size)
+{
+    if (!path || !size) return false;
+    path[0] = '\0';
+    if (!s) return false;
+    std::lock_guard<std::mutex> guard(s->published_lock); /* not record_lock: see published_path */
+    if (s->published_path.empty() || s->published_path.size() >= size) return false;
+    memcpy(path, s->published_path.c_str(), s->published_path.size() + 1);
+    return true;
 }
 
 int ca_thermal_stream_recording(ca_thermal_stream *s, bool active, const char *video_path)
@@ -720,6 +743,7 @@ int ca_thermal_stream_open(ca_thermal_stream **s,unsigned,bool,const ca_config *
 void ca_thermal_stream_close(ca_thermal_stream *) {}
 int ca_thermal_stream_configure(ca_thermal_stream *,const ca_config *) { return 0; }
 int ca_thermal_stream_recording(ca_thermal_stream *,bool,const char *) { return 0; }
+bool ca_thermal_stream_record_path(ca_thermal_stream *,char *path,size_t size) { if (path && size) path[0]='\0'; return false; }
 int ca_thermal_stream_capture(ca_thermal_stream *,const char *,const ca_survey_request &,ca_survey_result &,const std::atomic<uint64_t> &) { errno=ENOTSUP; return -1; }
 void ca_thermal_stream_publish(ca_thermal_stream *,const uint16_t *,const timespec *,uint8_t,bool) {}
 void ca_thermal_stream_source_timeout(ca_thermal_stream *, unsigned) {}
