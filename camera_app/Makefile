@@ -1243,3 +1243,15 @@ detection-test: build/tests/test_detection
 	./$< tests/detection_golden.hex
 
 test: detection-test
+
+# Mbed TLS (the modules/mbedtls submodule) for the cloud uploader, built for
+# this target's compiler into build/<target>/mbedtls, and for the host
+# (tests, SITL) into build/host/mbedtls.
+MBEDTLS_DIR := build/$(CAMERA_BACKEND)/mbedtls
+.PHONY: mbedtls mbedtls-host
+mbedtls:
+	$(call progress,Building Mbed TLS for $(CAMERA_BACKEND))
+	../tools/build_mbedtls.sh $(MBEDTLS_DIR) '$(CROSS_COMPILE)'
+mbedtls-host:
+	$(call progress,Building Mbed TLS for the host)
+	../tools/build_mbedtls.sh build/host/mbedtls ''
