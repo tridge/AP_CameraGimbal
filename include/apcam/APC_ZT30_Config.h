@@ -13,6 +13,7 @@ public:
             !strcmp(s, "image") || !strcmp(s,"survey") || !strcmp(s,"calibration")) return true;
         if (!strcmp(s,"detect")) return APCAM_HAVE_RAW_THERMAL;
         if(!strcmp(s,"overlay"))return true;
+        if(!strcmp(s,"upload"))return true; /* the section exists only in builds with cloud upload */
         if (!strcmp(s,"stream.main") || !strcmp(s,"recording")) return true;
         if (!strcmp(s,"stream.sub")) return true;
         if (!strcmp(s,"mavlink") || !strcmp(s,"network") || !strcmp(s,"support_proxy")) return true;

@@ -49,13 +49,20 @@ int Recording::set(bool active) {
         for(unsigned i=0;i<2;i++) { (void)ca_mp4_close(writers[i]);writers[i]=nullptr;(void)unlink(paths[i].c_str()); }
         errno=saved;return -1;
     }
-    waiting[0]=waiting[1]=true;enabled.store(true);
+    waiting[0]=waiting[1]=true;files_open_flag.store(true);enabled.store(true);
     ca_log("ZT30 recording started: %s",paths[0].c_str());return 0;
 }
+const char *Recording::path_at(unsigned index) const {
+    if(!files_open())return nullptr;
+    if(index<2)return paths[index].empty()?nullptr:paths[index].c_str();
+    return index==2 && ca_thermal_stream_record_path(raw,raw_path,sizeof(raw_path))?raw_path:nullptr;
+}
 int Recording::stop_locked() {
-    enabled.store(false);int result=0;
+    enabled.store(false);int result=0; // frames arriving meanwhile return at once; a slow card does not stall the encoder
     if(ca_thermal_stream_recording(raw,false,paths[0].c_str()))result=-1;
     for(auto &writer:writers)if(writer) { if(ca_mp4_close(writer))result=-1;writer=nullptr; }
+    // The uploader leaves the recording's files alone until they are closed, and a slow card can take a while to flush.
+    files_open_flag.store(false);
     ca_log("ZT30 recording stopped%s",result?" with an I/O error":"");
     return result;
 }
