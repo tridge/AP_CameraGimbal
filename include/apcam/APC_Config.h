@@ -207,6 +207,19 @@ private:
 #endif
 
     inline static constexpr ca_config_option vpn_options[] = {{"zerotier", CA_VPN_ZEROTIER}};
+#if APCAM_HAVE_UPLOAD
+    inline static constexpr ca_config_option upload_service_options[] = {
+        {"gdrive", CA_UPLOAD_SERVICE_GDRIVE}, {"dropbox", CA_UPLOAD_SERVICE_DROPBOX},
+    };
+    inline static constexpr ca_config_option upload_what_options[] = {
+        {"photos", CA_UPLOAD_WHAT_PHOTOS}, {"recordings", CA_UPLOAD_WHAT_RECORDINGS},
+        {"both", CA_UPLOAD_WHAT_BOTH},
+    };
+    inline static constexpr ca_config_option upload_after_options[] = {
+        {"keep", CA_UPLOAD_AFTER_KEEP}, {"delete", CA_UPLOAD_AFTER_DELETE},
+        {"delete_when_low", CA_UPLOAD_AFTER_DELETE_WHEN_LOW},
+    };
+#endif
 
     inline static constexpr Field _fields[] = {
         {"video", "telemetry", Kind::Enum, offsetof(ca_config, video_telemetry_format),
@@ -472,6 +485,27 @@ private:
 #if APCAM_HAVE_THERMAL || APCAM_HAVE_RAW_THERMAL
         {"thermal", "record_fps", Kind::Uint, offsetof(struct ca_config, raw_record_fps),
          sizeof(((struct ca_config *)0)->raw_record_fps), NULL, 0U, 0, 25, "RAW_RECORD_FPS"},
+#endif
+#if APCAM_HAVE_UPLOAD
+        {"upload", "enable", Kind::Bool, offsetof(struct ca_config, upload_enable),
+         sizeof(((struct ca_config *)0)->upload_enable), NULL, 0U, 0, 1, NULL},
+        {"upload", "service", Kind::Enum, offsetof(struct ca_config, upload_service),
+         sizeof(((struct ca_config *)0)->upload_service), upload_service_options,
+         sizeof(upload_service_options) / sizeof(upload_service_options[0]), 0, 0, NULL},
+        {"upload", "folder", Kind::String, offsetof(struct ca_config, upload_folder),
+         sizeof(((struct ca_config *)0)->upload_folder), NULL, 0U, 0, APCAM_UPLOAD_FOLDER_SIZE - 1, NULL},
+        {"upload", "what", Kind::Enum, offsetof(struct ca_config, upload_what),
+         sizeof(((struct ca_config *)0)->upload_what), upload_what_options,
+         sizeof(upload_what_options) / sizeof(upload_what_options[0]), 0, 0, NULL},
+        {"upload", "after_upload", Kind::Enum, offsetof(struct ca_config, upload_after),
+         sizeof(((struct ca_config *)0)->upload_after), upload_after_options,
+         sizeof(upload_after_options) / sizeof(upload_after_options[0]), 0, 0, NULL},
+        {"upload", "low_space_percent", Kind::Uint, offsetof(struct ca_config, upload_low_space_percent),
+         sizeof(((struct ca_config *)0)->upload_low_space_percent), NULL, 0U, 1, 90, NULL},
+        {"upload", "bandwidth_kib_s", Kind::Uint, offsetof(struct ca_config, upload_bandwidth_kib_s),
+         sizeof(((struct ca_config *)0)->upload_bandwidth_kib_s), NULL, 0U, 0, 1000000, NULL},
+        {"upload", "scan_minutes", Kind::Uint, offsetof(struct ca_config, upload_scan_minutes),
+         sizeof(((struct ca_config *)0)->upload_scan_minutes), NULL, 0U, 1, 1440, NULL},
 #endif
     };
 

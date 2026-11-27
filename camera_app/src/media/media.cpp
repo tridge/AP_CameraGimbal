@@ -521,8 +521,12 @@ void ca_media_periodic(struct ca_media *media)
 }
 bool APC_Media::recording() const
 { return _backend && _backend->recording(); }
+bool APC_Media::recording_files_open() const
+{ return _backend && _backend->recording_files_open(); }
 const char * APC_Media::recording_path() const
 { return _backend ? _backend->recording_path() : NULL; }
+const char * APC_Media::recording_path_at(unsigned index) const
+{ return _backend ? _backend->recording_path_at(index) : NULL; }
 int APC_Media::set_zoom(float zoom)
 {
     REQUIRE_IMPL;
@@ -759,9 +763,17 @@ bool ca_media_recording(const struct ca_media *media)
 {
     return media ? media->recording() : (false);
 }
+bool ca_media_recording_files_open(const struct ca_media *media)
+{
+    return media ? media->recording_files_open() : (false);
+}
 const char * ca_media_recording_path(const struct ca_media *media)
 {
     return media ? media->recording_path() : (nullptr);
+}
+const char * ca_media_recording_path_at(const struct ca_media *media, unsigned index)
+{
+    return media ? media->recording_path_at(index) : (nullptr);
 }
 int ca_media_set_zoom(struct ca_media *media, float zoom)
 {

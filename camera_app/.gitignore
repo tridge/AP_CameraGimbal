@@ -38,3 +38,7 @@ tests/test_exposure
 tests/test_exposure_native
 tests/test_manual_control
 tests/test_thermal_confirm
+tests/test_uploader
+tests/test_https
+tests/test_gdrive
+tests/test_dropbox

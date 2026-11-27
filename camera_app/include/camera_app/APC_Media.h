@@ -21,7 +21,9 @@ public:
     void periodic(uint64_t now_ms);
     int set_recording(bool active);
     bool recording() const;
+    bool recording_files_open() const;
     const char * recording_path() const;
+    const char * recording_path_at(unsigned index) const;
     int set_zoom(float zoom);
     float zoom() const;
     int set_lens_zoom(enum ca_media_lens lens, float zoom);
