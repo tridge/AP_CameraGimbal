@@ -1178,3 +1178,7 @@ thermal-detect-test: build/tests/test_thermal_detect
 	./$<
 
 test: thermal-detect-test
+
+build/thermal_detect_replay: tools/thermal_detect_replay.cpp $(THERMAL_DETECT_CORE)
+	@mkdir -p $(@D)
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) $(filter %.cpp,$^) -o $@
