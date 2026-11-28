@@ -687,6 +687,21 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `IMG_METERING` | `image.metering` | 0 average, 1 center, 2 spot |
 | `IMG_WHITE_BAL` | `image.white_balance` | 0 auto, 1 daylight, 2 cloudy, 3 fluorescent, 4 incandescent |
 
+Detection (cameras with raw thermal only; all apply immediately). See
+[thermal hotspot detection](../docs/thermal-detection.md) for the method and the
+`DATA96` report format:
+
+| MAVLink name | INI setting | Values |
+| --- | --- | --- |
+| `DET_ENABLE` | `detect.enable` | 0 disabled (default), 1 run the thermal hotspot detector |
+| `DET_GAP` | `detect.gap` | 4–200: gap threshold in steps of 0.25 °C; default 32 (8 °C) |
+| `DET_ALLOW` | `detect.allow` | Stray pixel allowance: 0 fixed, 1 capped (default), 2 square root, 3 fixed then square root, 4 proportional |
+| `DET_RATE_HZ` | `detect.rate_hz` | 1–25 thermal frames scanned per second; default 5 |
+| `DET_CONFIRM_MS` | `detect.confirm_ms` | 0–10000 ms to wait for a second detection; 0 (default) reports the first |
+| `DET_LOST_MS` | `detect.lost_ms` | 1000–60000 ms without a detection before an object is lost; default 3000 |
+| `DET_RADIUS_M` | `detect.radius_m` | 1–500 m: closer detections are one object; default 20 |
+| `DET_LOG` | `detect.log` | 0 disabled (default), 1 log every scan score to the BIN log |
+
 For the resolution parameters, MT11 and A8 support values 0, 1 and 2;
 ZR10 supports 0, 1 and 3. Z1-Mini supports only 1 for streaming and 1 or 2
 for recording. MT11 thermal output remains 720p regardless of these RGB settings.
