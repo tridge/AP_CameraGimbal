@@ -85,6 +85,7 @@
     stopSoftware();
     if (retry !== null) { window.clearTimeout(retry); retry = null; }
     startedAt = performance.now();
+    video.playbackRate = 1;
     status.textContent = L.connecting;
     const path = '/video' + (Number(stream.value) + 1);
     const rtsp = document.getElementById('live-rtsp');
@@ -118,7 +119,11 @@
     if (performance.now() - startedAt < 5000) return; // let a new decoder settle
     const last = video.buffered.length - 1;
     const end = video.buffered.end(last);
-    if (end - video.currentTime > 1.5) start();
+    const lead = end - video.currentTime;
+    // Drain short bursts in place. Reconnecting over a VPN costs a handshake
+    // and a fresh keyframe, which can take longer than the burst itself.
+    if (lead > 3) start();
+    else video.playbackRate = lead > 0.8 ? 1.25 : 1;
   };
   window.setInterval(catchUp, 250);
   try {
