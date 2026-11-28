@@ -671,6 +671,12 @@ static const struct option survey_lenses[] = {
     {"zoom", S_SURV_ZOOM},
 #endif
 };
+#if APCAM_HAVE_RAW_THERMAL
+static const struct option detect_allows[] = {
+    {"fixed", S_DET_ALLOW_FIXED}, {"capped", S_DET_ALLOW_CAPPED}, {"root", S_DET_ALLOW_ROOT},
+    {"fixed_root", S_DET_ALLOW_FIXED_ROOT}, {"proportional", S_DET_ALLOW_PROPORTIONAL},
+};
+#endif
 /* Suggested gimbal links: Raspberry Pi serial ports, then the usual
  * flight-controller serial passthrough address. */
 static const char *const UART_DEVICE_OVERRIDE_CHOICES[] = {
@@ -859,15 +865,36 @@ static const struct parameter replacement_parameters[] = {
     {"survey_terrain_tol", "survey", "terrain_tol", S_SURV_TERRAIN_TOL, S_SURV_TERRAIN_TOL_HELP, PARAM_INTEGER, 1, 100, 1, NULL, 0},
     {"survey_min_speed", "survey", "min_speed", S_SURV_MIN_SPEED, S_SURV_MIN_SPEED_HELP, PARAM_INTEGER, 1, 30, 1, NULL, 0},
     {"survey_turn_deg", "survey", "turn_deg", S_SURV_TURN_DEG, S_SURV_TURN_DEG_HELP, PARAM_INTEGER, 5, 45, 1, NULL, 0},
+#if APCAM_HAVE_RAW_THERMAL
+    {"detect_enable", "detect", "enable", S_DET_ENABLE, S_DET_ENABLE_HELP, PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
+    {"detect_gap", "detect", "gap", S_DET_GAP, S_DET_GAP_HELP, PARAM_INTEGER, 4, 200, 1, NULL, 0},
+    {"detect_allow", "detect", "allow", S_DET_ALLOW, S_DET_ALLOW_HELP,
+     PARAM_ENUM, 0, 0, 0, detect_allows, sizeof(detect_allows)/sizeof(detect_allows[0])},
+    {"detect_rate_hz", "detect", "rate_hz", S_DET_RATE_HZ, S_DET_RATE_HZ_HELP, PARAM_INTEGER, 1, 25, 1, NULL, 0},
+    {"detect_confirm_ms", "detect", "confirm_ms", S_DET_CONFIRM_MS, S_DET_CONFIRM_MS_HELP, PARAM_INTEGER, 0, 10000, 1, NULL, 0},
+    {"detect_lost_ms", "detect", "lost_ms", S_DET_LOST_MS, S_DET_LOST_MS_HELP, PARAM_INTEGER, 1000, 60000, 1, NULL, 0},
+    {"detect_radius_m", "detect", "radius_m", S_DET_RADIUS_M, S_DET_RADIUS_M_HELP, PARAM_INTEGER, 1, 500, 1, NULL, 0},
+    {"detect_log", "detect", "log", S_DET_LOG, S_DET_LOG_HELP, PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
+#endif
 };
 
-enum parameter_tab { TAB_SYSTEM, TAB_NETWORK, TAB_VIDEO, TAB_PROXY, TAB_SURVEY, TAB_COUNT };
+// TAB_DETECT exists only with raw thermal, so other targets emit no empty tab.
+enum parameter_tab {
+    TAB_SYSTEM, TAB_NETWORK, TAB_VIDEO, TAB_PROXY, TAB_SURVEY,
+#if APCAM_HAVE_RAW_THERMAL
+    TAB_DETECT,
+#endif
+    TAB_COUNT
+};
 static const struct {
     const char *name;
     enum string_id label;
 } parameter_tabs[TAB_COUNT] = {
     {"system", S_PARAMS_SYSTEM}, {"network", S_PARAMS_NETWORK},
     {"video", S_PARAMS_VIDEO}, {"supportproxy", S_PARAMS_PROXY}, {"survey", S_PARAMS_SURVEY},
+#if APCAM_HAVE_RAW_THERMAL
+    {"detection", S_PARAMS_DETECT},
+#endif
 };
 
 static enum parameter_tab parameter_tab(const struct parameter *p)
@@ -876,6 +903,9 @@ static enum parameter_tab parameter_tab(const struct parameter *p)
         !strcmp(p->form_name, "mavlink_tcp_port") || !strcmp(p->form_name, "mavlink_udp_port"))
         return TAB_NETWORK;
     if (!strcmp(p->section, "survey")) return TAB_SURVEY;
+#if APCAM_HAVE_RAW_THERMAL
+    if (!strcmp(p->section, "detect")) return TAB_DETECT;
+#endif
     if (!strcmp(p->section, "support_proxy")) return TAB_PROXY;
     if (!strcmp(p->section, "video") || !strcmp(p->section, "capture") || !strcmp(p->section, "recording") ||
         !strncmp(p->section, "stream.", 7) || !strcmp(p->section, "image") ||
@@ -931,6 +961,9 @@ static const char *replacement_defaults[] = {
     "",
 #endif
     "both", "rows", APCAM_HAVE_THERMAL ? "thermal" : "wide", "50", "50", "50", "0", "1", "100", "1200", "200", "100", "100", "3000", "500", "25", "5", "15",
+#if APCAM_HAVE_RAW_THERMAL
+    "false", "32", "capped", "5", "0", "3000", "20", "false",
+#endif
 };
 
 
@@ -7980,7 +8013,7 @@ static void handle_request(int fd, const char *peer)
                 send_page(fd, error, true);
             }
         } else if (strcmp(request.path, "/parameters") == 0) {
-            struct ini_update updates[80] = {};
+            struct ini_update updates[sizeof(replacement_parameters) / sizeof(replacement_parameters[0])] = {};
             enum camera_kind kind = configuration_camera_kind();
             size_t update_count = 0;
             size_t old_length = 0;

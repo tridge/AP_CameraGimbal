@@ -85,7 +85,7 @@ int main()
             !strcmp(p.section,"image") || !strcmp(p.section,"stream.main") || !strcmp(p.section,"stream.sub") ||
             !strcmp(p.form_name,"thermal_palette") || !strcmp(p.form_name,"thermal_hfov_cd") ||
             !strcmp(p.form_name,"osd_thermal_fov") ||
-            !strcmp(p.section,"recording") || !strcmp(p.section,"survey") ||
+            !strcmp(p.section,"recording") || !strcmp(p.section,"survey") || !strcmp(p.section,"detect") ||
             !strcmp(p.form_name,"position_targeting") || !strcmp(p.form_name,"tracking_method") ||
             !strcmp(p.section,"network") || !strcmp(p.form_name,"osd_cross") || !strcmp(p.form_name,"osd_recording")) { if(!parameter_shown(&p)) fprintf(stderr,"Unexpectedly hidden: %s [%s] %s\n",p.form_name,p.section,p.key); assert(parameter_shown(&p)); }
     }
@@ -134,6 +134,12 @@ int main()
     int scope = ca_config_param_find("PHOTO_SCOPE"); assert(scope >= 0);
     assert(ca_config_param_save(&loaded, REPLACEMENT_CONFIG_PATH, scope, CA_PHOTO_SCOPE_THERMAL) == 0);
     assert(loaded.photo_scope == CA_PHOTO_SCOPE_THERMAL);
+    unsigned detect_shown = 0;
+    for (const auto &p : replacement_parameters) detect_shown += !strcmp(p.section, "detect") && parameter_shown(&p);
+    assert(detect_shown == 8 && TAB_DETECT == TAB_SURVEY + 1 && !strcmp(parameter_tabs[TAB_DETECT].name, "detection"));
+    int gap = ca_config_param_find("DET_GAP"); assert(gap >= 0);
+    assert(loaded.detect.gap == 32 && ca_config_param_save(&loaded, REPLACEMENT_CONFIG_PATH, gap, 40) == 0);
+    assert(loaded.detect.gap == 40 && contents(REPLACEMENT_CONFIG_PATH).find("[detect]") != std::string::npos);
     int rate = ca_config_param_find("RAW_STREAM_FPS"); assert(rate >= 0);
     assert(ca_config_param_save(&loaded, REPLACEMENT_CONFIG_PATH, rate, 7) == 0);
     assert(loaded.raw_stream_fps == 7);
@@ -161,7 +167,8 @@ int main()
     }
     for (const char *name : {"PHOTO_SCOPE","RAW_STREAM_FPS","RAW_RECORD_FPS","LOG_DISARMED",
                              "REC_AUTOSTART","REC_RESOLUTION","VIDEO_MAIN_RES","VIDEO_MAIN_CODEC",
-                             "VIDEO_SUB_RES","VIDEO_SUB_CODEC","THERMAL_HFOV_CD","OSD_THERMAL_FOV","MAV_POS_TARGET","TRACK_METHOD","OSD_CROSS","OSD_RECORD","SURV_LENS","SURV_PATTERN","SURV_OVERLAP"}) {
+                             "VIDEO_SUB_RES","VIDEO_SUB_CODEC","THERMAL_HFOV_CD","OSD_THERMAL_FOV","MAV_POS_TARGET","TRACK_METHOD","OSD_CROSS","OSD_RECORD","SURV_LENS","SURV_PATTERN","SURV_OVERLAP",
+                             "DET_ENABLE","DET_GAP","DET_ALLOW","DET_RATE_HZ","DET_CONFIRM_MS","DET_LOST_MS","DET_RADIUS_M","DET_LOG"}) {
         int index = ca_camera_param_find(name); assert(index >= 0);
         ca_camera_parameter parameter;
         assert(ca_camera_param_info(index, &parameter));

@@ -109,6 +109,8 @@ try:
     assert values["video_telemetry"] == "misb", values
     assert "network_video1_uri" in values, sorted(values)
     assert "network_capture" in values
+    # No raw thermal: neither the Detection tab, its panel nor its fields.
+    assert "tab-detection" not in page and "parameters-detection" not in page and "detect_" not in page
     for hidden in ("network_interface", "network_primary_address",
                    "network_secondary_address", "network_gateway"):
         assert hidden not in values, hidden

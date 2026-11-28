@@ -226,6 +226,28 @@ enum string_id {
     S_SURV_MIN_SPEED_HELP,
     S_SURV_TURN_DEG,
     S_SURV_TURN_DEG_HELP,
+    S_PARAMS_DETECT,
+    S_DET_ENABLE,
+    S_DET_ENABLE_HELP,
+    S_DET_GAP,
+    S_DET_GAP_HELP,
+    S_DET_ALLOW,
+    S_DET_ALLOW_HELP,
+    S_DET_ALLOW_FIXED,
+    S_DET_ALLOW_CAPPED,
+    S_DET_ALLOW_ROOT,
+    S_DET_ALLOW_FIXED_ROOT,
+    S_DET_ALLOW_PROPORTIONAL,
+    S_DET_RATE_HZ,
+    S_DET_RATE_HZ_HELP,
+    S_DET_CONFIRM_MS,
+    S_DET_CONFIRM_MS_HELP,
+    S_DET_LOST_MS,
+    S_DET_LOST_MS_HELP,
+    S_DET_RADIUS_M,
+    S_DET_RADIUS_M_HELP,
+    S_DET_LOG,
+    S_DET_LOG_HELP,
     S_P_RAW_STREAM_FPS,
     S_H_RAW_STREAM_FPS,
     S_P_RAW_RECORD_FPS,
@@ -919,6 +941,28 @@ static constexpr Translations translations = [] {
     result[S_SURV_MIN_SPEED_HELP] = {"Wait below this speed; resume 2 m/s above it after a straight-flight settling period.", "Wait below this speed; resume 2 m/s above it after a straight-flight settling period.", "Wait below this speed; resume 2 m/s above it after a straight-flight settling period."};
     result[S_SURV_TURN_DEG] = {"Turn threshold (deg)", "Turn threshold (deg)", "Turn threshold (deg)"};
     result[S_SURV_TURN_DEG_HELP] = {"Start a new ground grid after course changes this far from the current leg.", "Start a new ground grid after course changes this far from the current leg.", "Start a new ground grid after course changes this far from the current leg."};
+    result[S_PARAMS_DETECT] = {"Detection", "检测", "検出"};
+    result[S_DET_ENABLE] = {"Enable detection", "启用检测", "検出を有効化"};
+    result[S_DET_ENABLE_HELP] = {"Run the thermal hotspot detector on raw thermal frames.", "对原始热成像帧运行热点检测器。", "生サーマルフレームで熱源検出を実行します。"};
+    result[S_DET_GAP] = {"Gap threshold", "间隔阈值", "ギャップしきい値"};
+    result[S_DET_GAP_HELP] = {"Smallest temperature gap between a heat source and its background, in steps of 0.25 °C (32 = 8 °C).", "热源与背景之间的最小温差，步长 0.25 °C（32 = 8 °C）。", "熱源と背景の最小温度差。0.25 °C 刻み（32 = 8 °C）。"};
+    result[S_DET_ALLOW] = {"Stray pixel allowance", "杂散像素容许量", "孤立ピクセル許容数"};
+    result[S_DET_ALLOW_HELP] = {"How many stray pixels the gap may contain: fixed (6), capped (up to 64, default), square root, fixed then square root, or proportional to the source size.", "间隔内允许的杂散像素数：固定 (6)、封顶（最多 64，默认）、平方根、先固定后平方根，或与热源大小成比例。", "ギャップ内に許容する孤立ピクセル数：固定 (6)、上限付き（最大 64、初期値）、平方根、固定後に平方根、または熱源サイズに比例。"};
+    result[S_DET_ALLOW_FIXED] = {"Fixed", "固定", "固定"};
+    result[S_DET_ALLOW_CAPPED] = {"Capped", "封顶", "上限付き"};
+    result[S_DET_ALLOW_ROOT] = {"Square root", "平方根", "平方根"};
+    result[S_DET_ALLOW_FIXED_ROOT] = {"Fixed then square root", "先固定后平方根", "固定後に平方根"};
+    result[S_DET_ALLOW_PROPORTIONAL] = {"Proportional", "按比例", "比例"};
+    result[S_DET_RATE_HZ] = {"Scan rate (Hz)", "扫描速率 (Hz)", "スキャンレート (Hz)"};
+    result[S_DET_RATE_HZ_HELP] = {"Thermal frames scanned per second.", "每秒扫描的热成像帧数。", "1 秒あたりにスキャンするサーマルフレーム数。"};
+    result[S_DET_CONFIRM_MS] = {"Confirm time (ms)", "确认时间 (ms)", "確認時間 (ms)"};
+    result[S_DET_CONFIRM_MS_HELP] = {"Report an object only after a second detection within this time. 0 reports the first detection.", "仅在此时间内再次检测到时才报告目标。0 表示首次检测即报告。", "この時間内に 2 回目の検出があった場合のみ対象を報告します。0 は最初の検出で報告します。"};
+    result[S_DET_LOST_MS] = {"Lost time (ms)", "丢失时间 (ms)", "ロスト時間 (ms)"};
+    result[S_DET_LOST_MS_HELP] = {"An object not detected for this long is reported as lost.", "超过此时间未检测到的目标将报告为丢失。", "この時間検出されない対象はロストとして報告されます。"};
+    result[S_DET_RADIUS_M] = {"Object radius (m)", "目标半径 (m)", "対象半径 (m)"};
+    result[S_DET_RADIUS_M_HELP] = {"Detections closer together than this on the ground are treated as one object.", "地面上间距小于此值的检测结果视为同一目标。", "地上でこの距離より近い検出は同一の対象として扱います。"};
+    result[S_DET_LOG] = {"Log scan scores", "记录扫描分数", "スキャンスコアを記録"};
+    result[S_DET_LOG_HELP] = {"Write the score of every scanned frame to the BIN log.", "将每个扫描帧的分数写入 BIN 日志。", "スキャンした各フレームのスコアを BIN ログに書き込みます。"};
     result[S_P_RAW_STREAM_FPS] = {"Raw thermal streaming rate (fps)", "原始热成像流帧率 (fps)", "生サーマル配信レート (fps)"};
     result[S_H_RAW_STREAM_FPS] = {"1–25 fps; default 5. Applies immediately. Slow connections receive fewer frames; every delivered frame remains lossless.", "1–25 fps，默认 5，立即生效。低速连接会跳帧，但保留每帧的全部数据。", "1～25 fps、初期値5。即時反映。低速回線ではフレームを間引きますが、各フレームは可逆圧縮です。"};
     result[S_P_RAW_RECORD_FPS] = {"Raw thermal recording rate (fps)", "原始热成像录像帧率 (fps)", "生サーマル録画レート (fps)"};

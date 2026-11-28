@@ -269,6 +269,22 @@
 })();
 
 (() => {
+  const gap = document.getElementById('detect_gap');
+  if (!gap) return;
+  // DET_GAP is in steps of 0.25 °C.
+  const degrees = document.createElement('output');
+  degrees.id = 'detect-gap-degrees';
+  degrees.className = 'help';
+  degrees.style.display = 'block';
+  gap.after(degrees);
+  function update() {
+    degrees.textContent = /^[0-9]+$/.test(gap.value) ? `= ${(Number(gap.value) * 0.25).toFixed(2)} °C` : '';
+  }
+  gap.addEventListener('input', update);
+  update();
+})();
+
+(() => {
   const output = document.getElementById('vpn-status');
   if (!output) return;
   async function refreshVPN() {

@@ -711,6 +711,10 @@ try:
         assert re.search(rb'<input[^>]*name="' + name + rb'"[^>]*value="0"', body)
     assert b'name="position_targeting"' in body
     assert b'name="osd_cross"' in body and b'name="osd_thermal_fov"' in body
+    assert b'id=tab-survey aria-controls=parameters-survey aria-selected=false tabindex=-1>Survey</button>' \
+           b'<button type=button role=tab id=tab-detection aria-controls=parameters-detection' in body
+    assert b'name="detect_gap" id="detect_gap" type=number min="4" max="200" step="1" value="32"' in body
+    assert b'<option value="capped" selected>Capped</option>' in body
     assert b'value="true" selected' in body
     assert b'name="uart_protocol"' not in body
     assert b'The external UART is handled by the gimbal controller.' in body
@@ -725,6 +729,8 @@ try:
         "survey_dwell_ms": "1200", "survey_settle_ms": "200", "survey_error_cd": "100",
         "survey_rate_cd": "100", "survey_terrain_ms": "3000", "survey_terrain_m": "500",
         "survey_terrain_tol": "25", "survey_min_speed": "5", "survey_turn_deg": "15", "survey_aim": "rows",
+        "detect_enable": "true", "detect_gap": "40", "detect_allow": "fixed_root", "detect_rate_hz": "5",
+        "detect_confirm_ms": "0", "detect_lost_ms": "3000", "detect_radius_m": "20", "detect_log": "false",
         "timezone": "Asia/Kathmandu",
         "photo_scope": "all",
         "orientation": "auto",
@@ -821,6 +827,8 @@ try:
     assert 'autorecord = while_armed' in saved_config
     assert 'stream_fps = 8' in saved_config
     assert 'record_fps = 3' in saved_config
+    assert '[detect]' in saved_config and 'enable = true' in saved_config and 'gap = 40' in saved_config
+    assert 'allow = fixed_root' in saved_config and 'radius_m = 20' in saved_config
     assert 'alias = main.264' in saved_config and 'alias = ""' in saved_config
     assert "retained from an installation" in saved_config
     status, body, _ = request("GET", "/parameters", "initial-password")
