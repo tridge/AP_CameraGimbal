@@ -25,6 +25,8 @@
 #include "camera_app/targeting.h"
 #include "camera_app/tracking_rate.h"
 #include "camera_app/survey.h"
+#include "camera_app/detection.h"
+#include "camera_app/thermal_detector.h"
 #include "camera_app/telemetry_time.h"
 #include "camera_app/thermal_stream.h"
 #include "camera_app/video_fov.h"
@@ -139,6 +141,7 @@ struct ca_mavlink_server {
     uint8_t autopilot_component_id;
     uint8_t camera_mode;
     struct survey_runtime *survey;
+    struct detect_runtime *detect;
     bool stream_enabled[APCAM_NUM_STREAMS];
     bool misb_stream_enabled[APCAM_NUM_STREAMS];
 #if APCAM_HAVE_THERMAL_RANGE
@@ -2421,7 +2424,8 @@ static bool live_config_parameter(size_t index)
                     !strcmp(name,"RAW_STREAM_FPS") || !strcmp(name,"RAW_RECORD_FPS") ||
                     !strcmp(name,"LOG_DISARMED") || !strcmp(name,"REC_AUTOSTART") ||
                     !strncmp(name,"SURV_",5) || !strcmp(name,"OSD_CROSS") || !strcmp(name,"OSD_RECORD") ||
-                    !strcmp(name,"MAV_POS_TARGET") || !strcmp(name,"TRACK_METHOD") || !strcmp(name,"THERMAL_PALETTE") || !strcmp(name,"THERMAL_HFOV_CD") || !strcmp(name,"OSD_THERMAL_FOV"));
+                    !strcmp(name,"MAV_POS_TARGET") || !strcmp(name,"TRACK_METHOD") || !strcmp(name,"THERMAL_PALETTE") || !strcmp(name,"THERMAL_HFOV_CD") || !strcmp(name,"OSD_THERMAL_FOV") ||
+                    !strncmp(name,"DET_",4));
 #else
     const char *name = ca_config_param_name(index);
     if (strcmp(name, "VIDEO_META_FMT") == 0) return false;
@@ -3376,6 +3380,7 @@ static int read_uart(struct ca_mavlink_server *server)
 
 #include "apcam/survey_runtime.h"
 #include "survey_server.inc"
+#include "detect_server.inc"
 
 static uint8_t survey_capture_start(ca_mavlink_server *s,int32_t count,float interval)
 {
@@ -3450,6 +3455,10 @@ int ca_mavlink_server_open(struct ca_mavlink_server **result,
     ca_terrain_start(terrain_directory.c_str());
     }
     if(!server->survey) goto fail;
+#if APCAM_HAVE_RAW_THERMAL
+    server->detect=new(std::nothrow) detect_runtime;
+    if(!server->detect) goto fail;
+#endif
     server->survey->session=realtime_us();
     { char path[4096]; snprintf(path,sizeof(path),"%s.survey.command",server->config_path); unlink(path); }
     server->camera_mode = APCAM_HAVE_PHOTO ? 0 : 1;
@@ -3634,6 +3643,10 @@ void ca_mavlink_server_periodic(struct ca_mavlink_server *server)
     }
     ca_metadata_record_sample(now);
     update_survey(server, now);
+#if APCAM_HAVE_RAW_THERMAL
+    // a fresh time: a settings reload above can stall for seconds, and stale scans must be seen as stale
+    update_detection(server, monotonic_ms());
+#endif
     update_target_location(server, now);
     update_zoom(server, now);
     if (server->captures_remaining != 0 && now >= server->next_capture_ms) {
@@ -3689,5 +3702,8 @@ void ca_mavlink_server_close(struct ca_mavlink_server *server)
     ca_camera_ftp_close(&server->ftp);
     ca_terrain_stop();
     delete server->survey;
+#if APCAM_HAVE_RAW_THERMAL
+    delete server->detect;
+#endif
     free(server);
 }
