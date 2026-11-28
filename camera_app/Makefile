@@ -169,6 +169,13 @@ COMMON_SOURCES := $(if $(filter z1mini,$(CAMERA_BACKEND)),src/protocol/xfrobot_s
 	src/recording/metadata.cpp \
 	src/recording/video_metadata.cpp $(MISB_SOURCES) \
 	$(CONTROL_DIR)/control.cpp
+
+ifneq ($(filter mt11 zt30,$(CAMERA_BACKEND)),)
+ifneq ($(ZT30_RAM_BUILD),1)
+COMMON_SOURCES += src/media/thermal_detect.cpp
+endif
+endif
+
 OBJECTS := $(COMMON_SOURCES:.cpp=.o) build/mt11_media.o build/mt11_overlay.o build/mt11_pipeline.o \
 	build/mt11_e5739.o build/mt11_thermal.o build/mt11_isp.o \
 	build/raw_thermal_server.o \
@@ -1160,3 +1167,14 @@ build/tests/test_stream_layout: tests/test_stream_layout.cpp src/protocol/mavlin
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -lpthread -lm
 
 test: stream-layout-test
+
+THERMAL_DETECT_CORE := src/media/thermal_detect.cpp include/camera_app/thermal_detect.h
+build/tests/test_thermal_detect: tests/test_thermal_detect.cpp $(THERMAL_DETECT_CORE)
+	@mkdir -p $(@D)
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) $(filter %.cpp,$^) -o $@
+
+.PHONY: thermal-detect-test
+thermal-detect-test: build/tests/test_thermal_detect
+	./$<
+
+test: thermal-detect-test
