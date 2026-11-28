@@ -39,6 +39,11 @@ are not logged.
 | CMD | Incoming MAVLink commands (Result 255) and their acknowledgements |
 | MODE | Vehicle flight mode, armed state, geographic ROI active (Mode 1), tracking method, yaw lock and recording state |
 | ROI | Geographic target and active flag |
+| TDET | Thermal detection, one per scanned frame with `DET_LOG`: flags (1 unusable frame, 2 gap found, 4 detected, 8 positioned), position status (0 positioned, 255 no detection to position, otherwise why not), gap in 0.25 °C steps, hot pixel count, threshold °C, pixels over the threshold, pixels in the best window, image X/Y, peak °C, scan time. Threshold and peak are NaN when not computed |
+| TDOT | Otsu score on the hottest 3,277 pixels for the same frame: class mean difference and empty separation in °C, hot class size, pixels in the best window |
+| TDOB | Detection report sent: object ID, flags (1 first, 2 lost), position, peak and gap °C, hot pixel count, image X/Y, image time (ms, monotonic) |
+| TDCF | Detection settings, on each change and every ten seconds while enabled |
+| TDST | Detection counters, 1 Hz while enabled: frames accepted, dropped busy, dropped by rate, scanned, unusable, results dropped or stale, detections not positioned for lack of a pose or field of view, detections whose line of sight found no ground (no ground height, above the horizon or out of range), reports queued, objects tracked, lost reports dropped because too many were waiting |
 | CAM | Photo operation outcome, scope, vehicle position and camera attitude |
 | VID | Recording transitions, outcome and recording path |
 | STAT | Queue depth, cumulative dropped records and storage errors |

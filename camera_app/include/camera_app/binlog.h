@@ -16,7 +16,8 @@ enum ca_binlog_id { CA_LOG_PARM=129, CA_LOG_MSG, CA_LOG_POS, CA_LOG_ATT,
     CA_LOG_PRMA, CA_LOG_VEND, CA_LOG_AE, CA_LOG_SYS,
     CA_LOG_MAVC, CA_LOG_GMBC, CA_LOG_MAVP, CA_LOG_MAVH,
     CA_LOG_SIIN, CA_LOG_SIOU, CA_LOG_XFIN, CA_LOG_XFOU,
-    CA_LOG_TRKF, CA_LOG_TFRA };
+    CA_LOG_TRKF, CA_LOG_TFRA,
+    CA_LOG_TDET, CA_LOG_TDOT, CA_LOG_TDOB, CA_LOG_TDCF, CA_LOG_TDST };
 enum ca_packet_protocol { CA_PACKET_SIYI=1, CA_PACKET_MT11, CA_PACKET_SIYI_MCU,
                           CA_PACKET_XFROBOT, CA_PACKET_XFROBOT_MCU, CA_PACKET_SIYI_LONG,
                           CA_PACKET_CADDX };
@@ -44,6 +45,31 @@ struct __attribute__((packed)) ca_log_trkf {
     uint8_t state;
     float quality, pitch_error, yaw_error, pitch_rate, yaw_rate, roll, pitch, yaw, hfov;
 };
+/* Thermal detection. TDET flags: 1 bad frame, 2 split found, 4 detected, 8 positioned;
+ * position is the ca_project_status, 255 when there was no detection to position. TDOB flags are the CAMERA_DETECTION flags. */
+struct __attribute__((packed)) ca_log_tdet {
+    uint64_t time_us, frame_us;
+    uint8_t flags, position;
+    uint16_t gap;
+    uint32_t hot;
+    float threshold;
+    uint32_t mask, window;
+    float x, y, peak;
+    uint32_t scan_us;
+};
+struct __attribute__((packed)) ca_log_tdot { uint64_t time_us, frame_us; float dc, sep; uint32_t count, window; };
+struct __attribute__((packed)) ca_log_tdob {
+    uint64_t time_us;
+    uint32_t id;
+    uint16_t flags;
+    int32_t lat, lon;
+    float alt, peak, gap;
+    uint32_t hot;
+    float x, y;
+    uint64_t image_ms;
+};
+struct __attribute__((packed)) ca_log_tdcf { uint64_t time_us; uint8_t enable; uint16_t gap; uint8_t allow, rate; uint16_t confirm, lost, radius; uint8_t log; };
+struct __attribute__((packed)) ca_log_tdst { uint64_t time_us; uint32_t accepted, busy, rate, completed, bad, result_drops, no_pose, no_terrain, sent; uint8_t objects; uint32_t lost_drops; };
 struct __attribute__((packed)) ca_log_tfra { uint64_t time_us, pts_us, sdk_us; };
 struct __attribute__((packed)) ca_log_pid { uint64_t time_us; float target,actual,rate,ff,error,p,i,d,output,dt,age; };
 struct __attribute__((packed)) ca_log_mode { uint64_t time_us; uint32_t flight_mode; uint8_t armed,mode,method,yawlock,recording,system; };
