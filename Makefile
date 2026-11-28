@@ -204,6 +204,7 @@ _sitl-test-mt11: _sitl-mt11
 		$(abspath $(SITL_BUILD)/runtime) --backend mt11 --orientation upright
 	python3 sitl/test_unigcs.py $(SITL_BUILD)/camera-app --video-codec h264
 	python3 sitl/test_unigcs.py $(SITL_BUILD)/camera-app --video-codec h265
+	python3 sitl/test_thermal_detect.py --backend mt11 --build $(SITL_BUILD)
 	python3 sitl/test_sitl.py $(SITL_BUILD)/camera-app \
 		$(SITL_BUILD)/mt11-web sitl/gimbal_sim.py \
 		$(abspath $(SITL_BUILD)/runtime) --backend mt11 --orientation inverted
@@ -436,6 +437,7 @@ SITL_RUN_ENV_zt30 = CAMERA_GIMBAL_SITL_BACKEND=zt30 CAMERA_GIMBAL_SITL_BUILD=$(a
 _sitl-test-zt30: _sitl-zt30 _camera-definitions
 	python3 sitl/test_zt30.py --build $(ZT30_SITL_BUILD)
 	python3 sitl/test_zt30.py --build $(ZT30_SITL_BUILD) --orientation upright --no-version-reply
+	python3 sitl/test_thermal_detect.py --backend zt30 --build $(ZT30_SITL_BUILD)
 
 ZT30_CROSS_COMPILE ?= $(A8_CROSS_COMPILE)
 ZT30_SDK_LIBDIR ?= $(ZT30_RUNTIME_ROOT)/config/lib

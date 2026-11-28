@@ -668,6 +668,12 @@ def main():
              (args.width3, args.height3), (args.width4, args.height4), (args.width5, args.height5)]
     scene = Scene(sizes, downloads, radius) if terrain_mode else FixtureScene(sizes)
     encoders = [Encoder(size, args.fps, getattr(args, f'codec{i+1}')) for i, size in enumerate(sizes)]
+    # packaged as sitl.terrain_video on Windows, run as a script elsewhere
+    if __package__:
+        from .thermal_replay import ThermalReplay
+    else:
+        from thermal_replay import ThermalReplay
+    replay = ThermalReplay.from_environment()
     try:
         connection = socket.create_connection(('127.0.0.1', args.connect)) if args.connect else socket.socket(fileno=args.fd)
         if args.connect:
@@ -739,7 +745,16 @@ def main():
                         raise RuntimeError('tracking source unavailable')
                     sock.sendall(struct.pack('!II', tracking_pixels.shape[1], tracking_pixels.shape[0]) +
                                  tracking_pixels.tobytes())
-                if record.get('raw_thermal'):
+                if record.get('raw_thermal') and replay is not None:
+                    # zero sizes: no recorded frame is due yet, or the recording has ended
+                    recorded = replay.frame()
+                    if recorded is None:
+                        sock.sendall(struct.pack('!II', 0, 0))
+                    else:
+                        raw = recorded[0].tobytes()
+                        metadata = json.dumps(recorded[1], allow_nan=False, separators=(',', ':')).encode('utf-8')
+                        sock.sendall(struct.pack('!II', len(raw), len(metadata)) + raw + metadata)
+                elif record.get('raw_thermal'):
                     if not terrain_mode or not record['thermal'][1]:
                         raise ValueError('raw terrain requested without a thermal terrain renderer')
                     raw = scene.raw_thermal(record, valid).astype('<u2', copy=False).tobytes()
