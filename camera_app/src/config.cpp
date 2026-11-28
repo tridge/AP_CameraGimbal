@@ -68,6 +68,11 @@ void ca_config_defaults(struct ca_config *config)
     config->survey.min_speed = 5;
     config->survey.turn_deg = 15;
     config->survey.aim = CA_SURVEY_AIM_ROWS;
+    config->detect.gap = 32;
+    config->detect.allow = CA_DETECT_CAPPED;
+    config->detect.rate_hz = 5;
+    config->detect.lost_ms = 3000;
+    config->detect.radius_m = 20;
     config->raw_stream_fps = 5;
     config->raw_record_fps = 5;
     config->main_resolution = (enum ca_video_resolution)APCAM_DEFAULT_MAIN_RESOLUTION;
