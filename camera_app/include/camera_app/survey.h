@@ -83,6 +83,8 @@ struct ca_survey_result {
     char path[512];
 };
 
+// NED direction (not normalised) of the image point at tangent offsets right/down of the boresight.
+bool ca_survey_ray(const ca_metadata &m, double tx, double ty, double ned[3]);
 // Clockwise footprint corners; attitude uses the firmware's level roll/pitch,
 // vehicle-relative yaw convention. Returns false for sky/unbounded rays.
 bool ca_survey_footprint(const ca_metadata &, float ground, float hfov, float aspect,
