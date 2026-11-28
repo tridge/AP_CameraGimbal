@@ -19,7 +19,7 @@ CHECKS = r"""
     const assert = (ok, message) => { if (!ok) throw new Error(message); };
     const tabs = [...document.querySelectorAll('#parameter-tabs [role=tab]')];
     const panels = [...form.querySelectorAll('.parameter-panel')];
-    assert(tabs.length === 5 && panels.length === 5, 'five parameter tabs');
+    assert(tabs.length === 6 && panels.length === 6, 'six parameter tabs');
     const active = () => tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
     const switchTo = name => document.getElementById('tab-' + name).click();
     assert(active().id === 'tab-system', 'default System tab');
@@ -27,10 +27,20 @@ CHECKS = r"""
     const categories = {timezone: 'system', orientation: 'system', mavlink_system_id: 'system',
       network_vpn_enabled: 'network', network_vpn_provider: 'network', network_vpn_network_id: 'network', network_capture: 'network', mavlink_tcp_port: 'network', network_primary_address: 'network', network_secondary_address: 'network',
       brightness: 'video', autorecord: 'video', main_resolution: 'video',
-      proxy_host: 'supportproxy', proxy_video1_port: 'supportproxy', survey_lens: 'survey', survey_overlap: 'survey'};
+      proxy_host: 'supportproxy', proxy_video1_port: 'supportproxy', survey_lens: 'survey', survey_overlap: 'survey',
+      detect_enable: 'detection', detect_gap: 'detection', detect_log: 'detection'};
     for (const [name, category] of Object.entries(categories)) {
       assert(field(name).closest('.parameter-panel').id === 'parameters-' + category, 'wrong category: ' + name);
     }
+    switchTo('detection');
+    const gap = field('detect_gap'), degrees = document.getElementById('detect-gap-degrees');
+    assert(degrees.textContent === '= ' + (Number(gap.value) * 0.25).toFixed(2) + ' °C', 'saved gap in degrees');
+    for (const [value, text] of [['33', '= 8.25 °C'], ['', ''], ['4', '= 1.00 °C'], ['32', '= 8.00 °C'], [original.detect_gap, null]]) {
+      gap.value = value;
+      gap.dispatchEvent(new Event('input', {bubbles: true}));
+      assert(text === null || degrees.textContent === text, 'gap in degrees for ' + value);
+    }
+    assert([...field('detect_allow').options].map(o => o.value).join(',') === 'fixed,capped,root,fixed_root,proportional', 'stray pixel allowance choices');
     switchTo('survey');
     const pattern = field('survey_pattern');
     assert(pattern.value === 'both', 'default survey pattern');
@@ -74,7 +84,7 @@ CHECKS = r"""
     active().dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
     assert(active().id === 'tab-network' && document.activeElement === active(), 'arrow navigation');
     active().dispatchEvent(new KeyboardEvent('keydown', {key: 'End', bubbles: true}));
-    assert(active().id === 'tab-survey', 'End navigation');
+    assert(active().id === 'tab-detection', 'End navigation');
     active().dispatchEvent(new KeyboardEvent('keydown', {key: 'Home', bubbles: true}));
     assert(active().id === 'tab-system', 'Home navigation');
     let blocked;
