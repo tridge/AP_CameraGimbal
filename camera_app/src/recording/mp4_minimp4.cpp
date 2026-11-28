@@ -96,6 +96,9 @@ struct ca_fmp4 {
     mp4_h26x_writer_t track;
     unsigned frame_duration;
     uint64_t next_pts90k;
+    uint8_t *pending_sample;
+    int pending_size, pending_kind;
+    uint64_t pending_pts_us;
     int64_t next_offset;
     ca_fmp4_write_fn write;
     void *opaque;
@@ -352,9 +355,26 @@ static int file_open(struct ca_mp4_file **result, const char *path,
 /* Each call is one complete encoder access unit, including all slices and
  * SEI. Use MP4E_put_sample once: treating each NAL as a picture breaks SEI
  * association and fragmented MP4 with multi-slice encoders. */
+static int flush_live_sample(ca_fmp4 *writer, unsigned duration)
+{
+    int result = MP4E_put_sample(writer->mux, writer->track.mux_track_id,
+                                 writer->pending_sample, writer->pending_size,
+                                 duration, writer->pending_kind);
+    free(writer->pending_sample);
+    writer->pending_sample = nullptr;
+    if (result != MP4E_STATUS_OK) {
+        writer->failed = true;
+        errno = EIO;
+        return -1;
+    }
+    writer->next_pts90k += duration;
+    return 0;
+}
+
 static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
                       const uint8_t *annex_b, size_t length, uint64_t pts90k,
-                      char *json, size_t *json_length, const struct ca_optics *optics)
+                      char *json, size_t *json_length, const struct ca_optics *optics,
+                      ca_fmp4 *live = nullptr, uint64_t pts_us = 0)
 {
     const auto codec = track->is_hevc ? CA_VIDEO_H265 : CA_VIDEO_H264;
     size_t offset = 0U, nal, nal_length, used = 0U;
@@ -397,6 +417,15 @@ static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
     }
     if (!picture) return 0;
     if ((track->is_hevc && track->need_vps) || track->need_sps || track->need_pps || (track->need_idr && !key)) return 0;
+    if (live && live->pending_sample) {
+        // A new picture supplies the duration of the preceding picture.
+        // Re-anchor at the nominal cadence after an encoder clock reset.
+        uint64_t delta = pts_us - live->pending_pts_us;
+        unsigned ticks = delta >= 12 && delta <= 2000000
+            ? (unsigned)((delta * 9 + 50) / 100) : frame_duration;
+        if (flush_live_sample(live, ticks) < 0) return -1;
+        pts90k = live->next_pts90k;
+    }
     if (clock_gettime(CLOCK_REALTIME, &utc) < 0) return -1;
     *json_length = ca_video_metadata_json_optics(optics, &utc, pts90k,
                                                 json, CA_VIDEO_METADATA_JSON_MAX);
@@ -426,6 +455,14 @@ static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
         if (vcl || (track->is_hevc ? type == 39U || type == 40U : type == 6U)) APPEND_NAL(annex_b + nal, nal_length);
     }
 #undef APPEND_NAL
+    if (live) {
+        live->pending_sample = sample;
+        live->pending_size = (int)used;
+        live->pending_kind = key ? MP4E_SAMPLE_RANDOM_ACCESS : MP4E_SAMPLE_DEFAULT;
+        live->pending_pts_us = pts_us;
+        track->need_idr = 0;
+        return 1;
+    }
     int result = MP4E_put_sample(track->mux, track->mux_track_id,
                                  sample, (int)used, (int)frame_duration,
                                  key ? MP4E_SAMPLE_RANDOM_ACCESS : MP4E_SAMPLE_DEFAULT);
@@ -839,7 +876,6 @@ int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
 int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
                        size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics)
 {
-    (void)pts;
     (void)key_frame;
     if (writer == NULL || writer->failed) {
         errno = writer != NULL && writer->failed ? EPIPE : EINVAL;
@@ -848,8 +884,7 @@ int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
     char json[CA_VIDEO_METADATA_JSON_MAX];
     size_t json_length;
     int result = write_video_sample(&writer->track, writer->frame_duration, annex_b, length,
-                            writer->next_pts90k, json, &json_length, optics);
-    if (result > 0) writer->next_pts90k += writer->frame_duration;
+                            writer->next_pts90k, json, &json_length, optics, writer, pts);
     return result < 0 ? -1 : 0;
 }
 
@@ -858,6 +893,9 @@ int ca_fmp4_close(struct ca_fmp4 *writer)
     int result = 0;
 
     if (writer == NULL) return 0;
+    if (writer->pending_sample && !writer->failed)
+        result = flush_live_sample(writer, writer->frame_duration);
+    free(writer->pending_sample);
     mp4_h26x_write_close(&writer->track);
     if (MP4E_close(writer->mux) != MP4E_STATUS_OK || writer->failed) {
         result = -1;

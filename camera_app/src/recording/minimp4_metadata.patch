@@ -10,7 +10,15 @@
  } track_media_kind_t;
 
  typedef struct
-@@ -881,16 +882,6 @@
+@@ -697,6 +698,7 @@
+ typedef struct
+ {
+     MP4E_track_t info;
++    uint64_t fragment_decode_time;
+     minimp4_vector_t smpl;  // sample descriptor
+     minimp4_vector_t pending_sample;
+
+@@ -881,16 +883,6 @@
      return ntr;
  }
 
@@ -27,7 +35,7 @@
  static int append_mem(minimp4_vector_t *v, const void *mem, int bytes)
  {
      int i;
-@@ -966,7 +957,7 @@
+@@ -966,7 +958,7 @@
  static int write_pending_data(MP4E_mux_t *mux, track_t *tr)
  {
      // if have pending sample && have at least one sample in the index
@@ -36,7 +44,7 @@
      {
          // Complete pending sample
          sample_t *smpl_desc;
-@@ -1026,7 +1017,7 @@
+@@ -1026,7 +1018,7 @@
      {
          default_sample_duration_present = 0x000008,
          default_sample_flags_present = 0x000020,
@@ -45,7 +53,18 @@
 
      track_t *tr = ((track_t*)mux->tracks.data) + track_num;
 
-@@ -1156,7 +1147,7 @@
+@@ -1127,8 +1119,8 @@
+     if (mux->enable_fragmentation)
+     {
+         #if MP4D_TFDT_SUPPORT
+-        // NOTE: assume a constant `duration` to calculate current timestamp
+-        uint64_t timestamp = (uint64_t)mux->fragments_count * duration;
++        uint64_t timestamp = tr->fragment_decode_time;
++        tr->fragment_decode_time += duration;
+         #endif
+         if (!mux->fragments_count++)
+             ERR(mp4e_flush_index(mux)); // write file headers before 1st sample
+@@ -1156,7 +1148,7 @@
          if (!mux->sequential_mode_flag)
          {
              sample_t *smpl_desc;
@@ -54,7 +73,7 @@
                  return MP4E_STATUS_NO_MEMORY; // write continuation, but there are no samples in the index
              // Accumulate size of the continuation in the sample descriptor
              smpl_desc = (sample_t*)(tr->smpl.data + tr->smpl.bytes) - 1;
-@@ -1330,6 +1321,10 @@
+@@ -1330,6 +1322,10 @@
              case e_video:
                  handler_type = MP4E_HANDLER_TYPE_VIDE;
                  handler_ascii = "VideoHandler";
@@ -65,7 +84,7 @@
                  break;
              case e_private:
                  handler_type = MP4E_HANDLER_TYPE_GESM;
-@@ -1418,6 +1413,11 @@
+@@ -1418,6 +1414,11 @@
                          END_ATOM;
                      }
 
@@ -77,7 +96,7 @@
                      ATOM(BOX_dinf);
                          ATOM_FULL(BOX_dref, 0);
                          WRITE_4(1); // entry_count
-@@ -1435,6 +1435,16 @@
+@@ -1435,6 +1436,16 @@
                          ATOM_FULL(BOX_stsd, 0);
                          WRITE_4(1); // entry_count;
 
@@ -94,7 +113,7 @@
                          if (tr->info.track_media_kind == e_audio || tr->info.track_media_kind == e_private)
                          {
                              // AudioSampleEntry() assume MP4E_HANDLER_TYPE_SOUN
-@@ -1732,13 +1742,9 @@
+@@ -1732,13 +1743,9 @@
 
      if (mux->enable_fragmentation)
      {
@@ -110,7 +129,7 @@
          for (ntr = 0; ntr < ntracks; ntr++)
          {
              ATOM_FULL(BOX_trex, 0);
-@@ -2404,7 +2410,7 @@
+@@ -2404,7 +2411,7 @@
              if (h->need_sps)
                  goto exit_with_free;
              h->need_idr = 0;
@@ -119,7 +138,7 @@
          default:
              if (h->need_sps)
                  goto exit_with_free;
-@@ -2445,7 +2451,7 @@
+@@ -2445,7 +2452,7 @@
                  if (h->need_sps)
                      return MP4E_STATUS_BAD_ARGUMENTS;
                  h->need_idr = 0;
@@ -128,7 +147,7 @@
              default:
                  if (h->need_sps)
                      return MP4E_STATUS_BAD_ARGUMENTS;
-@@ -2505,9 +2511,9 @@
+@@ -2505,9 +2512,9 @@
      uint32_t v = 0; int last_byte;
      switch (nb)
      {
@@ -141,7 +160,7 @@
      default:
      case 1: v = (v << 8) | (last_byte = minimp4_fgets(mp4));
      }
-@@ -2618,7 +2624,7 @@
+@@ -2618,7 +2625,7 @@
      unsigned i;
      MP4D_track_t *tr = NULL;
 
@@ -150,7 +169,7 @@
      {
          TRACE(("\nERROR: invlaid arguments!"));
          return 0;
-@@ -3344,7 +3350,7 @@
+@@ -3344,7 +3351,7 @@
          // if box is not envelope, just skip it
          if (i == NELEM(g_envelope_box))
          {

@@ -3620,10 +3620,22 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
     struct apcam_manual_packet packet={.magic=APCAM_MANUAL_MAGIC};
     bool ok=false;
     acquired[0]='\0';
+    char *sequence=form_value(request,"seq",&n);
     const char *actions[]={"acquire","renew","release","left","right","up","down","center","zoom"};
     for (unsigned i=0; action && i<sizeof(actions)/sizeof(actions[0]); i++)
         if (!strcmp(action,actions[i])) packet.action=i+1;
     {
+    if (action && !strcmp(action,"stop")) packet.action=APCAM_MANUAL_STOP;
+    if (sequence) {
+        char *end;
+        errno=0;
+        unsigned long number=strtoul(sequence,&end,10);
+        if (errno || *end || !number || number>UINT32_MAX ||
+            strspn(sequence,"0123456789")!=strlen(sequence)) {
+            snprintf(error,error_size,"Invalid motion sequence"); goto done;
+        }
+        packet.sequence=(uint32_t)number;
+    }
     if (!packet.action) { snprintf(error,error_size,"%s",T(S_E_UNKNOWN_ACTION)); goto done; }
     bool pulse=packet.action>=APCAM_MANUAL_LEFT && packet.action<=APCAM_MANUAL_DOWN;
     if (pulse || packet.action==APCAM_MANUAL_ZOOM) {
@@ -3657,7 +3669,7 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
     ok=true;
     }
 done:
-    free(action); free(value); free(lease);
+    free(action); free(value); free(lease); free(sequence);
     return ok;
 }
 

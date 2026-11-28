@@ -77,6 +77,7 @@ static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
         if (stop_motion(c) < 0)
             return -EIO;
         ca_mavlink_server_suspend_gimbal(c->mavlink);
+        c->motion_sequence = 0;
         c->active = true;
         c->expires_ms = now + APCAM_MANUAL_LEASE_MS;
         memcpy(p->token, c->token, sizeof(p->token));
@@ -103,6 +104,13 @@ static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
     if (p->action == APCAM_MANUAL_ZOOM &&
         (!isfinite(p->value) || p->value < 1 || p->value > APCAM_ZOOM_CONTROL_MAX))
         return -EINVAL;
+    if (pulse || p->action == APCAM_MANUAL_STOP || p->action == APCAM_MANUAL_CENTER) {
+        // Independent HTTP connections may deliver a pulse after pointer-up.
+        // A zero sequence preserves older clients for the duration of their lease.
+        if (c->motion_sequence && p->sequence <= c->motion_sequence) return 0;
+        c->motion_sequence = p->sequence;
+    }
+    if (p->action == APCAM_MANUAL_STOP) return stop_motion(c) ? -EIO : 0;
     // Optical lens movement can block the control loop. Stop a preceding
     // bounded pan/tilt pulse before entering that operation.
     if (p->action == APCAM_MANUAL_ZOOM && c->stop_ms && stop_motion(c) < 0)

@@ -20,7 +20,7 @@ int ca_live_video_server_configure(struct ca_live_video_server *server,
 struct ca_optics;
 int ca_live_video_server_publish(struct ca_live_video_server *server,
                                  unsigned stream, const uint8_t *annex_b,
-                                 size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics);
+                                 size_t length, uint64_t pts_us, bool key_frame, const struct ca_optics *optics);
 unsigned ca_live_video_server_port(const struct ca_live_video_server *server);
 void ca_live_video_server_close(struct ca_live_video_server *server);
 
