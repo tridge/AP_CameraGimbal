@@ -27,6 +27,13 @@ struct ca_thermal_worker {
     std::atomic<uint32_t> accepted{0}, busy{0}, rate{0}, completed{0}, bad{0}, dropped{0};
 };
 
+// Scans follow a schedule, so frame jitter at the requested rate does not halve it.
+static bool scan_due(const ca_thermal_worker &w, uint64_t mono_us)
+{
+    const uint64_t interval = (1000000 + w.config.rate_hz - 1) / w.config.rate_hz;
+    return !w.have_last || mono_us + interval/4 >= w.last_us + interval;
+}
+
 static uint64_t monotonic_us()
 {
     timespec now{};
@@ -104,7 +111,7 @@ bool ca_thermal_worker_configure(ca_thermal_worker &w, const ca_scan_config &c)
 }
 
 bool ca_thermal_worker_submit(ca_thermal_worker &w, const uint16_t *pixels,
-    unsigned width, unsigned height, uint64_t mono_us, uint64_t utc_us)
+    unsigned width, unsigned height, uint64_t mono_us, uint64_t utc_us, const ca_scan_context *context)
 {
     if (!pixels || width != CA_DETECT_WIDTH || height != CA_DETECT_HEIGHT) return false;
     std::unique_lock<std::mutex> guard(w.lock);
@@ -113,17 +120,19 @@ bool ca_thermal_worker_submit(ca_thermal_worker &w, const uint16_t *pixels,
         ++w.busy;
         return false;
     }
-    const unsigned interval = (1000000 + w.config.rate_hz - 1) / w.config.rate_hz;
-    if (w.have_last && (mono_us < w.last_us || mono_us - w.last_us < interval)) {
+    if (!scan_due(w, mono_us)) {
         ++w.rate;
         return false;
     }
+    const uint64_t interval = (1000000 + w.config.rate_hz - 1) / w.config.rate_hz;
     w.reserved = true;
+    // last_us is the schedule slot; resynchronise after a gap
+    w.last_us = w.have_last && mono_us < w.last_us + 2*interval ? w.last_us + interval : mono_us;
     w.have_last = true;
-    w.last_us = mono_us;
     w.input.generation = w.generation;
     w.input.mono_us = mono_us;
     w.input.utc_us = utc_us;
+    w.input.context = context ? *context : ca_scan_context{};
     w.input_config = w.config.detector;
     guard.unlock();
     std::memcpy(w.pixels, pixels, sizeof(w.pixels));
@@ -132,6 +141,22 @@ bool ca_thermal_worker_submit(ca_thermal_worker &w, const uint16_t *pixels,
     w.ready = true;
     guard.unlock();
     w.wake.notify_one();
+    return true;
+}
+
+bool ca_thermal_worker_wants(ca_thermal_worker &w, uint64_t mono_us)
+{
+    std::lock_guard<std::mutex> guard(w.lock);
+    if (!w.config.enabled) return false;
+    // count here: a frame refused now never reaches submit
+    if (w.reserved) {
+        ++w.busy;
+        return false;
+    }
+    if (!scan_due(w, mono_us)) {
+        ++w.rate;
+        return false;
+    }
     return true;
 }
 

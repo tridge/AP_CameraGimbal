@@ -459,7 +459,9 @@ public:
     int configure_raw_thermal(const ca_config *settings) override {
         if(settings->thermal_hfov_cd && settings->thermal_hfov_cd<100) { errno=EINVAL;return -1; }
         if(ca_thermal_stream_configure(context->raw_stream,settings))return -1;
-        context->thermal_hfov_cd.store(settings->thermal_hfov_cd);return 0;
+        context->thermal_hfov_cd.store(settings->thermal_hfov_cd);
+        if(context->thermal_live)context->thermal_live->set_hfov_cd(settings->thermal_hfov_cd);
+        return 0;
     }
     int set_inverted(bool inverted) override { if(inverted) { errno=ENOTSUP;return -1; }return 0; }
     int start(EncoderSource source) {
@@ -561,6 +563,7 @@ public:
             if(context->thermal_live) {
                 context->thermal_live->set_frame_callback(Context::thermal_recording_frame,context.get());
                 context->thermal_live->initial_palette(context->settings.thermal_palette);
+                context->thermal_live->set_hfov_cd(context->thermal_hfov_cd.load());
                 context->thermal_live->set_video_callback(Context::thermal_video_frame,context.get(),
                     context->settings.main_codec==CA_VIDEO_H265 || context->settings.sub_codec==CA_VIDEO_H265);
                 context->thermal_live->overlay(context->settings.osd_cross,context->settings.osd_recording);

@@ -151,6 +151,19 @@ static bool raw_pose(const char *json, ca_metadata &m, timespec &utc)
     return m.have_position && m.have_vehicle_attitude && m.have_gimbal_attitude;
 }
 
+// Geometry recorded with a replayed frame.
+static void raw_replay(const char *json, ca_sitl_raw_thermal &raw)
+{
+    const char *p=strstr(json,"\"replay\":{");
+    double hfov=0,rotation=0,ground=0,fixed=0;
+    // the replay tool writes exactly this layout
+    raw.replay=p && sscanf(p,"\"replay\":{\"hfov_deg\":%lf,\"rotation_deg\":%lf,\"ground_amsl_m\":%lf,\"ground_fixed\":%lf",
+                           &hfov,&rotation,&ground,&fixed)==4;
+    if(!raw.replay) return;
+    raw.hfov_deg=hfov; raw.rotated_180=rotation==180;
+    raw.have_ground=ground>-10000; raw.ground_m=ground; raw.ground_fixed=fixed!=0;
+}
+
 int ca_sitl_terrain_frame(struct ca_sitl_terrain *t, uint64_t pts, uint64_t presentation_ms,
                           const float hfov[2], bool thermal_main, bool has_thermal, bool separate_recording,
                           const struct ca_sitl_image *image,
@@ -241,16 +254,20 @@ int ca_sitl_terrain_frame(struct ca_sitl_terrain *t, uint64_t pts, uint64_t pres
         uint32_t sizes[2];
         if (transfer(t->fd, sizes, sizeof(sizes), false) < 0) return -1;
         const size_t pixels_size = ntohl(sizes[0]), metadata_size = ntohl(sizes[1]);
-        if (pixels_size != sizeof(raw->pixels) || metadata_size == 0 || metadata_size >= sizeof(raw->telemetry)) {
+        // A replayed recording has no frame for some requests.
+        const bool empty = pixels_size == 0 && metadata_size == 0;
+        if (!empty && (pixels_size != sizeof(raw->pixels) || metadata_size == 0 || metadata_size >= sizeof(raw->telemetry))) {
             errno = EPROTO; return -1;
         }
-        if (transfer(t->fd, raw->pixels, pixels_size, false) < 0 ||
-            transfer(t->fd, raw->telemetry, metadata_size, false) < 0) return -1;
+        raw->valid = !empty;
+        if (!empty && (transfer(t->fd, raw->pixels, pixels_size, false) < 0 ||
+            transfer(t->fd, raw->telemetry, metadata_size, false) < 0)) return -1;
         raw->telemetry[metadata_size] = 0;
-        (void)raw_pose(raw->telemetry,raw->pose,raw->captured_at);
+        if (!empty) (void)raw_pose(raw->telemetry,raw->pose,raw->captured_at);
+        if (!empty) raw_replay(raw->telemetry,*raw);
         // Renderer wire format is gray16le, independently of host endianness.
         const uint8_t *bytes = reinterpret_cast<const uint8_t *>(raw->pixels);
-        for (unsigned i=0; i<640U*512U; i++) raw->pixels[i] = bytes[2*i] | (uint16_t(bytes[2*i+1]) << 8);
+        for (unsigned i=0; !empty && i<640U*512U; i++) raw->pixels[i] = bytes[2*i] | (uint16_t(bytes[2*i+1]) << 8);
     }
     for (unsigned i = 0; i < 3; i++) {
         if (!(image->capture_mask & (1U << i))) continue;
