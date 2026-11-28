@@ -52,6 +52,16 @@ class Definitions(unittest.TestCase):
                 if 'OSD_RECORD' in params:
                     self.assertEqual(params['OSD_RECORD'].get('default'), '0')
                 self.assertEqual('OSD_THERMAL_FOV' in params, target in ('mt11', 'zt30'))
+                detect = ('DET_ENABLE', 'DET_GAP', 'DET_ALLOW', 'DET_RATE_HZ', 'DET_CONFIRM_MS',
+                          'DET_LOST_MS', 'DET_RADIUS_M', 'DET_LOG')
+                for name in detect:
+                    self.assertEqual(name in params, target in ('mt11', 'zt30'))
+                if target in ('mt11', 'zt30'):
+                    self.assertEqual([(params[name].get('default'), params[name].get('min'), params[name].get('max'))
+                                      for name in detect],
+                                     [('0', '0', '1'), ('32', '4', '200'), ('1', None, None), ('5', '1', '25'),
+                                      ('0', '0', '10000'), ('3000', '1000', '60000'), ('20', '1', '500'), ('0', '0', '1')])
+                    self.assertEqual([o.get('value') for o in params['DET_ALLOW'].findall('options/option')], ['0','1','2','3','4'])
                 self.assertEqual(params['OSD_CROSS'].get('default'), '0')
                 self.assertEqual('CAM_PALETTE' in params, target in ('mt11', 'zt30'))
                 self.assertEqual('CAM_LENS' in params, target in ('mt11', 'zt30'))
@@ -82,7 +92,7 @@ class Definitions(unittest.TestCase):
                                      ['CAM_LENS','CAM_ZOOM','CAM_OPT_ZOOM'])
                 for name, p in params.items():
                     boolean = name in {'OSD_CROSS', 'OSD_RECORD', 'OSD_THERMAL_FOV',
-                                       'LOG_DISARMED', 'MAV_POS_TARGET'}
+                                       'LOG_DISARMED', 'MAV_POS_TARGET', 'DET_ENABLE', 'DET_LOG'}
                     self.assertEqual(p.get('type'), 'bool' if boolean else
                                      'float' if name in ('CAM_ZOOM', 'CAM_OPT_ZOOM') else 'int32')
                     if boolean:

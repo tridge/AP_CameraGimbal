@@ -131,6 +131,16 @@ static const struct ca_camera_parameter parameters[] = {
     CONFIG("SURV_MIN_SPEED", "Minimum ground speed (m/s)"),
     CONFIG("SURV_TURN_DEG", "Turn threshold (deg)"),
 #endif
+#if APCAM_HAVE_RAW_THERMAL
+    CONFIG("DET_ENABLE", "Enable detection"),
+    CONFIG("DET_GAP", "Gap threshold (0.25 degC)"),
+    CONFIG("DET_ALLOW", "Stray pixel allowance"),
+    CONFIG("DET_RATE_HZ", "Scan rate (Hz)"),
+    CONFIG("DET_CONFIRM_MS", "Confirm time (ms)"),
+    CONFIG("DET_LOST_MS", "Lost time (ms)"),
+    CONFIG("DET_RADIUS_M", "Object radius (m)"),
+    CONFIG("DET_LOG", "Log scan scores"),
+#endif
 };
 
 size_t ca_camera_param_count(void) { return ARRAY_SIZE(parameters); }

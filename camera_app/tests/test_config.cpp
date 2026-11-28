@@ -156,7 +156,7 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.264") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 56U);
+    assert(ca_config_param_count() == 64U);
     const ca_config_option *survey_options;
     int survey_min, survey_max;
     assert(config.survey.pattern==CA_SURVEY_BOTH);
@@ -199,6 +199,43 @@ int main(int argc, char **argv)
     assert(reloaded.survey.aim==CA_SURVEY_AIM_AHEAD);
     assert(ca_config_param_save(&config,path,survey_aim,2)<0);
     assert(ca_config_param_save(&config,path,survey_aim,0)==0);
+    // An INI from before the detector has no [detect] section and loads the defaults.
+    ca_config_defaults(&reloaded);
+    assert(ca_config_load(&reloaded,path,error,sizeof(error))==0);
+    assert(!reloaded.detect.enable && reloaded.detect.gap==32 && reloaded.detect.allow==CA_DETECT_CAPPED);
+    assert(reloaded.detect.rate_hz==5 && reloaded.detect.confirm_ms==0 && reloaded.detect.lost_ms==3000);
+    assert(reloaded.detect.radius_m==20 && !reloaded.detect.log);
+    const struct { const char *name; int low, high, set; } detect_ranges[] = {
+        {"DET_GAP",4,200,48}, {"DET_RATE_HZ",1,25,15}, {"DET_CONFIRM_MS",0,10000,500},
+        {"DET_LOST_MS",1000,60000,5000}, {"DET_RADIUS_M",1,500,35},
+    };
+    for (const auto &r : detect_ranges) {
+        int index=ca_config_param_find(r.name);
+        assert(index>=0);
+        assert(ca_config_param_options(index,&survey_options,&survey_min,&survey_max)==0);
+        assert(survey_min==r.low && survey_max==r.high);
+        if (r.low>0) assert(ca_config_param_save(&config,path,index,float(r.low-1))<0);
+        assert(ca_config_param_save(&config,path,index,float(r.high+1))<0);
+        assert(ca_config_param_save(&config,path,index,float(r.low))==0);
+        assert(ca_config_param_save(&config,path,index,float(r.high))==0);
+        assert(ca_config_param_save(&config,path,index,float(r.set))==0);
+    }
+    int detect_allow=ca_config_param_find("DET_ALLOW");
+    assert(ca_config_param_options(detect_allow,&survey_options,&survey_min,&survey_max)==5);
+    assert(ca_config_param_save(&config,path,detect_allow,5)<0);
+    assert(ca_config_param_save(&config,path,detect_allow,CA_DETECT_PROPORTIONAL)==0);
+    int detect_enable=ca_config_param_find("DET_ENABLE"), detect_log=ca_config_param_find("DET_LOG");
+    assert(ca_config_param_is_bool(detect_enable) && ca_config_param_is_bool(detect_log));
+    assert(ca_config_param_save(&config,path,detect_enable,2)<0);
+    assert(ca_config_param_save(&config,path,detect_enable,1)==0);
+    assert(ca_config_param_save(&config,path,detect_log,1)==0);
+    ca_config_defaults(&reloaded);
+    assert(ca_config_load(&reloaded,path,error,sizeof(error))==0);
+    assert(reloaded.detect.enable && reloaded.detect.gap==48 && reloaded.detect.allow==CA_DETECT_PROPORTIONAL);
+    assert(reloaded.detect.rate_hz==15 && reloaded.detect.confirm_ms==500 && reloaded.detect.lost_ms==5000);
+    assert(reloaded.detect.radius_m==35 && reloaded.detect.log);
+    assert(ca_config_param_save(&config,path,detect_enable,0)==0);
+    assert(ca_config_param_save(&config,path,detect_log,0)==0);
     for (size_t i = 0; i < ca_config_param_count(); i++) {
         const char *name = ca_config_param_name(i);
         assert(strlen(name) > 0U && strlen(name) <= 16U);

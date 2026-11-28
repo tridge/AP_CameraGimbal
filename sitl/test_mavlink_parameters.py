@@ -39,6 +39,7 @@ EXPECTED = {
     "LOG_DISARMED", "OSD_CROSS", "OSD_THERMAL_FOV", "OSD_RECORD",
     "PHOTO_SCOPE", "MOUNT_ORIENT", "UART_PROTOCOL", "THERMAL_PALETTE",
     "RAW_STREAM_FPS", "RAW_RECORD_FPS",
+    "DET_ENABLE", "DET_GAP", "DET_ALLOW", "DET_RATE_HZ", "DET_CONFIRM_MS", "DET_LOST_MS", "DET_RADIUS_M", "DET_LOG",
     "REC_AUTOSTART", "REC_RESOLUTION", "VIDEO_META_FMT", "VIDEO_MAIN_RES", "VIDEO_MAIN_CODEC",
     "VIDEO_SUB_RES", "VIDEO_SUB_CODEC", "IMG_BRIGHTNESS", "IMG_SATURATION",
     "IMG_CONTRAST", "IMG_EXPOSURE", "IMG_ISO", "IMG_SHUTTER", "IMG_METERING",
@@ -195,6 +196,7 @@ def main():
     args = parser.parse_args()
     if args.backend != "mt11":
         EXPECTED.difference_update({"OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT"})
+        EXPECTED.difference_update({name for name in EXPECTED if name.startswith("DET_")})
     repo = pathlib.Path(__file__).resolve().parents[1]
     build = (args.build or repo / "build" / ("sitl" if args.backend == "mt11" else "a8-sitl")).resolve()
     directory = (args.output or pathlib.Path(tempfile.mkdtemp(prefix="camera-mavlink-test-"))).resolve()

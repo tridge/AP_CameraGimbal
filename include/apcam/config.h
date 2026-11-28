@@ -195,8 +195,21 @@ struct ca_vpn_config {
     char network_id[17];
 };
 
+enum ca_detect_allow { CA_DETECT_FIXED=0, CA_DETECT_CAPPED=1, CA_DETECT_ROOT=2, CA_DETECT_FIXED_ROOT=3, CA_DETECT_PROPORTIONAL=4 };
+struct ca_detect_config {
+    bool enable;
+    unsigned gap;        // 0.25 degC steps
+    unsigned allow;      // ca_detect_allow
+    unsigned rate_hz;
+    unsigned confirm_ms; // 0 off
+    unsigned lost_ms;
+    unsigned radius_m;
+    bool log;
+};
+
 struct ca_config {
     struct ca_survey_config survey;
+    struct ca_detect_config detect;
     struct ca_network_config network;
     bool network_capture;
     struct ca_vpn_config vpn;

@@ -191,6 +191,13 @@ private:
 #endif
     };
 
+#if APCAM_HAVE_RAW_THERMAL
+    inline static constexpr ca_config_option detect_allows[] = {
+        {"fixed", CA_DETECT_FIXED}, {"capped", CA_DETECT_CAPPED}, {"root", CA_DETECT_ROOT},
+        {"fixed_root", CA_DETECT_FIXED_ROOT}, {"proportional", CA_DETECT_PROPORTIONAL},
+    };
+#endif
+
     inline static constexpr ca_config_option vpn_options[] = {{"zerotier", CA_VPN_ZEROTIER}};
 
     inline static constexpr Field _fields[] = {
@@ -221,6 +228,17 @@ private:
         {"survey", "terrain_tol", Kind::Uint, offsetof(ca_config, survey.terrain_tol), sizeof(unsigned), NULL, 0, 1, 100, "SURV_TERR_TOL"},
         {"survey", "min_speed", Kind::Uint, offsetof(ca_config, survey.min_speed), sizeof(unsigned), NULL, 0, 1, 30, "SURV_MIN_SPEED"},
         {"survey", "turn_deg", Kind::Uint, offsetof(ca_config, survey.turn_deg), sizeof(unsigned), NULL, 0, 5, 45, "SURV_TURN_DEG"},
+#if APCAM_HAVE_RAW_THERMAL
+        {"detect", "enable", Kind::Bool, offsetof(ca_config, detect.enable), sizeof(bool), NULL, 0, 0, 0, "DET_ENABLE"},
+        {"detect", "gap", Kind::Uint, offsetof(ca_config, detect.gap), sizeof(unsigned), NULL, 0, 4, 200, "DET_GAP"},
+        {"detect", "allow", Kind::Enum, offsetof(ca_config, detect.allow), sizeof(unsigned),
+         detect_allows, sizeof(detect_allows)/sizeof(detect_allows[0]), 0, 0, "DET_ALLOW"},
+        {"detect", "rate_hz", Kind::Uint, offsetof(ca_config, detect.rate_hz), sizeof(unsigned), NULL, 0, 1, 25, "DET_RATE_HZ"},
+        {"detect", "confirm_ms", Kind::Uint, offsetof(ca_config, detect.confirm_ms), sizeof(unsigned), NULL, 0, 0, 10000, "DET_CONFIRM_MS"},
+        {"detect", "lost_ms", Kind::Uint, offsetof(ca_config, detect.lost_ms), sizeof(unsigned), NULL, 0, 1000, 60000, "DET_LOST_MS"},
+        {"detect", "radius_m", Kind::Uint, offsetof(ca_config, detect.radius_m), sizeof(unsigned), NULL, 0, 1, 500, "DET_RADIUS_M"},
+        {"detect", "log", Kind::Bool, offsetof(ca_config, detect.log), sizeof(bool), NULL, 0, 0, 0, "DET_LOG"},
+#endif
 
         {"logging", "disarmed", Kind::Bool, offsetof(struct ca_config, log_disarmed),
          sizeof(((struct ca_config *)0)->log_disarmed), NULL, 0U, 0, 0, "LOG_DISARMED"},
