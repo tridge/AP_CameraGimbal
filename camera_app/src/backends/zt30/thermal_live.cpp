@@ -2,6 +2,7 @@
 #include "thermal_pixels.h"
 #include "camera_app/log.h"
 #include "camera_app/binlog.h"
+#include "camera_app/thermal_detector.h"
 #include "camera_app/video_metadata.h"
 #include <cerrno>
 #include <cstdio>
@@ -226,6 +227,7 @@ void ThermalLive::encode() {
                     range=measured;
                 }
             }
+            ca_detector_submit(radiometric.get(),640,512,received/1000,uint64_t(at.tv_sec)*1000000+at.tv_nsec/1000,false,hfov_cd.load()*.01f);
             ca_thermal_stream_publish_assumed(raw_stream,radiometric.get(),&at,255,false,received/1000);
             uint64_t pts=0;const auto before=now();const int rc=sdk.current_pts(0,&pts);const auto after=now();
             if(rc) { ca_log("ZT30 thermal degraded: GetCurPts raw=%d",rc);degraded.store(true);break; }

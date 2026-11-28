@@ -33,6 +33,7 @@ public:
     int palette(uint8_t *value) { return controls.palette(value); }
     int set_palette(uint8_t value) { return controls.set_palette(value); }
     void initial_palette(uint8_t value) { wanted_palette=value; } // Before start().
+    void set_hfov_cd(unsigned value) { hfov_cd.store(value); } // 0: no geometry
     void overlay(bool cross,bool recording) { overlay_options.store((cross?1U:0U)|(recording?2U:0U)); }
     using VideoCallback=void(*)(void*,EncoderCodec,const EncodedFrame&,uint64_t,bool);
     void set_video_callback(VideoCallback fn,void *p,bool hevc) { video_callback=fn;video_opaque=p;need_hevc=hevc; }
@@ -58,7 +59,7 @@ private:
     VideoCallback video_callback=nullptr;void *video_opaque=nullptr;bool need_hevc=false;
     ThermalControls controls{{nullptr,ioctl_call,close_call,now,pause}};
     uint8_t wanted_palette=0;
-    std::atomic<unsigned> overlay_options{0};
+    std::atomic<unsigned> overlay_options{0},hfov_cd{0};
     std::mutex range_lock;ca_thermal_range range{};
     ca_overlay_bitmap cross_bits[CA_OVERLAY_REGIONS]{};
     FrameCallback callback=nullptr;void *callback_opaque=nullptr;

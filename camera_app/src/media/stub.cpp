@@ -7,6 +7,7 @@
 #include "camera_app/still.h"
 #include "camera_app/APC_Media_Backend.h"
 #include "camera_app/binlog.h"
+#include "camera_app/thermal_detector.h"
 #include "camera_app/thermal_stream.h"
 #include "camera_app/video_fov.h"
 #include "camera_app/recorder.h"
@@ -66,6 +67,7 @@ struct APC_Media_SITL_State {
     ca_thermal_stream *thermal_stream;
     pthread_t thermal_thread;
     bool thermal_thread_started;
+    struct ca_thermal_range replay_range; // frame_sequence 0: none
     struct ca_live_video_server *live_video;
     struct ca_rtsp *rtsp;
     unsigned rtsp_port;
@@ -297,11 +299,20 @@ static void *render_raw_thermal(void *opaque)
     if (!pixels) return nullptr;
     uint64_t frame = 0;
     while (!atomic_load(&media->video_stop)) {
+#if APCAM_HAVE_RAW_THERMAL
+        // without the stream this thread only feeds the detector: idle while that is off
+        if (!media->thermal_stream && !ca_detector_enabled()) { usleep(40000); continue; }
+#endif
         ca_thermal_test_pattern(pixels, ++frame);
         timespec captured;
         clock_gettime(CLOCK_REALTIME, &captured);
-        ca_thermal_stream_publish(media->thermal_stream, pixels, &captured,
-                                 media->thermal_gain, !atomic_load(&media->inverted));
+        const bool rotated = !atomic_load(&media->inverted);
+        if (media->thermal_stream)
+            ca_thermal_stream_publish(media->thermal_stream, pixels, &captured, media->thermal_gain, rotated);
+#if APCAM_HAVE_RAW_THERMAL
+        ca_detector_submit(pixels, 640, 512, ca_binlog_time_us(),
+                           uint64_t(captured.tv_sec)*1000000U + captured.tv_nsec/1000U, rotated, CA_THERMAL_HFOV_DEG);
+#endif
         usleep(40000); // native 25 Hz, independent of terrain rendering cost
     }
     delete[] pixels;
@@ -351,9 +362,11 @@ static void *render_terrain_frames(void *opaque)
         pthread_mutex_unlock(&media->image_lock);
         image.thermal_gain = media->thermal_gain;
         frame->thermal_gain = image.thermal_gain;
-        if (media->has_thermal && getenv("CAMERA_APP_SITL_TERRAIN")) {
-            frame->raw = static_cast<ca_sitl_raw_thermal *>(calloc(1, sizeof(*frame->raw)));
+        if (media->has_thermal && (getenv("CAMERA_APP_SITL_TERRAIN") || getenv("CAMERA_APP_SITL_THERMAL_REPLAY"))) {
+            // the pixels are filled by the renderer when it has a frame; only the rest needs clearing
+            frame->raw = static_cast<ca_sitl_raw_thermal *>(malloc(sizeof(*frame->raw)));
             if (!frame->raw) { free_terrain_frame(frame); break; }
+            memset(frame->raw, 0, offsetof(ca_sitl_raw_thermal, pixels));
         }
         image.thermal_palette = media->thermal_palette;
         image.defocus = media->defocus;
@@ -389,7 +402,8 @@ static void *render_terrain_frames(void *opaque)
             if (image.capture_generation == media->capture_generation) {
                 media->capture_done = true;
                 media->capture_ms=uint64_t(due.tv_sec)*1000+due.tv_nsec/1000000;
-                if(frame->raw) { media->capture_pose=frame->raw->pose; media->capture_utc=frame->raw->captured_at; }
+                // a replayed frame's pose belongs to its recording, not to this rendered photo
+                if(frame->raw && frame->raw->valid && !frame->raw->replay) { media->capture_pose=frame->raw->pose; media->capture_utc=frame->raw->captured_at; }
                 else { ca_metadata_snapshot(&media->capture_pose); clock_gettime(CLOCK_REALTIME,&media->capture_utc); }
             }
             pthread_cond_signal(&media->capture_changed);
@@ -505,12 +519,33 @@ static void *video_thread(void *opaque)
             /* Keep each frame's source/FOV with its pixels across queued zoom
              * and source changes. The deadline is on the same prediction clock. */
             while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &frame->due, NULL) == EINTR) {}
-            if (frame->raw) {
+            if (frame->raw && frame->raw->valid) {
                 const uint64_t capture_us = uint64_t(frame->due.tv_sec)*1000000U + frame->due.tv_nsec/1000U;
+                const auto &raw = *frame->raw;
+                const float raw_hfov = raw.replay ? raw.hfov_deg : frame->fov[1];
                 ca_thermal_stream_publish_terrain(media->thermal_stream, frame->raw->pixels,
-                    capture_us, frame->raw->telemetry, frame->thermal_gain, frame->fov[1], &frame->raw->pose, &frame->raw->captured_at);
-                free(frame->raw);
+                    capture_us, frame->raw->telemetry, frame->thermal_gain, raw_hfov, &frame->raw->pose, &frame->raw->captured_at,
+                    raw.replay && raw.rotated_180);
+#if APCAM_HAVE_RAW_THERMAL
+                ca_detector_submit(frame->raw->pixels, 640, 512, capture_us,
+                    uint64_t(frame->raw->captured_at.tv_sec)*1000000U + frame->raw->captured_at.tv_nsec/1000U,
+                    raw.replay && raw.rotated_180, raw_hfov, &raw.pose, raw.have_ground ? &raw.ground_m : nullptr,
+                    raw.ground_fixed);
+                if (raw.replay) {
+                    // CAMERA_THERMAL_RANGE follows the replayed pixels
+                    ca_thermal_range range{};
+                    if (ca_thermal_range_from_kelvin64(raw.pixels, 640, 512, &range)) {
+                        range.rotated_180 = raw.rotated_180;
+                        range.sampled_us = ca_binlog_time_us();
+                        pthread_mutex_lock(&media->image_lock);
+                        range.frame_sequence = media->replay_range.frame_sequence + 1U;
+                        media->replay_range = range;
+                        pthread_mutex_unlock(&media->image_lock);
+                    }
+                }
+#endif
             }
+            free(frame->raw); // also when the renderer had no frame
             free(frame); /* payload ownership moved to rendered[] */
         }
         if (media->has_thermal && thermal_main != previous_source) {
@@ -704,7 +739,8 @@ int APC_Media_SITL::init(const struct ca_media_config *config)
     media->image_settings = config->settings;
     if (media->has_thermal) {
         int error = ca_thermal_stream_open(&media->thermal_stream, config->rtsp_port, true, &config->settings);
-        if (error == 0 && media->thermal_stream && !getenv("CAMERA_APP_SITL_TERRAIN")) {
+        // The detector needs raw frames even where the build has no FFV1 stream.
+        if (error == 0 && !getenv("CAMERA_APP_SITL_TERRAIN") && !getenv("CAMERA_APP_SITL_THERMAL_REPLAY")) {
             error = pthread_create(&media->thermal_thread, nullptr, render_raw_thermal, media);
             if (error == 0) media->thermal_thread_started = true;
             else errno = error;
@@ -949,6 +985,12 @@ bool APC_Media_SITL::thermal_range(struct ca_thermal_range *range)
     pthread_mutex_lock(&media->image_lock);
     range->sampled_us = media->thermal_sampled_us;
     range->frame_sequence = media->thermal_sequence;
+    if (media->replay_range.frame_sequence) *range = media->replay_range;
+    else if (getenv("CAMERA_APP_SITL_THERMAL_REPLAY")) {
+        // no replayed frame yet: nothing has been measured
+        pthread_mutex_unlock(&media->image_lock);
+        return false;
+    }
     pthread_mutex_unlock(&media->image_lock);
 #else
     /* Host protocol tests can freeze a sample to exercise thermal dropout. */

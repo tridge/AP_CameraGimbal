@@ -34,14 +34,18 @@ int main()
     assert(!ca_thermal_worker_submit(w, pixels, 1, 1, 0, 0));
     assert(submit(w, 0));
     wait_for(w, 1);
-    assert(!submit(w, 199999));
+    assert(!submit(w, 149999)); // a quarter of an interval early is allowed, more is not
     for (unsigned i = 1; i <= 8; i++) {
         assert(submit(w, i*200000));
         wait_for(w, i+1);
     }
+    // refusals at the production entry are counted there
+    assert(!ca_thermal_worker_wants(w, 8*200000 + 100000));
+    assert(ca_thermal_worker_wants(w, 9*200000 - 40000)); // jitter within a quarter interval
+    assert(ca_thermal_worker_wants(w, 60*200000));        // after a gap
     auto counts = ca_thermal_worker_counters(w);
     assert(counts.accepted == 9 && counts.result_drops == 1 && counts.bad_frames == 9);
-    assert(counts.rate_drops == 1 && counts.busy_drops == 0);
+    assert(counts.rate_drops == 2 && counts.busy_drops == 0);
     assert(ca_thermal_worker_configure(w, c));
     ca_scan_sample sample{};
     uint64_t first_generation = 0;

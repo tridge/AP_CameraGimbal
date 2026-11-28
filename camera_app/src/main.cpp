@@ -15,6 +15,7 @@
 #include "backends/zt30/ram_app.h"
 #endif
 #include "camera_app/backend.h"
+#include "camera_app/thermal_detector.h"
 #include "camera_app/manual_control.h"
 #include "camera_app/config.h"
 #include "camera_app/video_metadata.h"
@@ -722,6 +723,9 @@ APC_CameraApp::~APC_CameraApp()
 #endif
     ca_backend_close(_backend);
     ca_media_close(_media);
+#if APCAM_HAVE_RAW_THERMAL
+    ca_detector_stop(); // after the frame producers
+#endif
     ca_binlog_close();
 #if APCAM_HAVE_XFROBOT
     ca_xfrobot_server_close(_xfrobot);

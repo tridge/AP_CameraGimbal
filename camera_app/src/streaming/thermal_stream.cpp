@@ -187,14 +187,16 @@ void ca_thermal_stream_source_timeout(ca_thermal_stream *s,unsigned milliseconds
 }
 void ca_thermal_stream_publish_terrain(ca_thermal_stream *s, const uint16_t *pixels,
                                       uint64_t capture_us, const char *telemetry, uint8_t gain, float hfov,
-                                      const ca_metadata *render_pose, const timespec *render_utc)
+                                      const ca_metadata *render_pose, const timespec *render_utc,
+                                      bool rotated_180)
 {
     if (!s || !pixels || !telemetry || !*telemetry) return;
     // Terrain pixels are already upright. Metadata belongs to the rendered
     // pose, not the newer vehicle state at encoding/client delivery time.
     ca_metadata pose=render_pose?*render_pose:ca_metadata{};
     timespec captured=render_utc?*render_utc:timespec{};
-    publish_frame(s, pixels, capture_us, telemetry, gain, false, "terrain", hfov, pose, captured);
+    // Rendered pixels are upright; a replayed recording keeps its own orientation.
+    publish_frame(s, pixels, capture_us, telemetry, gain, rotated_180, "terrain", hfov, pose, captured);
 }
 
 int ca_thermal_stream_capture(ca_thermal_stream *s, const char *root,
@@ -623,7 +625,7 @@ int ca_thermal_stream_capture(ca_thermal_stream *,const char *,const ca_survey_r
 void ca_thermal_stream_publish(ca_thermal_stream *,const uint16_t *,const timespec *,uint8_t,bool) {}
 void ca_thermal_stream_source_timeout(ca_thermal_stream *, unsigned) {}
 void ca_thermal_stream_publish_assumed(ca_thermal_stream *,const uint16_t *,const timespec *,uint8_t,bool,uint64_t) {}
-void ca_thermal_stream_publish_terrain(ca_thermal_stream *, const uint16_t *, uint64_t, const char *, uint8_t, float, const ca_metadata *, const timespec *) {}
+void ca_thermal_stream_publish_terrain(ca_thermal_stream *, const uint16_t *, uint64_t, const char *, uint8_t, float, const ca_metadata *, const timespec *, bool) {}
 unsigned ca_thermal_stream_port() { return 0; }
 bool ca_thermal_stream_available() { return false; }
 unsigned ca_thermal_stream_fps() { return 0; }

@@ -12,6 +12,11 @@
 struct ca_sitl_raw_thermal {
     ca_metadata pose;
     timespec captured_at;
+    bool valid;  // false: the renderer had no frame for this request
+    bool replay; // recorded frame: use its own geometry
+    bool rotated_180, have_ground;
+    bool ground_fixed; // use ground_m as given; otherwise only where there is no terrain data
+    float hfov_deg, ground_m;
     uint16_t pixels[640U*512U];
     // Predicted pose and source ages can exceed the live-video JSON bound.
     char telemetry[2048];

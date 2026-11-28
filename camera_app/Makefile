@@ -172,7 +172,8 @@ COMMON_SOURCES := $(if $(filter z1mini,$(CAMERA_BACKEND)),src/protocol/xfrobot_s
 
 ifneq ($(filter mt11 zt30,$(CAMERA_BACKEND)),)
 ifneq ($(ZT30_RAM_BUILD),1)
-COMMON_SOURCES += src/media/thermal_detect.cpp src/media/thermal_worker.cpp src/protocol/detection.cpp
+COMMON_SOURCES += src/media/thermal_detect.cpp src/media/thermal_worker.cpp src/media/thermal_detector.cpp \
+	src/protocol/detection.cpp
 endif
 endif
 
