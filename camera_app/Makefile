@@ -172,7 +172,7 @@ COMMON_SOURCES := $(if $(filter z1mini,$(CAMERA_BACKEND)),src/protocol/xfrobot_s
 
 ifneq ($(filter mt11 zt30,$(CAMERA_BACKEND)),)
 ifneq ($(ZT30_RAM_BUILD),1)
-COMMON_SOURCES += src/media/thermal_detect.cpp src/media/thermal_worker.cpp
+COMMON_SOURCES += src/media/thermal_detect.cpp src/media/thermal_worker.cpp src/protocol/detection.cpp
 endif
 endif
 
@@ -1192,3 +1192,13 @@ thermal-worker-test: build/tests/test_thermal_worker
 	./$<
 
 test: thermal-worker-test
+
+build/tests/test_detection: tests/test_detection.cpp src/protocol/detection.cpp src/protocol/survey.cpp src/protocol/targeting.cpp src/config.cpp include/camera_app/detection.h
+	@mkdir -p $(@D)
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) $(filter %.cpp,$^) -pthread -o $@
+
+.PHONY: detection-test
+detection-test: build/tests/test_detection
+	./$< tests/detection_golden.hex
+
+test: detection-test

@@ -212,22 +212,31 @@ uint64_t ca_survey_grid::deadline(uint64_t start, unsigned slot) const
     return start+uint64_t(seconds*1000);
 }
 
+bool ca_survey_ray(const ca_metadata &m, double tx, double ty, double ned[3])
+{
+    if (!m.have_vehicle_attitude || !m.have_gimbal_attitude) return false;
+    double yaw=m.vehicle_yaw_rad+m.gimbal_yaw_rad, pitch=m.gimbal_pitch_rad, roll=m.gimbal_roll_rad;
+    if(!isfinite(yaw)||!isfinite(pitch)||!isfinite(roll)) return false;
+    double cp=cos(pitch),sp=sin(pitch),cy=cos(yaw),sy=sin(yaw),cr=cos(roll),sr=sin(roll);
+    // Camera x points along the boresight, y right, z down. Rotate to NED.
+    double right=cr*tx-sr*ty,down=sr*tx+cr*ty;
+    ned[0]=cy*(cp+sp*down)-sy*right;
+    ned[1]=sy*(cp+sp*down)+cy*right;
+    ned[2]=-sp+cp*down;
+    return true;
+}
+
 bool ca_survey_footprint(const ca_metadata &m, float ground, float hfov,
                          float aspect, double points[4][2])
 {
     if (!m.have_position || !m.have_vehicle_attitude || !m.have_gimbal_attitude ||
         !isfinite(ground) || m.alt_amsl_m<=ground || !isfinite(hfov) || hfov<=0 || hfov>=150 || aspect<=0) return false;
-    double yaw=m.vehicle_yaw_rad+m.gimbal_yaw_rad, pitch=m.gimbal_pitch_rad, roll=m.gimbal_roll_rad;
-    if(!isfinite(yaw)||!isfinite(pitch)||!isfinite(roll)) return false;
-    double cp=cos(pitch),sp=sin(pitch),cy=cos(yaw),sy=sin(yaw),cr=cos(roll),sr=sin(roll);
     const double h=tan(hfov*rad/2),v=h/aspect;
     const int xs[4]={-1,1,1,-1},ys[4]={-1,-1,1,1};
     for(unsigned i=0;i<4;i++) {
-        // Camera x points along the boresight, y right, z down. Rotate to NED.
-        double right=cr*xs[i]*h-sr*ys[i]*v,down=sr*xs[i]*h+cr*ys[i]*v;
-        double n=cy*(cp+sp*down)-sy*right;
-        double e=sy*(cp+sp*down)+cy*right;
-        double d=-sp+cp*down;
+        double ray[3];
+        if(!ca_survey_ray(m,xs[i]*h,ys[i]*v,ray)) return false;
+        double n=ray[0],e=ray[1],d=ray[2];
         if(d<.02) return false;
         double scale=(m.alt_amsl_m-ground)/d;
         if(hypot(n,e)*scale>20000) return false;
