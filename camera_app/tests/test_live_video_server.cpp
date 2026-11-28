@@ -81,6 +81,7 @@ int main(int argc, char **argv)
                                          h264_length, 0U, true, fov(88.0f)) < 0) {
             goto done;
         }
+        if (attempt == 0) continue; // The next picture determines the first duration.
         ssize_t bytes = recv(fd, received + used, sizeof(received) - used, 0);
         if (bytes > 0) used += (size_t)bytes;
         if (contains(received, used, "ftyp") &&

@@ -627,7 +627,7 @@ static void *video_thread(void *opaque)
                 unsigned live_stream = media->has_thermal ?
                     (stream == 1U ? (thermal_main ? 0U : 1U) : (thermal_main ? 1U : 0U)) : stream;
                 (void)ca_live_video_server_publish(media->live_video, live_stream,
-                                                    data, length, pts,
+                                                    data, length, pts * 100 / 9,
                                                     key_frame, &optics);
                 (void)ca_rtsp_push_h264_stream(media->rtsp, live_stream, data,
                                                 length, key_frame, &optics);

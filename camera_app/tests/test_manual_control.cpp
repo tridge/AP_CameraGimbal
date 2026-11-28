@@ -107,6 +107,12 @@ int main(void)
     assert(exchange(&c, fd, p).result == 0 && yaw_rate > .5f);
     p.action = APCAM_MANUAL_ZOOM; p.value = APCAM_ZOOM_CONTROL_MAX;
     assert(exchange(&c, fd, p).result == 0 && yaw_rate == 0 && c.stop_ms == 0 && c.active);
+    p.action = APCAM_MANUAL_RIGHT; p.value = 30; p.sequence = 4;
+    assert(exchange(&c, fd, p).result == 0 && yaw_rate > .5f);
+    p.action = APCAM_MANUAL_STOP; p.sequence = 6;
+    assert(exchange(&c, fd, p).result == 0 && yaw_rate == 0);
+    p.action = APCAM_MANUAL_RIGHT; p.sequence = 5;
+    assert(exchange(&c, fd, p).result == 0 && yaw_rate == 0 && !c.stop_ms);
     for (unsigned i = 0; i < 10; i++) {
         clock_ms += 1000;
         p.action = APCAM_MANUAL_RENEW;

@@ -142,8 +142,10 @@
   const controls = [...document.querySelectorAll('[data-direction]'), document.getElementById('live-center'), rate, zoom].filter(Boolean);
   const refreshControls = () => { controls.forEach(control => { control.disabled = !lease; }); };
   enable.checked = false; refreshControls();
-  const controlRequest = async (action, token, value) => {
+  let sequence = 0, outstanding = 0;
+  const controlRequest = async (action, token, value, seq) => {
     const body = new URLSearchParams({csrf: script.dataset.csrf, action, lease: token});
+    if (seq !== undefined) body.set('seq', seq);
     if (value !== undefined) body.set('value', value);
     const controller = new AbortController();
     // The web endpoint waits up to five seconds for the camera. Optical lens
@@ -194,25 +196,53 @@
     if (!lease) { controlStatus.textContent = L.enableFirst; return false; }
     const previous = lease;
     try {
-      const message = await controlRequest(action, previous, value);
+      const message = await controlRequest(action, previous, value, action === 'center' ? ++sequence : undefined);
       controlStatus.textContent = message || L.commandSent;
-      // Refresh before the 180 ms manual pulse and 150 ms native watchdog.
-      // Keep requests serialized; a slow or throttled browser stops safely.
-      await new Promise(resolve => window.setTimeout(resolve, action === 'zoom' ? 100 : 50));
       return lease === previous;
     } catch (error) {
-      // A rejected zoom/command is not a lost lease. Stop any held direction;
-      // the independent renewal detects expiry, restart or disconnection.
-      held = null;
       controlStatus.textContent = L.controlFailed + error.message; return false;
     }
   };
-  const release = () => { held = null; };
-  document.querySelectorAll('[data-direction]').forEach(button => button.addEventListener('pointerdown', async event => {
-    event.preventDefault(); if (!enable.checked || held) return; held = button.dataset.direction; button.setPointerCapture(event.pointerId);
-    const direction = held; while (held === direction && await sendControl(direction, Number(rate.value).toFixed(0))) {}
-  }));
-  window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); window.addEventListener('blur', release);
+  const release = event => {
+    if (!held || (event?.pointerId !== undefined && event.pointerId !== held.pointerId)) return;
+    held = null;
+    controlRequest('stop', lease, undefined, ++sequence).catch(error => {
+      controlStatus.textContent = L.controlFailed + error.message;
+    });
+  };
+  const pulse = async () => {
+    if (!held || outstanding >= 4) return;
+    const press = held;
+    ++outstanding;
+    try {
+      await controlRequest(press.direction, lease, rate.value, ++sequence);
+    } catch (error) {
+      if (held === press) {
+        release();
+        controlStatus.textContent = L.controlFailed + error.message;
+      }
+    } finally { --outstanding; }
+  };
+  // Renew the camera's bounded pulse without waiting for a VPN round trip.
+  let timer;
+  document.querySelectorAll('[data-direction]').forEach(button => {
+    button.addEventListener('pointerdown', event => {
+      event.preventDefault();
+      if (!lease || held) return;
+      held = {direction: button.dataset.direction, pointerId: event.pointerId};
+      button.setPointerCapture(event.pointerId);
+      pulse();
+      window.clearInterval(timer);
+      timer = window.setInterval(() => {
+        if (held) pulse(); else window.clearInterval(timer);
+      }, 110);
+    });
+    button.addEventListener('lostpointercapture', release);
+  });
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+  window.addEventListener('blur', release);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
   document.getElementById('live-center')?.addEventListener('click', () => sendControl('center'));
   rate?.addEventListener('input', () => {
     rateValue.textContent = Number(rate.value).toFixed(0) + '°/s';

@@ -19,8 +19,20 @@ static const ca_optics *fov(float hfov)
     return &sample;
 }
 
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+// Alternate 30 and 60 ms between pictures to exercise a variable-rate encoder.
+static uint64_t capture_us(unsigned frame)
+{
+    return (frame / 2U) * 90000ULL + (frame % 2U) * 30000U;
+}
+
 struct stream_file {
     int fd;
+    unsigned fragments;
 };
 
 static int stream_write(void *opaque, const void *buffer, size_t length)
@@ -28,6 +40,13 @@ static int stream_write(void *opaque, const void *buffer, size_t length)
     struct stream_file *output = (stream_file*)(opaque);
     const uint8_t *data = (const uint8_t*)(buffer);
 
+    if (length >= 8 && !memcmp(data + 4, "moof", 4)) {
+        auto *tfdt = static_cast<const uint8_t *>(memmem(data, length, "tfdt", 4));
+        assert(tfdt && tfdt + 16 <= data + length && tfdt[4] == 1);
+        uint64_t timestamp = (uint64_t(be32(tfdt + 8)) << 32) | be32(tfdt + 12);
+        assert(timestamp == capture_us(output->fragments) * 9 / 100);
+        ++output->fragments;
+    }
     while (length != 0U) {
         ssize_t written = write(output->fd, data, length);
         if (written <= 0) return -1;
@@ -35,11 +54,6 @@ static int stream_write(void *opaque, const void *buffer, size_t length)
         length -= (size_t)written;
     }
     return 0;
-}
-
-static uint32_t be32(const uint8_t *p)
-{
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
 /* The closed file must carry a sidx after the moov that covers it to the
@@ -127,7 +141,7 @@ int main(int argc, char **argv)
         ca_metadata_set_gimbal_attitude(0.0f, -0.5f, 0.25f);
         ca_metadata_set_zoom(2.0f);
         if (ca_mp4_write_video(writer, data + start, end - start, frames * 9000U, frames == 0U, fov(hfov_deg)) < 0 ||
-            ca_fmp4_write_video(fragmented, data + start, end - start, frames * 9000U, frames == 0U, fov(hfov_deg)) < 0) return 7;
+            ca_fmp4_write_video(fragmented, data + start, end - start, capture_us(frames), frames == 0U, fov(hfov_deg)) < 0) return 7;
         start = end;
         frames++;
         if (frames == 10U && getenv("CA_TEST_MP4_PAUSE") != NULL) {
@@ -139,7 +153,7 @@ int main(int argc, char **argv)
     ca_metadata_set_position(-353632610 + (int32_t)frames, 1491652300,
                               620.25f, 36.5f, 1.25f);
     if (ca_mp4_write_video(writer, data + start, (size_t)st.st_size - start, frames * 9000U, false, fov(hfov_deg)) < 0 ||
-        ca_fmp4_write_video(fragmented, data + start, (size_t)st.st_size - start, frames * 9000U, false, fov(hfov_deg)) < 0 ||
+        ca_fmp4_write_video(fragmented, data + start, (size_t)st.st_size - start, capture_us(frames), false, fov(hfov_deg)) < 0 ||
         ca_mp4_write_video(writer, standalone_sei, sizeof(standalone_sei), 0, false, fov(hfov_deg)) < 0) return 8;
     if (getenv("CA_TEST_MP4_PAUSE") != NULL) {
         puts("READY unclosed recording");
@@ -148,6 +162,7 @@ int main(int argc, char **argv)
     }
     if (ca_mp4_close(writer) < 0 || ca_fmp4_close(fragmented) < 0 ||
         fsync(output.fd) < 0 || close(output.fd) < 0) return 8;
+    assert(output.fragments == frames + 1);
     assert(frames > 0U); /* fixture must contain per-frame AUDs */
     free(data);
     if (!misb) check_index(argv[2], frames);

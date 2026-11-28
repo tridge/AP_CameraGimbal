@@ -20,7 +20,8 @@ enum apcam_manual_action {
     APCAM_CAPTURE_PHOTO,
     APCAM_RECORD_START,
     APCAM_RECORD_STOP,
-    APCAM_GET_LIVE_STATUS
+    APCAM_GET_LIVE_STATUS,
+    APCAM_MANUAL_STOP
 };
 struct apcam_manual_packet {
     uint32_t magic, action;
@@ -29,7 +30,7 @@ struct apcam_manual_packet {
         struct { float roll, pitch, yaw; uint32_t valid; } attitude; // radians in status replies
     };
     float value;
-    int32_t result;
+    union { int32_t result; uint32_t sequence; }; // reply result or request motion sequence
 };
 APC_STATIC_ASSERT(sizeof(struct apcam_manual_packet) == 32, "manual control IPC layout");
 #endif
