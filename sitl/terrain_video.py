@@ -622,7 +622,7 @@ class Encoder:
         self.codec.options = {'preset': 'ultrafast', 'tune': 'zerolatency', 'crf': '23',
                               'x265-params' if hevc else 'x264-params':
                                   f'aud=0:repeat-headers=1:keyint={fps}:scenecut=0:bframes=0' +
-                                  (':pools=none:frame-threads=1:log-level=error' if hevc else '')}
+                                  (':pools=4:wpp=1:frame-threads=1:log-level=error' if hevc else '')}
         self.codec.open()
 
     def encode(self, image, pts, force_key=False):
