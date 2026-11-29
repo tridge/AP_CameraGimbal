@@ -769,12 +769,13 @@ static int stream_write_at(int64_t offset, const void *buffer, size_t size,
 }
 
 int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
-                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque, bool hevc)
+                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque,
+                 enum ca_video_codec codec)
 {
     struct ca_fmp4 *writer;
 
     if (result == NULL || width == 0U || height == 0U || frame_rate == 0U ||
-        write == NULL) {
+        write == NULL || (codec != CA_VIDEO_H264 && codec != CA_VIDEO_H265)) {
         errno = EINVAL;
         return -1;
     }
@@ -786,7 +787,7 @@ int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
     writer->mux = MP4E_open(1, 1, writer, stream_write_at);
     if (writer->mux == NULL || writer->failed ||
         mp4_h26x_write_init(&writer->track, writer->mux,
-                            (int)width, (int)height, hevc) != MP4E_STATUS_OK) {
+                            (int)width, (int)height, codec == CA_VIDEO_H265) != MP4E_STATUS_OK) {
         int saved_errno = errno != 0 ? errno : EIO;
         if (writer->mux != NULL) (void)MP4E_close(writer->mux);
         delete writer;
