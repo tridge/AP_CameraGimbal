@@ -651,7 +651,9 @@ def main():
         parser.add_argument(f'--codec{stream}', choices=('h264', 'h265'), default='h264')
     parser.add_argument('--fps', type=int, default=20)
     args = parser.parse_args()
-    terrain_mode = not args.simple and (args.check or bool(os.environ.get('CAMERA_APP_SITL_TERRAIN')))
+    # a synthetic scene of known landmarks, in place of terrain, for geolocation tests
+    landmarks = os.environ.get('CAMERA_GIMBAL_SITL_SCENE') == 'landmarks'
+    terrain_mode = not args.simple and not landmarks and (args.check or bool(os.environ.get('CAMERA_APP_SITL_TERRAIN')))
     dependencies(terrain_mode)
     socket.setdefaulttimeout(10)  # also bounds mp_tile's background HTTP requests
     downloads = env_int('CAMERA_GIMBAL_SITL_TILE_THREADS', 16, 1, 64)
@@ -666,7 +668,11 @@ def main():
         parser.error('invalid private connection')
     sizes = [(args.width1, args.height1), (args.width2, args.height2),
              (args.width3, args.height3), (args.width4, args.height4), (args.width5, args.height5)]
-    scene = Scene(sizes, downloads, radius) if terrain_mode else FixtureScene(sizes)
+    if landmarks:
+        from landmark_scene import LandmarkScene
+        scene = LandmarkScene(sizes)
+    else:
+        scene = Scene(sizes, downloads, radius) if terrain_mode else FixtureScene(sizes)
     frame_clock = os.environ.get('CAMERA_GIMBAL_SITL_FRAME_CLOCK') == '1'
     encoders = [Encoder(size, args.fps, getattr(args, f'codec{i+1}')) for i, size in enumerate(sizes)]
     # packaged as sitl.terrain_video on Windows, run as a script elsewhere
@@ -683,7 +689,8 @@ def main():
         connection = socket.create_connection(('127.0.0.1', args.connect)) if args.connect else socket.socket(fileno=args.fd)
         if args.connect:
             connection.sendall(args.token.encode('ascii'))
-        connection.sendall(b'R')  # source and codec setup succeeded
+        reports_pose = isinstance(scene, Scene)  # terrain predicts the pose used for rendering
+        connection.sendall(b'P' if reports_pose else b'R')
         with connection as sock, sock.makefile('rb') as requests, \
                 ThreadPoolExecutor(max_workers=4, thread_name_prefix='video-encode') as pool:
             count, started = 0, time.monotonic()
@@ -764,6 +771,9 @@ def main():
                 for future in futures:
                     sock.sendall(future.result() if future else struct.pack('!II', 0, 0))
                 sock.sendall(exposure)
+                if reports_pose:
+                    pose = json.dumps(scene.thermal_metadata(record), allow_nan=False, separators=(',', ':')).encode()
+                    sock.sendall(struct.pack('!I', len(pose)) + pose)
                 if record.get('tracking_frame'):
                     if tracking_pixels is None:
                         raise RuntimeError('tracking source unavailable')
@@ -778,7 +788,7 @@ def main():
                         metadata = json.dumps(recorded[1], allow_nan=False, separators=(',', ':')).encode('utf-8')
                         sock.sendall(struct.pack('!II', len(raw), len(metadata)) + raw + metadata)
                 elif record.get('raw_thermal'):
-                    if not terrain_mode or not record['thermal'][1]:
+                    if not (terrain_mode or landmarks) or not record['thermal'][1]:
                         raise ValueError('raw terrain requested without a thermal terrain renderer')
                     raw = scene.raw_thermal(record, valid).astype('<u2', copy=False).tobytes()
                     metadata = json.dumps(scene.thermal_metadata(record), allow_nan=False, separators=(',', ':')).encode('utf-8')
