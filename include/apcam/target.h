@@ -106,6 +106,20 @@
 #ifndef APCAM_SIM_OPTICAL_ZOOM_STEP
 #define APCAM_SIM_OPTICAL_ZOOM_STEP 0.0f
 #endif
+#if defined(CAMERA_APP_ZT30_RAM)
+#define APCAM_CAL_LENSES(X)
+#define APCAM_HAVE_CALIBRATION 0
+#else
+#define APCAM_HAVE_CALIBRATION 1
+#if APCAM_TARGET == APCAM_TARGET_MT11 || APCAM_TARGET == APCAM_TARGET_ZT30
+#define APCAM_CAL_LENSES(X) X(W, wide, CA_CAL_WIDE) X(Z, zoom, CA_CAL_ZOOM) X(T, thermal, CA_CAL_THERMAL)
+#elif APCAM_TARGET == APCAM_TARGET_ZR10
+#define APCAM_CAL_LENSES(X) X(Z, zoom, CA_CAL_ZOOM)
+#else
+#define APCAM_CAL_LENSES(X) X(W, wide, CA_CAL_WIDE)
+#endif
+#endif
+
 /* Some modules retain zoom independently from the selected RGB source. */
 #ifndef APCAM_ZOOM_SELECTS_LENS
 #define APCAM_ZOOM_SELECTS_LENS 1

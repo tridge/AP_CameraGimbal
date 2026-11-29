@@ -112,6 +112,11 @@ static const struct ca_camera_parameter parameters[] = {
     CONFIG("OSD_THERMAL_FOV", "Thermal field of view in RGB (nominal alignment)"),
 #endif
     CONFIG("MAV_POS_TARGET", "Position targeting"),
+#define CAL_LENS(K, L, I) CONFIG("CAL_" #K "_ROLL", #L " roll (centidegrees)"), \
+    CONFIG("CAL_" #K "_TILT", #L " tilt (centidegrees)"), CONFIG("CAL_" #K "_PAN", #L " pan (centidegrees)"), \
+    CONFIG("CAL_" #K "_FOCAL", #L " focal scale (x10000)"), CONFIG("CAL_" #K "_ID", #L " calibration ID"),
+    APCAM_CAL_LENSES(CAL_LENS)
+#undef CAL_LENS
     CONFIG("TRACK_METHOD", "Location tracking control method"),
     CONFIG("LOG_DISARMED", "Log when disarmed"),
 #if APCAM_HAVE_PHOTO && (APCAM_HAVE_THERMAL || defined(CAMERA_APP_ZT30_DEV))
@@ -168,8 +173,8 @@ bool ca_camera_param_info(size_t index, struct ca_camera_parameter *parameter)
         int minimum, maximum;
         parameter->option_count = ca_config_param_options((size_t)parameter->config_index,
             &parameter->options, &minimum, &maximum);
-        parameter->minimum = (float)minimum;
-        parameter->maximum = (float)maximum;
+        parameter->minimum = minimum;
+        parameter->maximum = maximum;
         struct ca_config defaults;
         ca_config_defaults(&defaults);
         parameter->initial = (float)ca_config_param_get(&defaults, (size_t)parameter->config_index);
@@ -177,7 +182,7 @@ bool ca_camera_param_info(size_t index, struct ca_camera_parameter *parameter)
     return true;
 }
 
-bool ca_camera_param_valid(const struct ca_camera_parameter *parameter, float value)
+bool ca_camera_param_valid(const struct ca_camera_parameter *parameter, double value)
 {
     if (!isfinite(value)) return false;
     if (parameter->option_count) {
@@ -187,7 +192,7 @@ bool ca_camera_param_valid(const struct ca_camera_parameter *parameter, float va
         return false;
     }
     return value >= parameter->minimum && value <= parameter->maximum &&
-           (parameter->type == 9 || truncf(value) == value);
+           (parameter->type == 9 || trunc(value) == value);
 }
 
 static void xml_text(FILE *out, const char *text)
@@ -219,7 +224,7 @@ char *ca_camera_definition(size_t *length)
         fprintf(out, "    <parameter name=\"%s\" type=\"%s\" default=\"%.9g\"",
                 p.name, p.type == 9 ? "float" : p.type == 1 ? "bool" : "int32", (double)p.initial);
         if (!p.option_count) {
-            fprintf(out, " min=\"%.9g\" max=\"%.9g\"", (double)p.minimum, (double)p.maximum);
+            fprintf(out, " min=\"%.9g\" max=\"%.10g\"", (double)p.minimum, (double)p.maximum);
             if (p.operation == CA_CAMERA_ZOOM || p.operation == CA_CAMERA_OPTICAL_ZOOM)
                 fputs(" step=\"0.1\"", out);
             else if (p.type != 9) fputs(" step=\"1\"", out);

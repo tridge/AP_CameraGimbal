@@ -62,7 +62,7 @@ static const struct fmt_record formats[] = {
     FMT(CA_LOG_SYS,ca_log_sys,"SYS","QffQQQB","TimeUS,CPUTemp,CPULoad,MemFree,MemAvail,SDFree,Valid"),
     FMT(CA_LOG_AE,ca_exposure,"AE","QBBHBBifffffff","TimeUS,Lens,Src,Valid,Mode,State,Result,US,AG,DG,IG,Y,Targ,Err"),
     FMT(CA_LOG_VEND,ca_log_vendor,"VEND","QBHZ","TimeUS,Opcode,Length,Payload"),
-    FMT(CA_LOG_PARM,ca_log_parm,"PARM","QNf","TimeUS,Name,Value"),
+    FMT(CA_LOG_PARM,ca_log_parm,"PARM","QNd","TimeUS,Name,Value"),
     FMT(CA_LOG_MSG,ca_log_msg,"MSG","QZ","TimeUS,Message"),
     FMT(CA_LOG_POS,ca_log_pos,"POS","QILLfffffBB","TimeUS,BootMS,Lat,Lng,Alt,RelAlt,VN,VE,VD,SS,SC"),
     FMT(CA_LOG_ATT,ca_log_att,"ATT","QIBffffffBB","TimeUS,TBoot,Src,Roll,Pitch,Yaw,RollRate,PitchRate,YawRate,SS,SC"),
@@ -92,7 +92,7 @@ static const struct fmt_record formats[] = {
     FMT(CA_LOG_STAT,ca_log_stat,"STAT","QIII","TimeUS,Dropped,Queued,Errors"),
     FMT(CA_LOG_TIME,ca_log_time,"TIME","QQ","TimeUS,UTC"),
     FMT(CA_LOG_ROI,ca_log_roi,"ROI","QLLfB","TimeUS,Lat,Lng,Alt,Active"),
-    FMT(CA_LOG_PRMA,ca_log_parm,"PRMA","QNf","TimeUS,Name,Value"),
+    FMT(CA_LOG_PRMA,ca_log_parm,"PRMA","QNd","TimeUS,Name,Value"),
 };
 APC_STATIC_ASSERT(sizeof(struct fmt_record)==89, "DataFlash FMT layout");
 uint64_t ca_binlog_time_us(void)
@@ -176,7 +176,7 @@ void ca_binlog_message(const char *text)
     snprintf(r.text,sizeof(r.text),"%s",text);
     ca_binlog_emit(CA_LOG_MSG,&r,sizeof(r));
 }
-void ca_binlog_parameter(const char *name,float value,bool applied)
+void ca_binlog_parameter(const char *name,double value,bool applied)
 {
     struct ca_log_parm r={.time_us=ca_binlog_time_us()};
     r.value = value;

@@ -245,6 +245,12 @@ private:
         {"detect", "log", Kind::Bool, offsetof(ca_config, detect.log), sizeof(bool), NULL, 0, 0, 0, "DET_LOG"},
 #endif
 
+#define CAL_FIELD(K, L, I, F, N, LO, HI) {"calibration", #L "_" #F, Kind::Int, offsetof(ca_config, calibration[I].F), sizeof(int), NULL, 0, LO, HI, "CAL_" #K "_" #N},
+#define CAL_LENS(K, L, I) CAL_FIELD(K,L,I,roll,ROLL,-1000,1000) CAL_FIELD(K,L,I,tilt,TILT,-1000,1000) \
+        CAL_FIELD(K,L,I,pan,PAN,-1000,1000) CAL_FIELD(K,L,I,focal,FOCAL,9000,11000) CAL_FIELD(K,L,I,id,ID,0,2147483647)
+        APCAM_CAL_LENSES(CAL_LENS)
+#undef CAL_LENS
+#undef CAL_FIELD
         {"logging", "disarmed", Kind::Bool, offsetof(struct ca_config, log_disarmed),
          sizeof(((struct ca_config *)0)->log_disarmed), NULL, 0U, 0, 0, "LOG_DISARMED"},
         {"general", "timezone", Kind::Timezone,

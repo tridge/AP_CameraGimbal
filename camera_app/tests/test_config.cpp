@@ -159,7 +159,17 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.265") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 66U);
+    assert(ca_config_param_count() == 81U);
+    for (auto &lens : config.calibration) assert(lens.focal == 10000 && !lens.roll && !lens.id);
+    int cal_id = ca_config_param_find("CAL_W_ID");
+    assert(ca_config_param_save(&config,path,cal_id,2147483647)==0 && config.calibration[CA_CAL_WIDE].id==2147483647);
+    assert(ca_config_param_save(&config,path,cal_id,2147483648.)<0);
+    assert(ca_config_param_save(&config,path,ca_config_param_find("CAL_T_FOCAL"),8999)<0);
+    assert(ca_config_param_save(&config,path,ca_config_param_find("CAL_W_TILT"),-30)==0);
+    assert(!config.calibration[CA_CAL_WIDE].id);
+    ca_config persisted;
+    ca_config_defaults(&persisted);
+    assert(ca_config_load(&persisted,path,error,sizeof(error))==0 && !persisted.calibration[CA_CAL_WIDE].id);
     const int recording_codec = ca_config_param_find("REC_CODEC");
     assert(ca_config_param_save(&config, path, recording_codec, CA_VIDEO_H264) == 0);
     assert(config.recording_codec == CA_VIDEO_H264 && config.main_codec == CA_VIDEO_H265);
@@ -251,7 +261,7 @@ int main(int argc, char **argv)
         }
         /* Every numeric kind must round-trip through its INI representation. */
         int value = ca_config_param_get(&config, i);
-        assert(ca_config_param_save(&config, path, i, (float)value) == 0);
+        assert(ca_config_param_save(&config, path, i, value) == 0);
         assert(ca_config_param_get(&config, i) == value);
     }
     assert(ca_config_param_find("TIMEZONE") == -1);

@@ -10,7 +10,7 @@ public:
         const char *s = field.section, *k = field.key;
         if (!strcmp(s, "video")) return true;
         if (!strcmp(s, "general") || !strcmp(s, "logging") || !strcmp(s, "capture") ||
-            !strcmp(s, "image") || !strcmp(s,"survey")) return true;
+            !strcmp(s, "image") || !strcmp(s,"survey") || !strcmp(s,"calibration")) return true;
         if (!strcmp(s,"detect")) return APCAM_HAVE_RAW_THERMAL;
         if(!strcmp(s,"overlay"))return true;
         if (!strcmp(s,"stream.main") || !strcmp(s,"recording")) return true;

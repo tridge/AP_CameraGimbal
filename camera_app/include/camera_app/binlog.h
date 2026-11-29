@@ -35,7 +35,7 @@ struct __attribute__((packed)) ca_log_packet {
     uint8_t data[192];
 };
 struct __attribute__((packed)) ca_log_vendor { uint64_t time_us; uint8_t opcode; uint16_t length; char payload[64]; };
-struct __attribute__((packed)) ca_log_parm { uint64_t time_us; char name[16]; float value; };
+struct __attribute__((packed)) ca_log_parm { uint64_t time_us; char name[16]; double value; };
 struct __attribute__((packed)) ca_log_msg { uint64_t time_us; char text[64]; };
 struct __attribute__((packed)) ca_log_pos { uint64_t time_us; uint32_t boot_ms; int32_t lat, lon; float alt, relalt, vn, ve, vd; uint8_t source_system, source_component; };
 struct __attribute__((packed)) ca_log_att { uint64_t time_us; uint32_t boot_ms; uint8_t source; float roll,pitch,yaw,rollrate,pitchrate,yawrate; uint8_t source_system, source_component; };
@@ -132,7 +132,7 @@ void ca_binlog_stop(void);
 void ca_binlog_emit(uint8_t id, const void *data, size_t size);
 uint64_t ca_binlog_time_us(void);
 void ca_binlog_message(const char *text);
-void ca_binlog_parameter(const char *name, float value, bool applied);
+void ca_binlog_parameter(const char *name, double value, bool applied);
 void ca_binlog_feedback(const struct ca_gimbal_attitude *attitude);
 void ca_binlog_stats(void);
 void ca_binlog_vendor(uint8_t opcode, const uint8_t *payload, uint16_t length);

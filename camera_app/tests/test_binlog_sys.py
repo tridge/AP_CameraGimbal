@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory(prefix='apcam-sys-') as tmp:
     for index, path in enumerate(paths):
         reader = mavutil.mavlink_connection(str(path))
         samples = []
+        calibration_ids = []
         have_format = False
         while True:
             message = reader.recv_match()
@@ -23,9 +24,12 @@ with tempfile.TemporaryDirectory(prefix='apcam-sys-') as tmp:
             if message.get_type() == 'FMT' and message.Name == 'SYS':
                 assert message.Format == 'QffQQQB', message
                 have_format = True
+            if message.get_type() == 'PARM' and message.Name == 'CAL_W_ID':
+                calibration_ids.append(message.Value)
             if message.get_type() == 'SYS':
                 samples.append(message)
         reader.close()
+        assert calibration_ids == [16777217], calibration_ids
         assert have_format
         assert len(samples) == (2 if index == 0 else 1), samples
         for sample in samples:

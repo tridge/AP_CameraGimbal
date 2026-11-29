@@ -213,7 +213,14 @@ struct ca_detect_config {
     bool log;
 };
 
+enum ca_cal_lens { CA_CAL_WIDE, CA_CAL_ZOOM, CA_CAL_THERMAL, CA_CAL_NONE };
+
+struct ca_lens_calibration {
+    int roll, tilt, pan, focal, id;
+};
+
 struct ca_config {
+    struct ca_lens_calibration calibration[CA_CAL_NONE];
     struct ca_survey_config survey;
     struct ca_detect_config detect;
     struct ca_network_config network;
@@ -283,7 +290,7 @@ struct ca_config {
 bool ca_config_image_equal(const struct ca_config *a, const struct ca_config *b);
 void ca_config_copy_image(struct ca_config *destination, const struct ca_config *source);
 /* Validate and update a copy of the configuration without writing the INI. */
-int ca_config_param_assign(struct ca_config *config, size_t index, float value);
+int ca_config_param_assign(struct ca_config *config, size_t index, double value);
 void ca_config_defaults(struct ca_config *config);
 int ca_config_load(struct ca_config *config, const char *path,
                    char *error, size_t error_size);
@@ -304,10 +311,11 @@ bool ca_config_param_is_bool(size_t index);
 size_t ca_config_param_options(size_t index, const struct ca_config_option **options,
                                 int *minimum, int *maximum);
 const char *ca_config_param_name(size_t index);
+int ca_config_calibration_id_index(size_t index);
 int ca_config_param_find(const char *name);
 int ca_config_param_get(const struct ca_config *config, size_t index);
 int ca_config_param_save(struct ca_config *config, const char *path,
-                          size_t index, float value);
+                          size_t index, double value);
 const char *ca_photo_scope_name(enum ca_photo_scope scope);
 const char *ca_mount_orientation_name(enum ca_mount_orientation orientation);
 const char *ca_uart_protocol_name(enum ca_uart_protocol protocol);

@@ -94,6 +94,7 @@ void ca_config_defaults(struct ca_config *config)
     config->position_targeting = APCAM_DEFAULT_POSITION_TARGETING;
     config->osd_recording = !APCAM_HAVE_OVERLAY_RECORDING_SELECT;
     config->tracking_method = CA_TRACK_RATE;
+    for (auto &lens : config->calibration) lens.focal = 10000;
     config->mavlink_system_id = APCAM_DEFAULT_SYSTEM_ID;
     config->mavlink_camera_component_id = 100U; /* MAV_COMP_ID_CAMERA */
     config->mavlink_tcp_port = APCAM_DEFAULT_MAVLINK_PORT;
@@ -414,11 +415,28 @@ int ca_config_param_get(const struct ca_config *config, size_t index)
     return value;
 }
 
+static const APC_Config::Field *calibration_id_field(const APC_Config::Field &field)
+{
+    if (strcmp(field.section, "calibration")) return nullptr;
+    const char *suffix = strchr(field.key, '_');
+    if (!suffix || !strcmp(suffix, "_id")) return nullptr;
+    char key[24];
+    snprintf(key, sizeof(key), "%.*s_id", int(suffix - field.key), field.key);
+    return APC_Config::find(field.section, key);
+}
+
+int ca_config_calibration_id_index(size_t index)
+{
+    const auto *field = param_field(index);
+    const auto *id = field ? calibration_id_field(*field) : nullptr;
+    return id ? ca_config_param_find(id->param_name) : -1;
+}
+
 /* Replace only the requested key, retaining comments, unknown settings and
  * edits made by the web UI since startup. Rename prevents a partial INI from
  * being observed by readers if power is lost during the write. */
 static int save_field(const char *path, const APC_Config::Field *field,
-                       const char *value)
+                       const char *value, const APC_Config::Field *clear_id)
 {
     FILE *input = fopen(path, "r");
     FILE *output = NULL;
@@ -473,6 +491,11 @@ static int save_field(const char *path, const APC_Config::Field *field,
             char *equals = strchr(text, '=');
             if (equals != NULL) {
                 *equals = '\0';
+                if (clear_id && !strcmp(trim(text), clear_id->key)) {
+                    fprintf(output, "%s = 0\n", clear_id->key);
+                    free(copy);
+                    continue;
+                }
                 if (strcmp(trim(text), field->key) == 0) {
                     fprintf(output, "%s = %s\n", field->key, value);
                     written = true;
@@ -509,7 +532,7 @@ done: {
 }
 
 int ca_config_param_save(struct ca_config *config, const char *path,
-                          size_t index, float value)
+                          size_t index, double value)
 {
     const APC_Config::Field *field = param_field(index);
 #ifdef CAMERA_APP_ZT30_DEV
@@ -519,8 +542,8 @@ int ca_config_param_save(struct ca_config *config, const char *path,
     const char *text = number;
     char error[160];
     struct ca_config updated;
-    if (field == NULL || !isfinite(value) || value < -65535.0f ||
-        value > 65535.0f || value != (float)(int)value) {
+    if (field == NULL || !isfinite(value) || value < INT32_MIN ||
+        value > INT32_MAX || value != trunc(value)) {
         errno = EINVAL;
         return -1;
     }
@@ -538,11 +561,13 @@ int ca_config_param_save(struct ca_config *config, const char *path,
     if (ca_config_load(&updated, path, error, sizeof(error)) < 0 && errno != ENOENT) {
         return -1;
     }
+    const auto *clear_id = selected != ca_config_param_get(&updated, index) ? calibration_id_field(*field) : nullptr;
     if (text == NULL || !APC_Config::assign(updated, *field, text) || !APC_Config::support_valid(&updated.support)) {
         errno = EINVAL;
         return -1;
     }
-    if (save_field(path, field, text) < 0) return -1;
+    if (clear_id) APC_Config::assign(updated, *clear_id, "0");
+    if (save_field(path, field, text, clear_id) < 0) return -1;
     *config = updated;
     return 0;
 }
@@ -578,13 +603,13 @@ void ca_config_copy_image(struct ca_config *destination, const struct ca_config 
 #undef COPY
 }
 
-int ca_config_param_assign(struct ca_config *config, size_t index, float value)
+int ca_config_param_assign(struct ca_config *config, size_t index, double value)
 {
     const APC_Config::Field *field = param_field(index);
 #ifdef CAMERA_APP_ZT30_DEV
     if (field && !APC_ZT30_Config::editable(*field)) { errno = ENOTSUP; return -1; }
 #endif
-    if (!field || !isfinite(value) || value < -65535 || value > 65535 || value != truncf(value)) {
+    if (!field || !isfinite(value) || value < INT32_MIN || value > INT32_MAX || value != trunc(value)) {
         errno = EINVAL;
         return -1;
     }
@@ -601,6 +626,10 @@ int ca_config_param_assign(struct ca_config *config, size_t index, float value)
         text = selected == 0 ? "false" : selected == 1 ? "true" : NULL;
     }
     struct ca_config updated = *config;
+    if (selected != ca_config_param_get(config, index)) {
+        const auto *id = calibration_id_field(*field);
+        if (id) APC_Config::assign(updated, *id, "0");
+    }
     if (!text || !APC_Config::assign(updated, *field, text) || !APC_Config::support_valid(&updated.support)) {
         errno = EINVAL;
         return -1;
