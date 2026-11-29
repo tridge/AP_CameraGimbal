@@ -85,7 +85,7 @@ int main()
             !strcmp(p.section,"image") || !strcmp(p.section,"stream.main") || !strcmp(p.section,"stream.sub") ||
             !strcmp(p.form_name,"thermal_palette") || !strcmp(p.form_name,"thermal_hfov_cd") ||
             !strcmp(p.form_name,"osd_thermal_fov") ||
-            !strcmp(p.section,"recording") || !strcmp(p.section,"survey") || !strcmp(p.section,"detect") ||
+            !strcmp(p.section,"recording") || !strcmp(p.section,"survey") || !strcmp(p.section,"detect") || !strcmp(p.section,"calibration") ||
             !strcmp(p.form_name,"position_targeting") || !strcmp(p.form_name,"tracking_method") ||
             !strcmp(p.section,"network") || !strcmp(p.form_name,"osd_cross") || !strcmp(p.form_name,"osd_recording")) { if(!parameter_shown(&p)) fprintf(stderr,"Unexpectedly hidden: %s [%s] %s\n",p.form_name,p.section,p.key); assert(parameter_shown(&p)); }
     }
@@ -136,7 +136,7 @@ int main()
     assert(loaded.photo_scope == CA_PHOTO_SCOPE_THERMAL);
     unsigned detect_shown = 0;
     for (const auto &p : replacement_parameters) detect_shown += !strcmp(p.section, "detect") && parameter_shown(&p);
-    assert(detect_shown == 8 && TAB_DETECT == TAB_SURVEY + 1 && !strcmp(parameter_tabs[TAB_DETECT].name, "detection"));
+    assert(detect_shown == 8 && TAB_DETECT == TAB_CALIBRATION + 1 && !strcmp(parameter_tabs[TAB_DETECT].name, "detection"));
     int gap = ca_config_param_find("DET_GAP"); assert(gap >= 0);
     assert(loaded.detect.gap == 32 && ca_config_param_save(&loaded, REPLACEMENT_CONFIG_PATH, gap, 40) == 0);
     assert(loaded.detect.gap == 40 && contents(REPLACEMENT_CONFIG_PATH).find("[detect]") != std::string::npos);
@@ -219,3 +219,56 @@ with tempfile.TemporaryDirectory(prefix='zt30-parameters-') as directory:
                     str(source), str(WEB.parent / 'camera_app/src/config.cpp'),
                     str(WEB.parent / 'camera_app/src/protocol/camera_definition.cpp'), '-o', str(binary), '-lm'], check=True)
     subprocess.run([str(binary)], check=True)
+
+# A first save on the temporary load starts with an empty, boot-volatile directory.
+with tempfile.TemporaryDirectory(prefix='zt30-web-calibration-') as directory:
+    root = Path(directory)
+    source = root / 'temporary.cpp'
+    source.write_text(r'''
+#define main camera_web_main
+#include "mt11-web.cpp"
+#undef main
+#include <cassert>
+#include <string>
+int main()
+{
+    std::string body;
+    for (auto &p:replacement_parameters) {
+        if (!parameter_shown(&p)) continue;
+        assert(!strcmp(p.section,"calibration"));
+        if (!body.empty()) body+="&";
+        body+=p.form_name;
+        body+="=";
+        body+=replacement_defaults[&p-replacement_parameters];
+    }
+    APC_HTTPRequest request;
+    request.body=body.data(); request.body_len=body.size();
+    ini_update updates[sizeof(replacement_parameters)/sizeof(replacement_parameters[0])]{};
+    size_t count=0,length=0;
+    char error[256]{};
+    assert(collect_replacement_parameter_updates(&request,updates,std::size(updates),&count,error,sizeof(error)));
+    assert(count==15);
+    char *ini=ini_apply_updates("",updates,count,true,&length,error,sizeof(error));
+    assert(ini && save_config(REPLACEMENT_CONFIG_PATH,REPLACEMENT_CONFIG_BACKUP_PATH,ini,length,error,sizeof(error)));
+    free(ini);
+    size_t size;
+    char *saved=read_file(REPLACEMENT_CONFIG_PATH,MAX_CONFIG,&size);
+    assert(saved && strstr(saved,"zoom_focal = 10000"));
+    free(saved);
+    webroot.set_path("webroot");
+    for (unsigned hfov : {3000U, 0U}) {
+        FILE *config=fopen(REPLACEMENT_CONFIG_PATH,"w"); assert(config);
+        fprintf(config,"[thermal]\nhfov_cd=%u\n",hfov);
+        fclose(config);
+        char *page=render_parameter_page(nullptr,false,nullptr,&size);
+        const std::string expected="data-lens=thermal data-hfov="+std::to_string(hfov/100)+" ";
+        assert(page && strstr(page,expected.c_str())); free(page);
+    }
+}
+''')
+    binary = root / 'temporary'
+    subprocess.run(['c++', '-std=gnu++17', '-O2', '-DMT11_WEB_TEST', '-DZT30_WEB_DEV',
+                    '-DAPCAM_TARGET=APCAM_TARGET_ZT30', f'-DAPP_DIR="{root}"',
+                    f'-I{WEB}', f'-I{WEB.parent / "include"}', str(source), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], cwd=WEB, check=True)
+    print('PASS temporary ZT30 calibration-only form and first save')

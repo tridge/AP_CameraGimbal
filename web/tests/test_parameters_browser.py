@@ -8,7 +8,7 @@ import tempfile
 
 
 CHECKS = r"""
-(() => {
+(async () => {
   const result = document.createElement('pre');
   result.id = 'browser-test-result';
   document.body.append(result);
@@ -19,7 +19,7 @@ CHECKS = r"""
     const assert = (ok, message) => { if (!ok) throw new Error(message); };
     const tabs = [...document.querySelectorAll('#parameter-tabs [role=tab]')];
     const panels = [...form.querySelectorAll('.parameter-panel')];
-    assert(tabs.length === 6 && panels.length === 6, 'six parameter tabs');
+    assert(tabs.length === 7 && panels.length === 7, 'seven parameter tabs');
     const active = () => tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
     const switchTo = name => document.getElementById('tab-' + name).click();
     assert(active().id === 'tab-system', 'default System tab');
@@ -32,6 +32,45 @@ CHECKS = r"""
     for (const [name, category] of Object.entries(categories)) {
       assert(field(name).closest('.parameter-panel').id === 'parameters-' + category, 'wrong category: ' + name);
     }
+    switchTo('calibration');
+    const click = id => document.getElementById(id).click();
+    const input = document.getElementById('cal-file');
+    let exported;
+    URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
+    HTMLAnchorElement.prototype.click = () => {};
+    field('cal_zoom_pan').value = -105;
+    click('cal-download');
+    const doc = JSON.parse(await exported.text());
+    assert(doc.tool.name === 'camera-export' && doc.lenses.zoom.trim_deg.pan === -1.05 &&
+      doc.lenses.zoom.id === 177067473, 'export values');
+    const load = async obj => {
+      const file = new File(['test'],'calibration.json');
+      file.text = async () => JSON.stringify(obj);
+      Object.defineProperty(input,'files',{configurable:true,value:[file]});
+      input.dispatchEvent(new Event('change'));
+      await Promise.resolve();
+    };
+    document.querySelector('.cal-clear[data-lens=zoom]').click();
+    assert(field('cal_zoom_pan').value === '0' && field('cal_zoom_id').value === '0','clear');
+    doc.lenses.zoom.evidence = {holdout:{ground_m:Object.fromEntries(['centre','corners'].map(k =>
+      [k,{before:{median:6.25,p90:12.5},after:{median:3.25,p90:7.5}}]))}};
+    await load(doc);
+    assert(document.getElementById('cal-report').textContent.includes('6.25 / 12.50 → 3.25 / 7.50'),'held-out scores');
+    const none = {median:null,p90:null};
+    await load({...doc,lenses:{...doc.lenses,zoom:{...doc.lenses.zoom,evidence:{holdout:{ground_m:{
+      centre:doc.lenses.zoom.evidence.holdout.ground_m.centre,corners:{before:none,after:none}}}}}}});
+    assert(document.getElementById('cal-report').textContent.includes('corners —'),'corners without ground hits');
+    assert(+field('cal_zoom_id').value === doc.lenses.zoom.id && +field('cal_zoom_pan').value === -105,'round trip');
+    field('cal_zoom_pan').value = 50;
+    field('cal_zoom_pan').dispatchEvent(new Event('input',{bubbles:true}));
+    assert(+field('cal_zoom_id').value === 0,'manual ID');
+    for (const bad of [{...doc,camera_model:'wrong'}, {...doc,lenses:{...doc.lenses,thermal:{...doc.lenses.thermal,id:0}}},
+                       {...doc,lenses:{...doc.lenses,thermal:{...doc.lenses.thermal,nominal_hfov_deg:4}}}]) {
+      await load(bad);
+      assert(+field('cal_zoom_pan').value === 50 && document.getElementById('cal-report').textContent.includes('Invalid'),
+             'invalid file changed a lens');
+    }
+    document.querySelector('.cal-clear[data-lens=zoom]').click();
     switchTo('detection');
     const gap = field('detect_gap'), degrees = document.getElementById('detect-gap-degrees');
     assert(degrees.textContent === '= ' + (Number(gap.value) * 0.25).toFixed(2) + ' °C', 'saved gap in degrees');
@@ -213,7 +252,7 @@ def check_parameters_browser(page, script):
         run = subprocess.run([browser, '--headless', '--no-sandbox', '--disable-gpu',
                               '--disable-dev-shm-usage', '--no-first-run',
                               '--disable-background-networking', '--disable-component-update',
-                              '--disable-extensions', '--timeout=10000',
+                              '--disable-extensions', '--virtual-time-budget=3000', '--timeout=10000',
                               '--user-data-dir=' + str(root / 'profile'),
                               '--dump-dom', fixture.as_uri()],
                              capture_output=True, timeout=30)

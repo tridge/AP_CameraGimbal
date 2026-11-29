@@ -1,7 +1,9 @@
 #ifndef APCAM_ZT30_DEV_PATHS_H
 #define APCAM_ZT30_DEV_PATHS_H
 /* Boot-volatile development services alongside the original camera app. */
+#ifndef APP_DIR
 #define APP_DIR "/tmp/apcg-zt30-dev"
+#endif
 #define MEDIA_ROOT APP_DIR "/media"
 #define WEB_MEDIA_IS_MOUNT 0
 #define REPLACEMENT_CONFIG_PATH APP_DIR "/camera.ini"
