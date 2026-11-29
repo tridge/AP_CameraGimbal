@@ -1,0 +1,195 @@
+# Camera calibration: attitude trim and field of view
+
+The pose a camera attaches to its images comes from the gimbal's own angle feedback and the
+nominal field of view of the lens. A small constant error in either, such as a mounting
+offset, moves every ground projection made from that camera. A calibration is a per-lens
+correction for both:
+
+- a **trim**: a constant rotation between where the camera reports it is looking and where it
+  really looks;
+- a **focal scale**: a correction to the lens's field of view.
+
+The values are measured from a flight by structure from motion, written to a JSON file, loaded
+on the camera's web page and stored on the camera. The default is no correction.
+
+## What a calibration is, exactly
+
+Trim is three angles, roll, tilt and pan, in the camera's own axes: forward along the view
+axis, right in the image, down in the image. They form a rotation vector applied on the right
+of the reported camera rotation: `R_true = R_reported * exp([roll, tilt, pan])`. Positive tilt
+means the camera really looks higher than reported, positive pan further right, and positive
+roll turns the image's right-hand side downward.
+
+Focal scale is true focal length divided by nominal. The corrected field of view is
+`2 atan(tan(hfov / 2) / focal_scale)`, where field of view means the angle across the full
+width of the image. The scale is chosen so the image's left and right edges are in the right
+place; a lens with strong distortion is then slightly wrong in between.
+
+A fit is made at one zoom. The trim is used at every zoom. The focal scale is also used at
+every zoom of that lens, which is an assumption.
+
+## Measuring one
+
+`tools/GaussianSplat/telemetry_trim.py` compares the telemetry pose of each frame with the pose
+structure from motion recovered for it (an `sfm.py` work directory):
+
+    telemetry_trim.py --fit SITE_A --test SITE_B --lens zoom --camera-model ZT30 --out cal.json
+    telemetry_trim.py --report SITE_A        # diagnostics only
+
+The trim is a robust mean of the per-frame rotation differences, with each lap or time segment
+counted equally. With `--test` the fitted values are frozen and scored on other frames: rotation
+error, and ground and pixel error at the image centre, edges and corners, by lap.
+
+Each lens in the file is marked `ok` or `caution` with reasons. Typical reasons: one flight,
+one turn direction, no held-out data, a trim component whose confidence interval is wide, a
+zoom lens fitted at one zoom, or a held-out error that did not improve much. `--strict`
+refuses to write a `caution` lens.
+
+What to fly: a calibration from orbits in one direction cannot tell a mounting offset from an
+error that the turn itself causes. Orbits in both directions, straight passes in opposite
+directions and a hover, over textured ground with the camera about 45 degrees down, separate
+them.
+
+## The file
+
+`apcg.calibration.v1`. The parts the camera uses:
+
+    {
+      "schema": "apcg.calibration.v1",
+      "camera_model": "ZT30",
+      "lenses": {
+        "zoom":    {"id": 953871574, "status": "caution", "reasons": ["single flight"],
+                    "trim_deg": {"roll": 1.13, "tilt": -1.56, "pan": -0.21},
+                    "focal_scale": 1.0021, "nominal_hfov_deg": 58.1},
+        "thermal": { ... }
+      }
+    }
+
+Lenses are `wide`, `zoom` and `thermal`. A camera with one fixed RGB lens uses `wide`; the
+ZR10, whose one lens zooms, uses `zoom`. Each lens `id` is a checksum of the values the camera
+stores for that lens, so a lens whose numbers were edited by hand is refused. The file also
+holds the evidence: frames used, confidence intervals, per-segment values and the held-out
+scores.
+
+## Loading it on the camera
+
+On the web page, Parameters, Calibration tab:
+
+- **Load calibration file** reads the file in the browser, checks it against this camera
+  (model, lenses, ranges, checksums), fills the fields for the lenses the file and the camera
+  share, and shows each lens's status and reasons. Nothing changes on the camera until you
+  press Save. It takes effect at once, without a restart.
+- **Clear** sets a lens back to no correction.
+- **Download** saves the camera's current values as a file, for another camera or for the
+  record. It holds the values only, not the evidence.
+
+The values are ordinary parameters, one set per lens (`W` wide, `Z` zoom, `T` thermal):
+
+| Parameter | Meaning |
+| --- | --- |
+| `CAL_x_ROLL`, `CAL_x_TILT`, `CAL_x_PAN` | trim in centidegrees, −1000 to 1000 |
+| `CAL_x_FOCAL` | focal scale × 10000, 9000 to 11000; 10000 is no change |
+| `CAL_x_ID` | checksum of the calibration the values came from; 0 if none or edited by hand |
+
+Changing a lens's trim or focal value over MAVLink or in the web page's Calibration tab clears
+its `CAL_x_ID`, so the ID only names values that came unchanged from a calibration. A hand-edited
+INI, or the form saved without JavaScript, keeps the ID. Classic MAVLink parameter reads can
+round IDs above 2²⁴, and the camera rejects classic ID writes of 2²⁴ or greater. A parameter-file
+restore sets the ID before the trims and so ends with an ID of 0. Import the calibration file
+again to restore the exact ID.
+
+A calibration belongs to one camera on one airframe. Remounting the camera, or changing the
+gimbal, calls for a new one.
+
+## What the camera corrects
+
+With a calibration stored, the pose and field of view the camera attaches to imagery are
+corrected for the lens that took the image:
+
+- video telemetry, live and recorded: the APCG JSON and the MISB KLV;
+- raw thermal frame metadata;
+- photo EXIF and XMP;
+- survey spacing, footprints, sidecar files and capture notices;
+- `CAMERA_FOV_STATUS`, `CAMERA_IMAGE_CAPTURED` and the field of view in the video stream
+  messages.
+
+Every copy of one image carries the same pose. Telemetry says what was done: each frame's
+`optics` object names the lens and has `state` `applied`, with the values, or `raw`. A tool that
+reads a recording must not apply a calibration to a frame marked `applied`. MISB, photo EXIF/XMP
+and survey sidecars have no such field; their values are corrected whenever the camera has a
+calibration, so keep a record of when one was loaded.
+
+Not corrected, and still in the gimbal's own frame:
+
+- `GIMBAL_DEVICE_ATTITUDE_STATUS`, which the autopilot uses as the mount attitude, and the
+  `GIMB` log record;
+- pointing: a region of interest or "point here" command centres the uncorrected view axis,
+  so the target sits off-centre by the trim;
+- image tracking.
+
+So a ground station that projects video from the gimbal device attitude, as MAVProxy's map
+projection and video clicks do, is not improved by a calibration; one that uses the telemetry
+in the video, or `CAMERA_FOV_STATUS`, is.
+
+On a camera whose gimbal reports its commanded angle rather than a measured one (the
+Raspberry Pi and CADDX build), a trim can only correct mounting.
+
+## Known limits
+
+- A side-by-side frame shows two lenses, so its telemetry has lens `none`, no gimbal attitude
+  and no field of view. For this composite view, `CAMERA_FOV_STATUS` reports NaN for all
+  quaternion components and both field-of-view angles.
+- While the lens or the main and sub streams are being switched, a frame already in the
+  encoder can be labelled with the new lens for a moment.
+- A photo request is recorded three times, each at its own instant: the log record before the
+  capture, the image's EXIF when it is written, and the capture notice afterwards. Each uses
+  the calibration, but they are not one pose. The notice and the log record use the thermal
+  lens for thermal-only captures and the selected lens for all-lens captures.
+- The vertical field of view in MISB (tag 17) is derived from the encoded picture shape, as
+  before, which is not the sensor's shape for a stretched thermal stream.
+- A file converted by a tool that replaces the pose from another source can keep an `applied`
+  mark that no longer describes its pose.
+
+## Trying a calibration on an old recording
+
+The video viewer (`tools/viewer`) loads a calibration file in Settings and applies it to its
+projections of a recording, so a calibration can be checked against the map before it goes on
+a camera.
+
+## Simulation
+
+The SITL renderer can draw a synthetic scene of ground landmarks as a camera with a known
+optical error would see them:
+
+    CAMERA_GIMBAL_SITL_SCENE=landmarks
+    CAMERA_GIMBAL_SITL_OPTICAL_ERROR="rgb:1.2,-1.7,0.4,1.012;thermal:-0.8,1.3,-0.6,0.991"
+
+with `CAMERA_APP_SITL_TERRAIN` pointing at `sitl/terrain_video.py`. The four numbers are roll,
+tilt and pan in degrees and the focal scale. Reported telemetry stays nominal.
+`sitl/test_calibration.py` finds the landmarks in the decoded video, projects them with the
+frame's own metadata and checks that the ground error equals the injected one without a
+calibration and disappears with it.
+
+## Results on the 2026-11-26 flight
+
+One flight of a ZT30 on a multirotor, clockwise orbits of two sites about 100 m in radius, at
+1x zoom. Each calibration was fitted at one site and scored, unchanged, at the other. Errors
+are ground distances against the structure-from-motion camera, median / 90th percentile.
+
+| Fit → test | Frames | Rotation error (rms) | Image centre | Image corners |
+| --- | --- | --- | --- | --- |
+| RGB, A → B | 1,197 | 2.62° → 1.36° | 6.96 / 8.00 m → 2.03 / 3.81 m | 7.83 / 19.32 m → 2.97 / 6.53 m |
+| RGB, B → A | 1,170 | 2.90° → 2.37° | 7.54 / 12.44 m → 3.31 / 10.45 m | 8.53 / 21.32 m → 4.90 / 15.47 m |
+| Thermal, A → B | 1,961 | 2.11° → 1.31° | 5.64 / 6.91 m → 1.48 / 3.59 m | 5.71 / 8.88 m → 1.74 / 4.47 m |
+| Thermal, B → A | 1,347 | 2.40° → 2.03° | 5.86 / 10.01 m → 2.50 / 7.83 m | 5.76 / 10.18 m → 2.66 / 8.22 m |
+
+The fitted trims were about +1.1° to +1.5° roll and −1.6° tilt for RGB and +0.7° to +1.0° roll
+and −1.1° to −1.4° tilt for thermal. The focal scales were within 0.4% of 1; nearly all of the
+improvement is from the trim.
+
+The trim did not transfer well to frames outside the steady orbits: on entry to the site B
+orbit the corrected error was still about 10 m, and on the straight legs between orbits the
+RGB median only fell from 8.9 m to 7.6 m. Part of the offset therefore depends on the
+manoeuvre and is not a fixed mounting error. All four calibrations are marked `caution`: one
+flight, one turn direction, wide confidence intervals. There was no surveyed ground truth; the
+reference shares the aircraft's GPS.
