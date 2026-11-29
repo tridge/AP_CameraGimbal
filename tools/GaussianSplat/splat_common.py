@@ -253,3 +253,51 @@ def upright(image, meta):
 def fatal(message):
     print(message, file=sys.stderr)
     sys.exit(1)
+
+
+def add_optics_arguments(parser):
+    parser.add_argument('--lens', choices=['wide', 'zoom', 'thermal'])
+    parser.add_argument('--camera-model')
+    parser.add_argument('--optical-zoom', type=float)
+    parser.add_argument('--digital-zoom', type=float)
+    parser.add_argument('--flight-id', help='identity shared by recordings from the same flight')
+
+
+def extraction_optics(args, nominal_hfov):
+    return dict(lens=args.lens, camera_model=args.camera_model, flight_id=args.flight_id,
+                fitted_zoom=args.optical_zoom, digital_zoom=args.digital_zoom,
+                nominal_hfov_deg=nominal_hfov, pose_source='telemetry')
+
+
+def frame_provenance(snapshot, source, optics=None):
+    snapshot = snapshot or {}
+    vehicle = snapshot.get('vehicle_attitude') or {}
+    gimbal = snapshot.get('gimbal_attitude') or {}
+    optics = optics or snapshot.get('optics') or {}
+    measured = all(isinstance(a.get(k), (float, int)) and math.isfinite(a[k])
+                   for a in (vehicle, gimbal) for k in ('roll_rad', 'pitch_rad', 'yaw_rad'))
+    return dict(source=source, measured_angles=measured, optics_state=optics.get('state', 'unknown'),
+                lens=optics.get('lens'), nominal_hfov_deg=optics.get('nominal_hfov_deg'),
+                vehicle_age_ms=vehicle.get('age_ms'), gimbal_age_ms=gimbal.get('age_ms'),
+                position_age_ms=(snapshot.get('position') or {}).get('age_ms'),
+                heading_deg=math.degrees(vehicle['yaw_rad']) % 360 if measured else None,
+                klv_offset_ms=None)
+
+
+def thermal_provenance(meta):
+    provenance = frame_provenance(meta.get('telemetry'), 'thermal', meta.get('optics'))
+    if provenance['nominal_hfov_deg'] is None:
+        provenance['nominal_hfov_deg'] = meta.get('hfov_deg')
+    origin = meta.get('gimbal_pose_source')
+    if origin:
+        for axis in ('roll', 'pitch', 'yaw'):
+            source = origin.get(axis)
+            if isinstance(source, dict):
+                measured = source.get('message') == 'NAMED_VALUE_FLOAT' and source.get('name') == 'C' + axis.upper()
+            else:
+                measured = source == 'actual'
+            provenance['measured_angles'] &= measured
+        if origin.get('yaw_offset_deg'):
+            # the converter already adjusted the yaw, as extract_rgb_frames marks it
+            provenance['optics_state'] = 'applied'
+    return provenance

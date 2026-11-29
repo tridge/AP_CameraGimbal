@@ -23,6 +23,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))  # tools/, for thermal_to_video
+from splat_common import add_optics_arguments, extraction_optics, frame_provenance  # noqa: E402
 from splat_common import LocalFrame, camera_rotation, fatal, intrinsics  # noqa: E402
 
 
@@ -46,12 +47,13 @@ def main():
     ap.add_argument('--time-offset', type=float, default=0.0, help='seconds added to the video start time')
     ap.add_argument('--fps', type=float, default=3.0, help='frames kept per second of video')
     ap.add_argument('--margin', type=float, default=5.0, help='seconds kept beyond the thermal frames\' span')
-    ap.add_argument('--hfov', type=float, default=84.5, help='horizontal FOV (default: ZT30 wide lens)')
+    ap.add_argument('--hfov', type=float, help='horizontal FOV (default: ZT30 wide lens)')
     ap.add_argument('--width', type=int, default=0, help='resize to this width (default: native)')
     ap.add_argument('--gimbal-yaw-offset', type=float, default=0.0, help='subtracted from SIAT yaw')
     ap.add_argument('--min-depression', type=float, default=0.0,
                     help='drop frames whose view axis is less than this far below the horizon (deg), '
                          'e.g. 10 to skip far hills and sky on a transit; frames without attitude are kept')
+    add_optics_arguments(ap)
     args = ap.parse_args()
 
     import av
@@ -107,18 +109,20 @@ def main():
         if args.width and args.width != img.shape[1]:
             img = cv2.resize(img, (args.width, round(img.shape[0] * args.width / img.shape[1])), interpolation=cv2.INTER_AREA)
         if K is None:
-            K = intrinsics(img.shape[1], img.shape[0], args.hfov)
+            K = intrinsics(img.shape[1], img.shape[0], args.hfov or 84.5)
         name = '%06d.jpg' % round(media_s * 1000)  # video milliseconds
         cv2.imwrite(str(images / name), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         centre = local.to_enu(pos['lat_e7'] / 1e7, pos['lon_e7'] / 1e7, pos['alt_amsl_m'])
-        frames.append(dict(index=len(frames), name=name, utc_us=round(utc * 1e6), media_s=media_s,
+        provenance = frame_provenance(snap, 'siat')
+        provenance['optics_state'] = 'raw' if args.gimbal_yaw_offset == 0 else 'applied'
+        frames.append(dict(provenance=provenance, index=len(frames), name=name, utc_us=round(utc * 1e6), media_s=media_s,
                            position=centre.tolist(), rotation=rotation.tolist() if rotation is not None else None))
         if len(frames) % 200 == 0:
             print('  %d frames, video %.0f s' % (len(frames), media_s), flush=True)
     if not frames:
         fatal('no frames in the reference time span')
-    info = dict(source=str(args.video.resolve()), kind='rgb', width=int(round(2 * K[0, 2])),
-                height=int(round(2 * K[1, 2])), hfov_deg=args.hfov, K=K.tolist(),
+    info = dict(**extraction_optics(args, args.hfov), source=str(args.video.resolve()), kind='rgb', width=int(round(2 * K[0, 2])),
+                height=int(round(2 * K[1, 2])), hfov_deg=args.hfov or 84.5, K=K.tolist(),
                 video_start_utc=start, origin=origin, target_enu=ref['target_enu'], frames=frames)
     (args.workdir / 'frames.json').write_text(json.dumps(info, indent=1))
     no_rot = sum(f['rotation'] is None for f in frames)

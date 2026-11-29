@@ -56,6 +56,44 @@ def brute_first_hit(c, a, local, terrain, max_range=5000.0, step=0.01):
     return t[np.argmax(below)] if below.any() else None
 
 
+class CalibrationProvenance(unittest.TestCase):
+    def test_klv_missing_and_reserved_angles(self):
+        from extract_ts_frames import UAS_KEY, parse_klv
+        fields = {2: bytes(8), 13: bytes(4), 14: bytes(4), 15: bytes(2),
+                  5: bytes(2), 6: bytes(2), 7: bytes(2), 18: bytes(4), 19: bytes(4), 20: bytes(4)}
+
+        def measured():
+            payload = b''.join(bytes([tag, len(value)]) + value for tag, value in fields.items())
+            return parse_klv(UAS_KEY + bytes([len(payload)]) + payload)['measured_angles']
+
+        self.assertTrue(measured())
+        fields[6] = bytes.fromhex('8000')
+        self.assertFalse(measured())
+        fields[90] = bytes(4)
+        self.assertTrue(measured())
+        del fields[20]
+        self.assertFalse(measured())
+
+    def test_thermal_pose_sources(self):
+        attitude = dict(roll_rad=.1, pitch_rad=-.5, yaw_rad=.2, age_ms=65)
+        snap = dict(vehicle_attitude=attitude, gimbal_attitude=attitude)
+        meta = dict(telemetry=snap, hfov_deg=30)
+        p = splat_common.thermal_provenance(meta)
+        self.assertTrue(p['measured_angles'])
+        self.assertEqual(p['gimbal_age_ms'],65)
+        self.assertEqual(p['optics_state'],'unknown')
+        meta['gimbal_pose_source'] = dict(roll='command', pitch='actual', yaw='actual')
+        self.assertFalse(splat_common.thermal_provenance(meta)['measured_angles'])
+        meta['gimbal_pose_source'] = {
+            axis: dict(message='NAMED_VALUE_FLOAT', name='C' + axis.upper())
+            for axis in ('roll', 'pitch', 'yaw')}
+        self.assertTrue(splat_common.thermal_provenance(meta)['measured_angles'])
+        meta['gimbal_pose_source']['pitch']['name'] = 'CROLL'
+        self.assertFalse(splat_common.thermal_provenance(meta)['measured_angles'])
+        meta['optics'] = dict(state='applied', lens='thermal',nominal_hfov_deg=31)
+        self.assertEqual(splat_common.thermal_provenance(meta)['nominal_hfov_deg'],31)
+
+
 class RayGroundHit(unittest.TestCase):
     def setUp(self):
         import extract_ts_frames

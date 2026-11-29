@@ -17,6 +17,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splat_common import add_optics_arguments, extraction_optics, frame_provenance  # noqa: E402
 from splat_common import (R_BODY_CAM, R_ENU_NED, LocalFrame, fatal, intrinsics, rot_x, rot_y, rot_z,  # noqa: E402
                           terrain_cells_per_degree, terrain_height)
 
@@ -46,7 +47,15 @@ def parse_klv(data):
         at += 2 + n
     if not all(t in items for t in (13, 14, 15)):
         return None
-    rec = dict(utc_us=int.from_bytes(items[2], 'big') if 2 in items else None,
+    pitch_tag = 90 if 90 in items else 6
+    roll_tag = 91 if 91 in items else 7
+    sizes = {5: 2, 18: 4, 19: 4, 20: 4, pitch_tag: 4 if pitch_tag == 90 else 2,
+             roll_tag: 4 if roll_tag == 91 else 2}
+    measured = all(len(items.get(tag, b'')) == size for tag, size in sizes.items())
+    for tag in (pitch_tag, roll_tag, 19):
+        if items.get(tag) == b'\x80' + bytes(sizes[tag] - 1):
+            measured = False
+    rec = dict(measured_angles=measured, utc_us=int.from_bytes(items[2], 'big') if 2 in items else None,
                lat=s(items[13], 90), lon=s(items[14], 180), alt=u(items[15], 19900) - 900)
     if 5 in items:
         rec['yaw'] = u(items[5], 360)
@@ -148,6 +157,33 @@ def takeoff_reference(records, use_terrain, takeoff_alt=None, agl_warn=30.0):
     return first['alt'], t
 
 
+def recording_telemetry(container):
+    """Index KLV and companion SEI provenance by presentation time (seconds)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from video_telemetry import UUID, telemetry
+    vs, ds = container.streams.video[0], container.streams.data[0]
+    klv, sources = {}, {}
+    for packet in container.demux(vs, ds):
+        if packet.pts is None:
+            continue
+        stamp = float(packet.pts * packet.time_base)
+        data = bytes(packet)
+        if packet.stream.index == ds.index:
+            rec = parse_klv(data)
+            if rec:
+                klv[stamp] = rec
+        else:
+            at = data.find(UUID)
+            if at < 0:
+                continue
+            start = data.rfind(b'\0\0\1', 0, at)
+            end = data.find(b'\0\0\1', at)
+            if start >= 0:
+                for snap in telemetry(data[start+3:end if end >= 0 else len(data)], vs.codec_context.name):
+                    sources[stamp] = frame_provenance(snap, 'klv')
+    return klv, sources
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('ts', type=Path)
@@ -160,22 +196,15 @@ def main():
     ap.add_argument('--no-terrain', action='store_true', help='take the ground to be at takeoff height')
     ap.add_argument('--takeoff-alt', type=float,
                     help='takeoff altitude (m AMSL), also the SRTM reference (default: the first KLV record)')
+    add_optics_arguments(ap)
     args = ap.parse_args()
 
     import av
     import cv2
     c = av.open(str(args.ts))
-    vs, ds = c.streams.video[0], c.streams.data[0]
-    klv = {}
-    for p in c.demux(ds):
-        if p.pts is None:
-            continue
-        rec = parse_klv(bytes(p))
-        if rec:
-            klv[int(p.pts)] = rec
+    klv, sources = recording_telemetry(c)
     if not klv:
         fatal('no ST 0601 KLV in %s' % args.ts)
-    klv_tb = ds.time_base
     c.close()
     keys = np.array(sorted(klv))
     ground, home = takeoff_reference([klv[k] for k in keys], not args.no_terrain, args.takeoff_alt)
@@ -193,12 +222,13 @@ def main():
         ts = float((frame.pts - t0) * vs.time_base)
         if ts < args.skip_start or (duration and args.skip_end and ts > duration - args.skip_end) or ts < next_t:
             continue
-        j = int(np.searchsorted(keys, frame.pts))
+        stamp = float(frame.pts * vs.time_base)
+        j = int(np.searchsorted(keys, stamp))
         j = min(max(j, 0), len(keys) - 1)
-        if j > 0 and abs(keys[j - 1] - frame.pts) < abs(keys[j] - frame.pts):
+        if j > 0 and abs(keys[j - 1] - stamp) < abs(keys[j] - stamp):
             j -= 1
         k = klv[keys[j]]
-        if abs(float((keys[j] - frame.pts) * klv_tb)) > 0.2 or k['alt'] - ground < args.min_height:
+        if abs(keys[j] - stamp) > 0.2 + 1e-10 or k['alt'] - ground < args.min_height:
             continue
         next_t = ts + 1.0 / args.fps
         img = frame.to_ndarray(format='bgr24')
@@ -206,16 +236,23 @@ def main():
             K = intrinsics(img.shape[1], img.shape[0], args.hfov or k.get('hfov') or 70.0)
         name = '%06d.jpg' % round(ts * 1000)
         cv2.imwrite(str(images / name), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
-        raw.append((name, ts, k))
+        # SEI travels in the image's own access unit, so it is keyed by the video PTS
+        provenance = dict(sources.get(stamp) or frame_provenance(None, 'klv'))
+        # KLV carries the corrected field of view; the SEI's nominal one takes precedence
+        provenance.update(measured_angles=k['measured_angles'], heading_deg=k.get('yaw'),
+                          klv_offset_ms=1000 * (keys[j] - stamp))
+        if provenance.get('nominal_hfov_deg') is None:
+            provenance['nominal_hfov_deg'] = k.get('hfov')
+        raw.append((name, ts, k, provenance))
     if not raw:
         fatal('no frames kept')
-    lat0 = float(np.mean([k['lat'] for _, _, k in raw]))
-    lon0 = float(np.mean([k['lon'] for _, _, k in raw]))
+    lat0 = float(np.mean([k['lat'] for _, _, k, _ in raw]))
+    lon0 = float(np.mean([k['lon'] for _, _, k, _ in raw]))
     local = LocalFrame(lat0, lon0, ground)
     frames = []
-    for name, ts, k in raw:
+    for name, ts, k, provenance in raw:
         rot = camera_rotation(k)
-        frames.append(dict(index=len(frames), name=name, utc_us=k['utc_us'], media_s=ts,
+        frames.append(dict(provenance=provenance, index=len(frames), name=name, utc_us=k['utc_us'], media_s=ts,
                            position=local.to_enu(k['lat'], k['lon'], k['alt']).tolist(),
                            rotation=rot.tolist() if rot is not None else None))
     # target: where the view axes meet the ground, robustly
@@ -229,7 +266,8 @@ def main():
             if hit is not None:
                 hits.append(hit)
     target = np.median(hits, axis=0) if hits else np.array([0.0, 0.0, 0.0])
-    info = dict(source=str(args.ts.resolve()), kind='rgb', width=int(round(2 * K[0, 2])), height=int(round(2 * K[1, 2])),
+    optics = extraction_optics(args, args.hfov or raw[0][2].get('hfov'))
+    info = dict(**optics, source=str(args.ts.resolve()), kind='rgb', width=int(round(2 * K[0, 2])), height=int(round(2 * K[1, 2])),
                 hfov_deg=float(2 * math.degrees(math.atan(K[0, 2] / K[0, 0]))), K=K.tolist(),
                 origin=dict(lat=lat0, lon=lon0, alt_amsl=ground, frame='ENU, up from takeoff altitude'),
                 target_enu=target.tolist(), frames=frames)
