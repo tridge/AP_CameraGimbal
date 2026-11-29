@@ -482,6 +482,7 @@ by UTF-8 JSON without a trailing NUL. The schema is `apcg.telemetry.v1`:
 | `heading_rad` | Vehicle heading from the position message, in radians. |
 | `zoom` | Camera zoom factor, or null if unknown. |
 | `hfov_deg` | Effective horizontal field of view of this video stream in degrees, including optical zoom and digital crop; null if unknown. |
+| `optics` | `lens` (`wide`, `zoom`, `thermal`, or `none` for a side-by-side frame) and `state`. With `state` `applied`, `gimbal_attitude` and `hfov_deg` already include that lens's [calibration](../docs/camera-calibration.md), and `trim_cd` (roll, tilt, pan in centidegrees), `focal_e4`, `cal_id` and `nominal_hfov_deg` say what was applied; do not apply a calibration again. With `raw` nothing was applied. Absent in recordings from older firmware: unknown. |
 
 FOV follows the selected visible lens and its current zoom, using a pinhole
 model: `2 * atan(tan(native_hfov / 2) / magnification)`. The nominal wide FOV

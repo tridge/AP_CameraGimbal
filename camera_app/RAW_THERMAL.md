@@ -67,19 +67,27 @@ The `apcg.thermal.v1` JSON contains:
 | `gain` | MT11 gain value (0 low, 1 high); -1 until known |
 | `minimum_raw`, `maximum_raw`, `minimum_c`, `maximum_c` | Actual raw extrema; Celsius extrema are null without temperature calibration |
 | `rotation_deg` | Rotation to upright display, 0 or 180; native pixels remain untouched |
-| `hfov_deg`, `calibration` | Native thermal nominal horizontal FOV and `nominal_pinhole`; unknown geometry is `null` with calibration `unknown` |
+| `hfov_deg`, `calibration` | Native thermal horizontal FOV and `nominal_pinhole`, or `calibrated_pinhole` when a lens calibration is applied; unknown geometry is `null` with calibration `unknown` |
+| `optics` | Thermal lens calibration state, as in the video telemetry: `state` `raw`, or `applied` with the trim and focal scale that `hfov_deg` and the nested telemetry's gimbal attitude already include |
 | `altitude_datum`, `gimbal_frame` | AMSL; `roll_pitch_level_yaw_vehicle` |
 | `telemetry` | Existing `apcg.telemetry.v1` capture snapshot, including UTC microseconds, position, NED velocity, vehicle and gimbal attitudes, yaw rates and individual source ages |
 
-Missing telemetry stays null and source ages are retained. The snapshot is taken
-when the frame callback publishes pixels, before compression or network delivery.
+Missing telemetry stays null. Interpolated positions and attitudes report zero age.
+When extrapolating, position reports zero age if velocity is available, and each
+attitude reports zero age if its yaw rate is known. Otherwise its age includes
+both the source age at the history sample and the elapsed time to the frame.
+Velocity reports its age at the frame time. Fallback snapshots retain their
+source ages. The snapshot is taken when the frame callback publishes pixels,
+before compression or network delivery.
 Hardware timestamps describe completed USB frame reception, not sensor exposure;
 unknown USB/exposure latency remains. UTC follows the camera clock. Gimbal roll
-and pitch are level-referenced and yaw is vehicle-relative. The nested video
-telemetry's `zoom`/`hfov_deg` may describe RGB: use the **outer thermal HFOV**.
+and pitch are level-referenced and yaw is vehicle-relative. The nested
+telemetry is sampled at the frame's own time and its `hfov_deg` is the thermal one,
+but older recordings may describe RGB there: use the **outer thermal HFOV**.
 MAVProxy rejects projection when any required source is missing or older than
 250 ms, and extrapolates position and known yaw rates over their reported ages.
-Roll/pitch interpolation, lens distortion, boresight calibration, terrain error
+A constant mounting and boresight offset and a focal scale can be corrected with a
+[camera calibration](../docs/camera-calibration.md). Lens distortion, terrain error
 and sensor exposure latency are not corrected. Metadata supports approximate
 map projection, not surveyed georeferencing accuracy.
 
