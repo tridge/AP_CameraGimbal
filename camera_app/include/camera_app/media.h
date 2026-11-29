@@ -9,6 +9,7 @@
 #include "camera_app/thermal.h"
 #include "camera_app/image_tracker.h"
 
+#include "camera_app/calibration.h"
 struct ca_media;
 struct ca_backend;
 struct ca_survey_request;
@@ -61,6 +62,9 @@ float ca_media_lens_zoom_command(const struct ca_media *media, enum ca_media_len
 void ca_media_cancel_zoom(struct ca_media *media);
 /* Effective FOV of the visible/thermal sensor, including current zoom. */
 float ca_media_hfov(const struct ca_media *media, bool thermal);
+/* Pose and field of view of the selected source now, with its lens calibration. */
+enum ca_cal_lens ca_media_cal_lens(const struct ca_media *media, bool thermal);
+struct ca_optics ca_media_optics(const struct ca_media *media, bool thermal);
 unsigned ca_media_frame_rate(const struct ca_media *media, bool thermal);
 int ca_media_set_lens(struct ca_media *media, enum ca_media_lens lens);
 enum ca_media_lens ca_media_lens(const struct ca_media *media);

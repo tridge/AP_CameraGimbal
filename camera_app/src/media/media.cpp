@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "camera_app/calibration.h"
 #include "camera_app/APC_Media.h"
 #include <new>
 #include <mutex>
@@ -631,12 +632,22 @@ bool APC_Media::thermal_range(struct ca_thermal_range *range)
     return range->sampled_us && now >= range->sampled_us && now - range->sampled_us <= max_age_us;
 }
 bool APC_Media::photo_available() const { return APCAM_HAVE_PHOTO && _backend && _backend->photo_available(); }
+static ca_cal_lens cal_lens(bool thermal, enum ca_media_lens lens)
+{
+    if (thermal) return CA_CAL_THERMAL;
+#if APCAM_TARGET == APCAM_TARGET_ZR10
+    (void)lens;
+    return CA_CAL_ZOOM; // its only lens zooms
+#else
+    return APCAM_HAVE_ZOOM_LENS && lens == CA_MEDIA_LENS_ZOOM ? CA_CAL_ZOOM : CA_CAL_WIDE;
+#endif
+}
 int APC_Media::capture_photo(enum ca_photo_scope scope)
 {
     REQUIRE_IMPL;
     if(_photo_prepare && _photo_prepare(_photo_opaque)<0)return -1;
-    struct ca_metadata snapshot;
-    ca_metadata_snapshot(&snapshot);
+    const bool thermal = (APCAM_HAVE_THERMAL_VIDEO && scope == CA_PHOTO_SCOPE_THERMAL) || _backend->thermal_main();
+    const struct ca_metadata snapshot = ca_optics_sample(cal_lens(thermal, _backend->lens()), 0, 0).pose;
     struct ca_log_cam r={};
     r.time_us = ca_binlog_time_us();
     r.scope = scope;
@@ -769,6 +780,17 @@ float ca_media_lens_zoom(const struct ca_media *media, enum ca_media_lens lens)
 {
     return media ? media->lens_zoom(lens) : (APC_Camera::get_singleton().has_independent_lens_zoom() ? NAN : (lens == CA_MEDIA_LENS_WIDE ? 1 : NAN));
 }
+ca_cal_lens ca_media_cal_lens(const struct ca_media *media, bool thermal)
+{
+    return cal_lens(thermal, ca_media_lens(media));
+}
+
+ca_optics ca_media_optics(const struct ca_media *media, bool thermal)
+{
+    if (ca_media_side_by_side(media)) return ca_optics_sample(CA_CAL_NONE, 0, 0);
+    return ca_optics_sample(ca_media_cal_lens(media, thermal), ca_media_hfov(media, thermal), 0);
+}
+
 float ca_media_hfov(const struct ca_media *media, bool thermal)
 {
     return media ? media->hfov(thermal) : (NAN);

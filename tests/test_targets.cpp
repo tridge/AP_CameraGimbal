@@ -1,6 +1,7 @@
 #include "apcam/APC_Camera.h"
 #include "apcam/APC_Config.h"
 #include "apcam/gimbal_transform.h"
+#include "camera_app/calibration.h"
 #include "camera_app/video_fov.h"
 #include <assert.h>
 #include <math.h>
@@ -62,6 +63,7 @@ int main(void)
     near(out[1], 2);
 #endif
 #if APCAM_TARGET == APCAM_TARGET_ZR10
+    assert(ca_survey_cal_lens(1) == CA_CAL_ZOOM);
     near(ca_lens1_hfov(1), 71.5f);
     near(ca_lens1_hfov(10), 6.7f);
     for (unsigned i = 11; i <= 100; i++)

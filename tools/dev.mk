@@ -527,7 +527,7 @@ zt30_native_control-test: _generated
 .PHONY: zt30_camera_information-test
 zt30_camera_information-test: _generated
 	mkdir -p build/tests
-	$(ZT30_HOST_CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wno-missing-field-initializers -DCAMERA_APP_ZT30_DEV -DAPCAM_TARGET=APCAM_TARGET_ZT30 -Iinclude -Icamera_app/include -Icamera_app/build/mavlink/all/include -ffunction-sections -fdata-sections -Wl,--gc-sections tests/test_zt30_camera_information.cpp camera_app/src/protocol/mavlink.cpp camera_app/src/config.cpp -lm -o build/tests/zt30-camera-information-test
+	$(ZT30_HOST_CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wno-missing-field-initializers -DCAMERA_APP_ZT30_DEV -DAPCAM_TARGET=APCAM_TARGET_ZT30 -Iinclude -Icamera_app/include -Icamera_app/build/mavlink/all/include -ffunction-sections -fdata-sections -Wl,--gc-sections tests/test_zt30_camera_information.cpp camera_app/src/protocol/mavlink.cpp camera_app/src/config.cpp camera_app/src/protocol/calibration.cpp camera_app/src/recording/metadata.cpp -lm -o build/tests/zt30-camera-information-test
 	build/tests/zt30-camera-information-test
 
 .PHONY: zt30_input_mapping-test

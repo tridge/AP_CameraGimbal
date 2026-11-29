@@ -186,6 +186,7 @@ int PhotoOwner::capture_survey(const char *root,const ca_survey_request &request
     result.frame_ms=mapped/1000;
     if(result.frame_ms<=request.eligible_ms || result.frame_ms>request.deadline_ms ||
        !ca_metadata_at(result.frame_ms,&result.pose)) { errno=ETIMEDOUT;return -1; }
+    ca_survey_calibrate(result);
     if(generation.load()!=request.generation) { errno=ECANCELED;return -1; }
     timespec wall{};clock_gettime(CLOCK_REALTIME,&wall);
     const uint64_t received=now()/1000;
@@ -193,7 +194,7 @@ int PhotoOwner::capture_survey(const char *root,const ca_survey_request &request
     const uint64_t unix_us=uint64_t(wall.tv_sec)*1000000+wall.tv_nsec/1000-age_us;
     result.captured_at={time_t(unix_us/1000000),long(unix_us%1000000)*1000};
     const int rc=ca_still_write_jpeg(root,wide_lens?'C':'Z',copied.data,copied.bytes,&result.captured_at,
-                                   result.path,sizeof(result.path),&result.pose);
+                                   result.path,sizeof(result.path),&result.optical);
     if(!rc)ca_log("ZT30 survey JPEG saved: %s (%zu bytes)",result.path,copied.bytes);
     return rc;
 }

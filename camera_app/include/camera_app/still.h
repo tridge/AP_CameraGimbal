@@ -6,6 +6,7 @@
 
 struct ca_metadata;
 
+// metadata, when given, is the capture's already calibrated pose.
 int ca_still_write_jpeg(const char *root, char suffix,
                         const unsigned char *jpeg, size_t jpeg_length,
                         const struct timespec *captured_at,

@@ -1,4 +1,5 @@
 #include "camera_app/survey.h"
+#include "camera_app/calibration.h"
 #include "camera_app/targeting.h"
 #include <assert.h>
 #include <initializer_list>
@@ -247,6 +248,16 @@ int main()
     m.have_position=m.have_vehicle_attitude=m.have_gimbal_attitude=true;
     m.lat_e7=-350000000; m.lon_e7=1490000000; m.alt_amsl_m=1000;
     m.gimbal_pitch_rad=-M_PI/2;
+    ca_survey_result result{};
+    result.pose=m;
+    result.request.lens=1;
+    result.request.nominal_hfov=60;
+    result.request.hfov=ca_correct_hfov(60,9500);
+    config.calibration[CA_CAL_WIDE].focal=11000;
+    ca_calibration_reload(config);
+    ca_survey_calibrate(result);
+    assert(result.request.hfov==ca_correct_hfov(60,11000));
+    assert(result.optical.hfov_deg==result.request.hfov);
     double points[4][2];
     assert(ca_survey_footprint(m,600,24.2,1.25,points));
     double height=fabs(points[0][0]-points[2][0])*111319.5;

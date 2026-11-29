@@ -23,7 +23,8 @@ void ca_thermal_stream_publish_assumed(ca_thermal_stream *, const uint16_t *pixe
 void ca_thermal_stream_source_timeout(ca_thermal_stream *, unsigned milliseconds);
 void ca_thermal_stream_publish_terrain(ca_thermal_stream *, const uint16_t *pixels,
                                       uint64_t capture_us, const char *telemetry, uint8_t gain, float hfov,
-                                      const ca_metadata *pose=nullptr, const timespec *utc=nullptr, bool rotated_180 = false);
+                                      const ca_metadata *pose=nullptr, const timespec *utc=nullptr, bool rotated_180 = false,
+                                      bool recorded = false);
 void ca_thermal_stream_close(ca_thermal_stream *);
 unsigned ca_thermal_stream_port();
 bool ca_thermal_stream_available();

@@ -67,7 +67,7 @@ struct ca_survey_request {
     unsigned slot, burst, lens;
     unsigned pattern, position, positions; // slot retains its original geometric meaning
     int32_t target_lat, target_lon;
-    float target_alt, ground, hfov, aspect;
+    float target_alt, ground, nominal_hfov, hfov, aspect;
     float pointing_error_deg, residual_rate_deg_s;
     bool settled;
     bool target_terrain_uploaded;
@@ -76,6 +76,7 @@ struct ca_survey_request {
 struct ca_survey_result {
     ca_survey_request request;
     ca_metadata pose;
+    ca_metadata optical; // pose with the lens calibration, read once for every output
     timespec captured_at;
     uint64_t frame_ms;
     int error;
@@ -90,5 +91,7 @@ bool ca_survey_ray(const ca_metadata &m, double tx, double ty, double ned[3]);
 bool ca_survey_footprint(const ca_metadata &, float ground, float hfov, float aspect,
                          double points[4][2]);
 // Sidecar and thermal-stream metadata share this exact record.
+// Sets optical from pose; call once the pose is known.
+void ca_survey_calibrate(ca_survey_result &);
 bool ca_survey_json(const ca_survey_result &, char *, unsigned);
 bool ca_survey_write_metadata(const ca_survey_result &);

@@ -333,13 +333,15 @@ def integration(backend):
                     for scope in ((0, 1) if backend == 'mt11' else (1,)):
                         if 'PHOTO_SCOPE' in definition.parameters:
                             write(link, definition, 'PHOTO_SCOPE', scope)
-                        before = set((root / 'capture').glob('*.jpg'))
+                        before = set((root / 'capture').rglob('*.jpg'))
                         link.mav.command_long_send(42, 100, M.MAV_CMD_IMAGE_START_CAPTURE, 0, 0, 0, 1, 0, 0, 0, 0)
                         ack = receive(link, 'COMMAND_ACK', lambda m: m.command == M.MAV_CMD_IMAGE_START_CAPTURE)
                         assert ack.result == M.MAV_RESULT_ACCEPTED, ack
-                        new = set((root / 'capture').glob('*.jpg')) - before
+                        new = set((root / 'capture').rglob('*.jpg')) - before
                         assert len(new) == (3 if backend == 'mt11' and scope == 1 else 1), new
                         for path in new:
+                            jpeg = path.read_bytes()
+                            assert b'Exif\0\0' in jpeg and b'<x:xmpmeta' in jpeg
                             photo = cv2.imread(str(path))
                             assert photo is not None
                             if '_C.jpg' in path.name and 'IMG_BRIGHTNESS' in definition.parameters:
@@ -350,7 +352,7 @@ def integration(backend):
                     viewer.frame()
                     # Issue #8: still capture must not stop or reject an active
                     # video recording, including a timed photogrammetry series.
-                    before = set((root / 'capture').glob('*.jpg'))
+                    before = set((root / 'capture').rglob('*.jpg'))
                     link.mav.command_long_send(42, 100, M.MAV_CMD_IMAGE_START_CAPTURE,
                                                0, 0, .2, 3, 100, 0, 0, 0)
                     ack = receive(link, 'COMMAND_ACK', lambda m: m.command == M.MAV_CMD_IMAGE_START_CAPTURE)
@@ -358,7 +360,7 @@ def integration(backend):
                     expected = 9 if backend == 'mt11' else 3
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
-                        new = set((root / 'capture').glob('*.jpg')) - before
+                        new = set((root / 'capture').rglob('*.jpg')) - before
                         if len(new) == expected and all(cv2.imread(str(p)) is not None for p in new):
                             break
                         time.sleep(.05)

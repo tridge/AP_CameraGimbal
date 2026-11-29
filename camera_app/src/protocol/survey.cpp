@@ -1,3 +1,4 @@
+#include "camera_app/calibration.h"
 #include "camera_app/survey.h"
 #include "camera_app/targeting.h"
 #include <math.h>
@@ -247,10 +248,16 @@ bool ca_survey_footprint(const ca_metadata &m, float ground, float hfov,
     return true;
 }
 
+void ca_survey_calibrate(ca_survey_result &r)
+{
+    r.optical=ca_optics_from_pose(ca_survey_cal_lens(r.request.lens),r.request.nominal_hfov,r.pose).pose;
+    r.request.hfov=r.optical.hfov_deg;
+}
+
 bool ca_survey_json(const ca_survey_result &r, char *out, unsigned size)
 {
     double p[4][2];
-    bool valid=ca_survey_footprint(r.pose,r.request.target_alt,r.request.hfov,r.request.aspect,p);
+    bool valid=ca_survey_footprint(r.optical,r.request.target_alt,r.request.hfov,r.request.aspect,p);
     char footprint[256]="null";
     if(valid) snprintf(footprint,sizeof(footprint),"[[%.7f,%.7f],[%.7f,%.7f],[%.7f,%.7f],[%.7f,%.7f]]",
         p[0][0],p[0][1],p[1][0],p[1][1],p[2][0],p[2][1],p[3][0],p[3][1]);

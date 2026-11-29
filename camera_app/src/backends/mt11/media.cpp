@@ -1016,6 +1016,7 @@ static int capture_group_jpeg(struct APC_Media_MT11_State *media, ot_vpss_grp gr
         survey->frame_ms=uint64_t(mono.tv_sec)*1000+mono.tv_nsec/1000000;
         if(survey->frame_ms>survey->request.deadline_ms ||
            !ca_metadata_at(survey->frame_ms,&survey->pose)) { errno=ETIMEDOUT; goto done; }
+        ca_survey_calibrate(*survey);
     }
     stage = "JPEG frame submission";
     code = ss_mpi_venc_send_frame(CA_MT11_STILL_VENC, &frame, 1000);
@@ -1061,7 +1062,7 @@ static int capture_group_jpeg(struct APC_Media_MT11_State *media, ot_vpss_grp gr
     }
     if (ca_still_write_jpeg(media->config.capture_root, suffix, jpeg,
                             jpeg_length, &captured_at, path,
-                            sizeof(path), survey?&survey->pose:nullptr) < 0) {
+                            sizeof(path), survey?&survey->optical:nullptr) < 0) {
         ca_log("%c JPEG write failed: %s", suffix, strerror(errno));
         goto done;
     }
