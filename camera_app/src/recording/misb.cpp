@@ -1,3 +1,4 @@
+#include "camera_app/calibration.h"
 #include "camera_app/misb.h"
 
 #include <cmath>
@@ -62,15 +63,6 @@ double angle_degrees(float radians,double limit)
     return angle;
 }
 
-void rotation(double roll, double pitch, double yaw, double r[3][3])
-{
-    const double cr=cos(roll), sr=sin(roll), cp=cos(pitch), sp=sin(pitch),
-                 cy=cos(yaw), sy=sin(yaw);
-    r[0][0]=cy*cp; r[0][1]=cy*sp*sr-sy*cr; r[0][2]=cy*sp*cr+sy*sr;
-    r[1][0]=sy*cp; r[1][1]=sy*sp*sr+cy*cr; r[1][2]=sy*sp*cr-cy*sr;
-    r[2][0]=-sp;   r[2][1]=cp*sr;          r[2][2]=cp*cr;
-}
-
 bool attitude(double roll, double pitch, double yaw)
 {
     return std::isfinite(roll) && std::isfinite(pitch) && std::isfinite(yaw);
@@ -116,20 +108,13 @@ size_t ca_misb_klv(const ca_metadata *m, const timespec *utc,
     if (vehicle && m->have_gimbal_attitude &&
         attitude(m->gimbal_roll_rad,m->gimbal_pitch_rad,m->gimbal_yaw_rad)) {
         double platform[3][3], camera[3][3], relative[3][3]{};
-        rotation(m->vehicle_roll_rad,m->vehicle_pitch_rad,m->vehicle_yaw_rad,platform);
+        ca_rotation::rotation(m->vehicle_roll_rad,m->vehicle_pitch_rad,m->vehicle_yaw_rad,platform);
         // Feedback roll/pitch are earth stabilized; yaw is vehicle relative.
-        rotation(m->gimbal_roll_rad,m->gimbal_pitch_rad,
+        ca_rotation::rotation(m->gimbal_roll_rad,m->gimbal_pitch_rad,
                  double(m->vehicle_yaw_rad)+m->gimbal_yaw_rad,camera);
-        for (unsigned i=0;i<3;i++) for (unsigned j=0;j<3;j++)
-            for (unsigned k=0;k<3;k++) relative[i][j]+=platform[k][i]*camera[k][j];
-        const double pitch=atan2(-relative[2][0],hypot(relative[0][0],relative[1][0]));
-        double roll, yaw;
-        if (hypot(relative[0][0],relative[1][0]) > 1e-8) {
-            yaw=atan2(relative[1][0],relative[0][0]);
-            roll=atan2(relative[2][1],relative[2][2]);
-        } else {
-            yaw=atan2(-relative[0][1],relative[1][1]); roll=0;
-        }
+        ca_rotation::relative(platform, camera, relative);
+        double roll, pitch, yaw;
+        ca_rotation::euler(relative, roll, pitch, yaw);
         set.unsigned_angle(18, positive_angle(yaw*degrees), 360, 4);
         set.signed_angle(19, pitch*degrees, 180, 4);
         set.unsigned_angle(20, positive_angle(roll*degrees), 360, 4);

@@ -70,6 +70,12 @@ void ca_metadata_set_zoom(float zoom);
 void ca_metadata_snapshot(struct ca_metadata *snapshot);
 // Bounded history on the same monotonic clock as received sensor frames.
 void ca_metadata_record_sample(uint64_t now_ms);
+struct ca_metadata_interval {
+    ca_metadata before, after;
+    double fraction;
+};
+// Returns whether the time maps to history, including partial poses.
+bool ca_metadata_at(uint64_t frame_ms, ca_metadata *snapshot, ca_metadata_interval *interval);
 bool ca_metadata_at(uint64_t frame_ms, struct ca_metadata *snapshot);
 
 /* EXIF and XMP APP1 segments for a JPEG captured at captured_at, to be
