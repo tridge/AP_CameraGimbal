@@ -6,6 +6,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#define CA_MP4_DEFAULT_CODEC = CA_VIDEO_H264
+#else
+#define CA_MP4_DEFAULT_CODEC
+#endif
+
 struct ca_mp4;
 struct ca_fmp4;
 
@@ -24,7 +31,7 @@ typedef int (*ca_fmp4_write_fn)(void *opaque, const void *data,
  * sync of every part and reports asynchronous I/O errors. */
 int ca_mp4_open(struct ca_mp4 **writer, const char *path,
                 unsigned width, unsigned height, unsigned frame_rate,
-                ca_video_codec codec = CA_VIDEO_H264);
+                enum ca_video_codec codec CA_MP4_DEFAULT_CODEC);
 /* One complete Annex-B access unit per call, including all slices/SEI.
  * Playback uses the configured constant frame rate (pts is encoder-specific). */
 int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
@@ -35,9 +42,15 @@ int ca_mp4_close(struct ca_mp4 *writer);
  * invoked synchronously and must consume the complete buffer before returning.
  */
 int ca_fmp4_open(struct ca_fmp4 **writer, unsigned width, unsigned height,
-                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque, bool hevc = false);
+                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque,
+                 enum ca_video_codec codec CA_MP4_DEFAULT_CODEC);
 int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
                        size_t length, uint64_t pts, bool key_frame, float hfov_deg);
 int ca_fmp4_close(struct ca_fmp4 *writer);
+
+#undef CA_MP4_DEFAULT_CODEC
+#ifdef __cplusplus
+}
+#endif
 
 #endif

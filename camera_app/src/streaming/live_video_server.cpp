@@ -97,7 +97,7 @@ static void *client_thread(void *opaque)
     uint8_t selection;
     const uint8_t success = 0U;
     bool started = false;
-    bool hevc;
+    enum ca_video_codec codec;
     struct timeval timeout = {.tv_sec = 3, .tv_usec = 0};
     int no_delay = 1;
 
@@ -119,7 +119,7 @@ static void *client_thread(void *opaque)
         goto done;
     }
     config_generation = server->streams[selection].config_generation;
-    hevc = !server->streams[selection].h264;
+    codec = server->streams[selection].h264 ? CA_VIDEO_H264 : CA_VIDEO_H265;
     width = server->streams[selection].width;
     height = server->streams[selection].height;
     frame_rate = server->streams[selection].frame_rate;
@@ -128,7 +128,7 @@ static void *client_thread(void *opaque)
     if (send(client->fd, &success, 1U, MSG_NOSIGNAL) != 1) goto done;
 
     if (ca_fmp4_open(&writer, width, height, frame_rate, socket_write,
-                      client, hevc) < 0) goto done;
+                      client, codec) < 0) goto done;
     while (!atomic_load(&server->stop)) {
         uint8_t *frame;
         size_t length;
