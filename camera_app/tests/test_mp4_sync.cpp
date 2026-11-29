@@ -18,6 +18,15 @@
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
+#include "camera_app/calibration.h"
+
+// the frame's field of view as an optical sample with no lens calibration
+static const ca_optics *fov(float hfov)
+{
+    static ca_optics sample;
+    sample = ca_optics_uncalibrated(hfov);
+    return &sample;
+}
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -107,13 +116,13 @@ int main(int argc, char **argv)
     frame_thread = pthread_self();
     struct ca_mp4 *writer = NULL;
     assert(ca_mp4_open(&writer, path, 320, 240, 10) == 0);
-    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, 88) == 0);
+    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
     wait_for_sync();
     /* Keep the sync blocked for longer than the normal interval while many
      * frames arrive. No frame call may wait for it or spawn additional syncs. */
     const struct timespec delay = {.tv_sec = 0, .tv_nsec = 20000000};
     for (unsigned i = 0; i < 60; i++) {
-        assert(ca_mp4_write_video(writer, data, frame_length, 0, true, 88) == 0);
+        assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
         nanosleep(&delay, NULL);
     }
     pthread_mutex_lock(&lock);
@@ -146,10 +155,10 @@ int main(int argc, char **argv)
     sync_calls = 0;
     assert(setenv("CAMERA_APP_RECORD_SEGMENT_BYTES", "65536", 1) == 0);
     assert(ca_mp4_open(&writer, path, 320, 240, 10) == 0);
-    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, 88) == 0);
+    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
     wait_for_sync();
     for (unsigned i = 0; i < 120; i++)
-        assert(ca_mp4_write_video(writer, data, frame_length, 0, true, 88) == 0);
+        assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
     char part2[256], part3[256];
     snprintf(part2, sizeof(part2), "%s/video_part0002.mp4", directory);
     snprintf(part3, sizeof(part3), "%s/video_part0003.mp4", directory);
@@ -185,11 +194,11 @@ int main(int argc, char **argv)
     }
     assert(headers_length > 8 && picture_length > 8);
     assert(ca_mp4_open(&writer, path, 320, 240, 10) == 0);
-    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, 88) == 0);
+    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
     wait_for_sync();
     for (unsigned i = 0; i < 150; i++) {
-        assert(ca_mp4_write_video(writer, headers, headers_length, 0, false, 88) == 0);
-        assert(ca_mp4_write_video(writer, picture, picture_length, 0, true, 88) == 0);
+        assert(ca_mp4_write_video(writer, headers, headers_length, 0, false, fov(88)) == 0);
+        assert(ca_mp4_write_video(writer, picture, picture_length, 0, true, fov(88)) == 0);
         nanosleep(&delay, NULL);
     }
     release_sync();
@@ -197,8 +206,8 @@ int main(int argc, char **argv)
     const struct timespec settle = {.tv_sec = 1, .tv_nsec = 300000000};
     nanosleep(&settle, NULL);
     for (unsigned i = 0; i < 5; i++) {
-        assert(ca_mp4_write_video(writer, headers, headers_length, 0, false, 88) == 0);
-        assert(ca_mp4_write_video(writer, picture, picture_length, 0, true, 88) == 0);
+        assert(ca_mp4_write_video(writer, headers, headers_length, 0, false, fov(88)) == 0);
+        assert(ca_mp4_write_video(writer, picture, picture_length, 0, true, fov(88)) == 0);
     }
     free(headers); free(picture);
     assert(ca_mp4_close(writer) == 0);
@@ -217,7 +226,7 @@ int main(int argc, char **argv)
     const struct timespec late_start = {.tv_sec = 1, .tv_nsec = 300000000};
     nanosleep(&late_start, NULL);
     for (unsigned i = 0; i < 10; i++)
-        assert(ca_mp4_write_video(writer, data, frame_length, 0, true, 88) == 0);
+        assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
     /* the first sync is done; the index written at close needs another */
     wait_for_sync();
     nanosleep(&delay, NULL);
@@ -236,7 +245,7 @@ int main(int argc, char **argv)
     hold_sync = true;
     fail_sync = true;
     assert(ca_mp4_open(&writer, path, 320, 240, 10) == 0);
-    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, 88) == 0);
+    assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
     wait_for_sync();
     release_sync();
     errno = 0;

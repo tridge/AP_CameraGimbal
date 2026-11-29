@@ -1,5 +1,6 @@
 #pragma once
 #include "camera_app/thermal.h"
+#include "camera_app/calibration.h"
 #include "thermal_encoder.h"
 #include "thermal_controls.h"
 #include "thermal_start_budget.h"
@@ -27,7 +28,7 @@ public:
     ~ThermalLive() { join(); }
     // nullptr selects ordinary startup; a name enables one-shot diagnostic capture.
     bool start(const char *run_name=nullptr);
-    using FrameCallback=void(*)(void*,const EncodedFrame&,uint64_t,bool);
+    using FrameCallback=void(*)(void*,const EncodedFrame&,uint64_t,bool,const ca_optics&);
     void set_frame_callback(FrameCallback fn,void *p) { callback=fn;callback_opaque=p; } // Before start().
     uint8_t cached_palette() const { return controls.cached_palette(); }
     int palette(uint8_t *value) { return controls.palette(value); }
@@ -35,7 +36,7 @@ public:
     void initial_palette(uint8_t value) { wanted_palette=value; } // Before start().
     void set_hfov_cd(unsigned value) { hfov_cd.store(value); } // 0: no geometry
     void overlay(bool cross,bool recording) { overlay_options.store((cross?1U:0U)|(recording?2U:0U)); }
-    using VideoCallback=void(*)(void*,EncoderCodec,const EncodedFrame&,uint64_t,bool);
+    using VideoCallback=void(*)(void*,EncoderCodec,const EncodedFrame&,uint64_t,bool,const ca_optics&);
     void set_video_callback(VideoCallback fn,void *p,bool hevc) { video_callback=fn;video_opaque=p;need_hevc=hevc; }
     bool ready() const;
     void join();

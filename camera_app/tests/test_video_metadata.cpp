@@ -6,6 +6,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "camera_app/calibration.h"
+
+// the frame's field of view as an optical sample with no lens calibration
+static const ca_optics *fov(float hfov)
+{
+    static ca_optics sample;
+    sample = ca_optics_uncalibrated(hfov);
+    return &sample;
+}
 
 static void test_sei(enum ca_video_codec codec)
 {
@@ -108,7 +117,7 @@ int main(void)
                         0, 0, 1, (uint8_t)(hevc ? 38 : 5), 1, 0x80};
         uint8_t *annotated;
         size_t length;
-        assert(ca_video_metadata_insert(codec, au, sizeof(au), 1234, 88.0f,
+        assert(ca_video_metadata_insert(codec, au, sizeof(au), 1234, fov(88.0f),
                                          &annotated, &length) == 1);
         assert(memcmp(annotated, au, 7U) == 0); /* AUD remains first */
         size_t offset = 0U, nal, nal_length;
@@ -119,7 +128,7 @@ int main(void)
         assert(annotated[nal] == (hevc ? 38U : 5U));
         assert(!ca_annexb_next(annotated, length, &offset, &nal, &nal_length));
         free(annotated);
-        assert(ca_video_metadata_insert(codec, au, 7U, 1234, 88.0f,
+        assert(ca_video_metadata_insert(codec, au, 7U, 1234, fov(88.0f),
                                          &annotated, &length) == 0);
         assert(annotated == NULL);
     }

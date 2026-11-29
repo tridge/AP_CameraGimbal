@@ -7,6 +7,7 @@
 #include "apcam/atomic.h"
 #include "apcam/target.h"
 #include "camera_app/directories.h"
+#include "camera_app/calibration.h"
 #include "camera_app/APC_Media_Backend.h"
 #include "camera_app/live_video_server.h"
 #include "camera_app/rtsp.h"
@@ -115,11 +116,13 @@ static void consume(void *opaque, const uint8_t *data, size_t n, uint64_t pts, b
     pts += m->pts_offset;
     if (pts <= m->last_pts) pts = m->last_pts + 1;
     m->last_pts = pts;
-    (void)ca_rtsp_push_video_timed(m->rtsp, 0, data, n, key, RPI_HFOV_DEG, pts);
-    (void)ca_live_video_server_publish(m->live, 0, data, n, pts, key, RPI_HFOV_DEG);
+    // one pose and field of view for every copy of this frame
+    const ca_optics optics = ca_optics_sample(CA_CAL_WIDE, RPI_HFOV_DEG, 0);
+    (void)ca_rtsp_push_video_timed(m->rtsp, 0, data, n, key, &optics, pts);
+    (void)ca_live_video_server_publish(m->live, 0, data, n, pts, key, &optics);
     pthread_mutex_lock(&m->lock);
     if (m->mp4 && key) m->wait_key = false;
-    if (m->mp4 && !m->wait_key && ca_mp4_write_video(m->mp4, data, n, pts, key, RPI_HFOV_DEG) < 0) {
+    if (m->mp4 && !m->wait_key && ca_mp4_write_video(m->mp4, data, n, pts, key, &optics) < 0) {
         ca_log("RPi recording write failed: %s", strerror(errno));
         (void)ca_mp4_close(m->mp4); m->mp4 = NULL;
         atomic_store(&m->recording, false);

@@ -12,6 +12,7 @@
 #include "camera_app/mp4.h"
 #include "camera_app/card_writer.h"
 #include "camera_app/video_metadata.h"
+#include "camera_app/calibration.h"
 #include "camera_app/misb.h"
 
 #include <errno.h>
@@ -349,13 +350,12 @@ static int file_open(struct ca_mp4_file **result, const char *path,
  * association and fragmented MP4 with multi-slice encoders. */
 static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
                       const uint8_t *annex_b, size_t length, uint64_t pts90k,
-                      char *json, size_t *json_length, float hfov_deg)
+                      char *json, size_t *json_length, const struct ca_optics *optics)
 {
     const auto codec = track->is_hevc ? CA_VIDEO_H265 : CA_VIDEO_H264;
     size_t offset = 0U, nal, nal_length, used = 0U;
     bool picture = false, key = false;
     uint8_t sei[CA_VIDEO_METADATA_SEI_MAX];
-    struct ca_metadata metadata;
     struct timespec utc;
     if (annex_b == NULL || length == 0U || length > INT_MAX - sizeof(sei)) {
         errno = EINVAL;
@@ -393,11 +393,9 @@ static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
     }
     if (!picture) return 0;
     if ((track->is_hevc && track->need_vps) || track->need_sps || track->need_pps || (track->need_idr && !key)) return 0;
-    ca_metadata_snapshot(&metadata);
-    metadata.hfov_deg = hfov_deg;
     if (clock_gettime(CLOCK_REALTIME, &utc) < 0) return -1;
-    *json_length = ca_video_metadata_json(&metadata, &utc, pts90k,
-                                         json, CA_VIDEO_METADATA_JSON_MAX);
+    *json_length = ca_video_metadata_json_optics(optics, &utc, pts90k,
+                                                json, CA_VIDEO_METADATA_JSON_MAX);
     size_t sei_length = ca_video_metadata_sei(codec, json, *json_length,
                                               sei, sizeof(sei));
     if (sei_length == 0U) { errno = EOVERFLOW; return -1; }
@@ -470,7 +468,7 @@ static unsigned nal_kinds(ca_video_codec codec, const uint8_t *data, size_t leng
 }
 
 static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *annex_b,
-                      size_t length, uint64_t pts, bool key_frame, float hfov_deg)
+                      size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics)
 {
     /* The encoders provide platform-specific PTS. MP4 has always used the
      * configured constant frame rate; telemetry uses that same sample clock. */
@@ -482,7 +480,7 @@ static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *anne
     if(writer->format==CA_VIDEO_TELEMETRY_MISB) {
         ca_metadata metadata;
         timespec utc;
-        ca_metadata_snapshot(&metadata); metadata.hfov_deg=hfov_deg;
+        ca_optics_metadata(optics,&metadata);
         if(clock_gettime(CLOCK_REALTIME,&utc)<0) return -1;
         std::vector<uint8_t> bytes;
         const auto collect=[](void *opaque,const void *data,size_t size) {
@@ -492,7 +490,7 @@ static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *anne
             return 0;
         };
         int result=ca_misb_ts_write(&writer->misb,writer->codec,annex_b,length,
-            writer->next_pts90k,key_frame,&metadata,&utc,collect,&bytes);
+            writer->next_pts90k,key_frame,&metadata,&utc,collect,&bytes,optics);
         if(result>0 && write_ts(writer,bytes.data(),bytes.size())<0) return -1;
         if(result>0) writer->next_pts90k+=writer->frame_duration;
         return result;
@@ -500,7 +498,7 @@ static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *anne
     /* index the fragments that start with an IDR, as the muxer marks them */
     writer->pending_key = (nal_kinds(writer->codec, annex_b, length) & RandomAccess) != 0;
     int result = write_video_sample(&writer->track, writer->frame_duration, annex_b, length,
-                            writer->next_pts90k, json, &json_length, hfov_deg);
+                            writer->next_pts90k, json, &json_length, optics);
     if (result <= 0) return result;
     writer->next_pts90k += writer->frame_duration;
     return 1;
@@ -510,7 +508,7 @@ static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *anne
  * are dropped and the recording picks up again at an IDR. Parameter sets in
  * dropped frames still reach the muxer, so that IDR decodes. */
 static int file_write_video(struct ca_mp4_file *writer, const uint8_t *annex_b,
-                      size_t length, uint64_t pts, bool key_frame, float hfov_deg)
+                      size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics)
 {
     if (writer == NULL) { errno = EINVAL; return -1; }
     int error = writer->out->error();
@@ -534,7 +532,7 @@ static int file_write_video(struct ca_mp4_file *writer, const uint8_t *annex_b,
                     memcpy(headers + used, "\0\0\0\1", 4); used += 4U;
                     memcpy(headers + used, annex_b + nal, nal_length); used += nal_length;
                 }
-                int result = used ? write_recording_frame(writer, headers, used, pts, false, hfov_deg) : 0;
+                int result = used ? write_recording_frame(writer, headers, used, pts, false, optics) : 0;
                 int saved_errno = errno;
                 free(headers);
                 if (result < 0) {
@@ -556,7 +554,7 @@ static int file_write_video(struct ca_mp4_file *writer, const uint8_t *annex_b,
         writer->dropping = false;
         writer->dropped = 0;
     }
-    int result = write_recording_frame(writer, annex_b, length, pts, key_frame, hfov_deg);
+    int result = write_recording_frame(writer, annex_b, length, pts, key_frame, optics);
     int saved_errno = errno;
     /* part of a failed frame must not reach the file */
     if (result < 0) { writer->out->rollback(); writer->broken = true; }
@@ -713,7 +711,7 @@ int ca_mp4_open(struct ca_mp4 **result, const char *path,
 }
 
 int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
-                      size_t length, uint64_t pts, bool key_frame, float hfov_deg)
+                      size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics)
 {
     if (!writer || !annex_b || !length || length > INT_MAX / 2U) { errno = EINVAL; return -1; }
     if (writer->error) { errno = writer->error; return -1; }
@@ -748,7 +746,7 @@ int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
         errno = EFBIG;
         goto fail;
     }
-    if (file_write_video(writer->file, annex_b, length, pts, key_frame, hfov_deg) < 0) goto fail;
+    if (file_write_video(writer->file, annex_b, length, pts, key_frame, optics) < 0) goto fail;
     return 0;
     }
 fail:
@@ -815,7 +813,7 @@ int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
 }
 
 int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
-                       size_t length, uint64_t pts, bool key_frame, float hfov_deg)
+                       size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics)
 {
     (void)pts;
     (void)key_frame;
@@ -826,7 +824,7 @@ int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
     char json[CA_VIDEO_METADATA_JSON_MAX];
     size_t json_length;
     int result = write_video_sample(&writer->track, writer->frame_duration, annex_b, length,
-                            writer->next_pts90k, json, &json_length, hfov_deg);
+                            writer->next_pts90k, json, &json_length, optics);
     if (result > 0) writer->next_pts90k += writer->frame_duration;
     return result < 0 ? -1 : 0;
 }

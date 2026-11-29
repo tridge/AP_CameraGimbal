@@ -8,6 +8,7 @@
 #include "camera_app/APC_Media_Backend.h"
 #include "camera_app/binlog.h"
 #include "camera_app/thermal_detector.h"
+#include "camera_app/calibration.h"
 #include "camera_app/thermal_stream.h"
 #include "camera_app/video_fov.h"
 #include "camera_app/recorder.h"
@@ -291,6 +292,17 @@ static int64_t time_difference_ns(struct timespec a, struct timespec b)
     return (a.tv_sec - b.tv_sec) * INT64_C(1000000000) + a.tv_nsec - b.tv_nsec;
 }
 
+// The calibration lens of the RGB image this target is producing.
+static ca_cal_lens rgb_cal_lens(const APC_Media_SITL_State *media)
+{
+#if APCAM_TARGET == APCAM_TARGET_ZR10
+    (void)media;
+    return CA_CAL_ZOOM; // its only lens zooms
+#else
+    return APCAM_HAVE_ZOOM_LENS && media->lens == CA_MEDIA_LENS_ZOOM ? CA_CAL_ZOOM : CA_CAL_WIDE;
+#endif
+}
+
 static void *render_raw_thermal(void *opaque)
 {
     auto *media = static_cast<APC_Media_SITL_State *>(opaque);
@@ -568,9 +580,13 @@ static void *video_thread(void *opaque)
                 key_frame = rendered_key[stream]; have_frame = length != 0;
             } else break;
             if (have_frame) {
-                float record_hfov = media->owner->hfov(media->has_thermal && (stream == 1U || stream == 4U));
-                float hfov_deg = record_hfov;
-                if (media->terrain) record_hfov = hfov_deg = fov[(stream == 1U || stream == 4U) ? 1U : 0U];
+                const bool thermal_stream = media->has_thermal && (stream == 1U || stream == 4U);
+                float hfov_deg = media->owner->hfov(thermal_stream);
+                if (media->terrain) hfov_deg = fov[(stream == 1U || stream == 4U) ? 1U : 0U];
+                // One pose and field of view per image. A side-by-side frame has no single lens.
+                const bool composed = stream == 0U && media->combined;
+                const ca_optics optics = ca_optics_sample(composed ? CA_CAL_NONE :
+                    thermal_stream ? CA_CAL_THERMAL : rgb_cal_lens(media), hfov_deg, 0);
                 pthread_mutex_lock(&media->record_lock);
                 unsigned record = stream == media->rgb_record_source ? 0U :
                                   (media->has_thermal && stream == 4U ? 1U : 2U);
@@ -578,7 +594,7 @@ static void *video_thread(void *opaque)
                     if (key_frame) media->wait_keyframe[record] = false;
                     if (!media->wait_keyframe[record] &&
                         ca_mp4_write_video(media->mp4[record], data, length,
-                                          pts, key_frame, record_hfov) < 0) {
+                                          pts, key_frame, &optics) < 0) {
                         ca_log("SITL recording write failed: %s", strerror(errno));
                         (void)close_sitl_recording(media);
                     }
@@ -591,9 +607,9 @@ static void *video_thread(void *opaque)
                     (stream == 1U ? (thermal_main ? 0U : 1U) : (thermal_main ? 1U : 0U)) : stream;
                 (void)ca_live_video_server_publish(media->live_video, live_stream,
                                                     data, length, pts,
-                                                    key_frame, hfov_deg);
+                                                    key_frame, &optics);
                 (void)ca_rtsp_push_h264_stream(media->rtsp, live_stream, data,
-                                                length, key_frame, hfov_deg);
+                                                length, key_frame, &optics);
             }
             free(rendered[stream]);
         }

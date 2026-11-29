@@ -250,7 +250,7 @@ int ca_misb_ts_cache_nal(ca_misb_ts *mux,ca_video_codec codec,
 int ca_misb_ts_write(ca_misb_ts *state,ca_video_codec codec,
                       const uint8_t *data,size_t length,uint64_t pts,bool key,
                       const ca_metadata *metadata,const timespec *utc,
-                      ca_misb_write_fn write,void *opaque)
+                      ca_misb_write_fn write,void *opaque,const ca_optics *optics)
 {
     if(!state || !data || !length || !metadata || !utc || !write ||
        (codec!=CA_VIDEO_H264 && codec!=CA_VIDEO_H265)) { errno=EINVAL; return -1; }
@@ -274,7 +274,9 @@ int ca_misb_ts_write(ca_misb_ts *state,ca_video_codec codec,
     // attitude, sample ages and other fields at the same precision as APCG.
     char json[CA_VIDEO_METADATA_JSON_MAX];
     uint8_t sei[CA_VIDEO_METADATA_SEI_MAX];
-    size_t json_size=ca_video_metadata_json(metadata,utc,pts,json,sizeof(json));
+    // with a sample, metadata is its pose; the SEI also says what calibration that pose includes
+    size_t json_size=optics ? ca_video_metadata_json_optics(optics,utc,pts,json,sizeof(json))
+                            : ca_video_metadata_json(metadata,utc,pts,json,sizeof(json));
     size_t sei_size=ca_video_metadata_sei(codec,json,json_size,sei,sizeof(sei));
     if(!sei_size) { errno=EOVERFLOW; return -1; }
     // Program 1: video + synchronous metadata (stream_type 0x15, stream_id

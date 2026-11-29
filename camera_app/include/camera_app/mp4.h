@@ -35,8 +35,9 @@ int ca_mp4_open(struct ca_mp4 **writer, const char *path,
                 enum ca_video_codec codec CA_MP4_DEFAULT_CODEC);
 /* One complete Annex-B access unit per call, including all slices/SEI.
  * Playback uses the configured constant frame rate (pts is encoder-specific). */
+struct ca_optics;
 int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
-                      size_t length, uint64_t pts, bool key_frame, float hfov_deg);
+                      size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics);
 int ca_mp4_close(struct ca_mp4 *writer);
 
 /* Sequential fragmented MP4 for non-seekable transports.  The callback is
@@ -46,7 +47,7 @@ int ca_fmp4_open(struct ca_fmp4 **writer, unsigned width, unsigned height,
                  unsigned frame_rate, ca_fmp4_write_fn write, void *opaque,
                  enum ca_video_codec codec CA_MP4_DEFAULT_CODEC);
 int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
-                       size_t length, uint64_t pts, bool key_frame, float hfov_deg);
+                       size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics);
 int ca_fmp4_close(struct ca_fmp4 *writer);
 
 #undef CA_MP4_DEFAULT_CODEC

@@ -59,13 +59,13 @@ int Recording::stop_locked() {
     ca_log("ZT30 recording stopped%s",result?" with an I/O error":"");
     return result;
 }
-void Recording::frame(unsigned stream,const EncodedFrame &frame,uint64_t pts,bool key,float hfov) {
+void Recording::frame(unsigned stream,const EncodedFrame &frame,uint64_t pts,bool key,const ca_optics &optics) {
     if(stream>1 || !enabled.load())return;
     std::lock_guard<std::mutex> guard(lock);
     if(!enabled.load())return;
     if(key)waiting[stream]=false;
     if(waiting[stream])return;
-    if(ca_mp4_write_video(writers[stream],frame.data,frame.bytes,pts,key,hfov)) {
+    if(ca_mp4_write_video(writers[stream],frame.data,frame.bytes,pts,key,&optics)) {
         ca_log("ZT30 recording stream=%u I/O failure errno=%d",stream,errno);
         (void)stop_locked();
     }

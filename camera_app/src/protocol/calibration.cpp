@@ -127,12 +127,17 @@ float ca_correct_hfov(float nominal, unsigned focal_e4, float digital_zoom)
     return 360 / M_PI * atan(tan(nominal * M_PI / 360) / (focal_e4 * 0.0001 * digital_zoom));
 }
 
-ca_optics ca_optics_sample(ca_cal_lens lens, float nominal_hfov, uint64_t frame_ms)
+// out.pose holds the raw pose on entry; interval, when given, is the history pair it came from.
+static ca_optics correct(ca_optics out, ca_cal_lens lens, float nominal_hfov,
+                         const ca_metadata_interval *history)
 {
-    ca_optics out{};
     out.lens = lens;
     if (lens < CA_CAL_WIDE || lens >= CA_CAL_NONE) {
+        // A composed (side-by-side) image has no one view axis or field of view: clear both.
         out.lens = CA_CAL_NONE;
+        out.focal_e4 = 10000;
+        out.pose.have_gimbal_attitude = false;
+        out.pose.hfov_deg = 0;
         return out;
     }
     pthread_mutex_lock(&lock);
@@ -145,17 +150,18 @@ ca_optics ca_optics_sample(ca_cal_lens lens, float nominal_hfov, uint64_t frame_
     out.focal_e4 = cal.focal;
     out.cal_id = cal.id;
     out.hfov_deg = ca_correct_hfov(nominal_hfov, cal.focal);
+    if (!(out.hfov_deg > 0)) out.focal_e4 = 10000; // no field of view to scale
     auto &m = out.pose;
-    ca_metadata_interval interval{};
-    bool mapped = frame_ms && ca_metadata_at(frame_ms, &m, &interval);
-    if (!mapped)
-        ca_metadata_snapshot(&m);
-    out.history_fallback = frame_ms && !mapped;
+    const bool mapped = history != nullptr;
+    const ca_metadata_interval interval = history ? *history : ca_metadata_interval{};
     m.hfov_deg = out.hfov_deg;
     out.have_pose = m.have_gimbal_attitude && std::isfinite(m.gimbal_roll_rad) &&
                     std::isfinite(m.gimbal_pitch_rad) && std::isfinite(m.gimbal_yaw_rad);
-    if (!out.have_pose)
+    if (!out.have_pose) {
+        // nothing to rotate: report the trim as not applied
+        out.trim_cd[0] = out.trim_cd[1] = out.trim_cd[2] = 0;
         return out;
+    }
     out.have_earth_rotation = m.have_vehicle_attitude && std::isfinite(m.vehicle_yaw_rad);
     const double heading = out.have_earth_rotation ? m.vehicle_yaw_rad : 0;
     ca_rotation::Matrix base;
@@ -192,4 +198,22 @@ ca_optics ca_optics_sample(ca_cal_lens lens, float nominal_hfov, uint64_t frame_
     if (cal.tilt || cal.pan)
         m.gimbal_yaw_rate_rad_s = m.gimbal_pitch_rate_rad_s = NAN;
     return out;
+}
+
+ca_optics ca_optics_sample(ca_cal_lens lens, float nominal_hfov, uint64_t frame_ms)
+{
+    ca_optics out{};
+    ca_metadata_interval interval{};
+    const bool mapped = frame_ms && ca_metadata_at(frame_ms, &out.pose, &interval);
+    if (!mapped)
+        ca_metadata_snapshot(&out.pose);
+    out.history_fallback = frame_ms && !mapped;
+    return correct(out, lens, nominal_hfov, mapped ? &interval : nullptr);
+}
+
+ca_optics ca_optics_from_pose(ca_cal_lens lens, float nominal_hfov, const ca_metadata &raw)
+{
+    ca_optics out{};
+    out.pose = raw;
+    return correct(out, lens, nominal_hfov, nullptr);
 }

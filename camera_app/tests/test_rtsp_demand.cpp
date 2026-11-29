@@ -15,23 +15,32 @@
 
 static unsigned sei_calls,ts_calls;
 static int counted_insert(ca_video_codec codec,const uint8_t *data,size_t size,uint64_t pts,
-                          float fov,uint8_t **output,size_t *length)
+                          const ca_optics *fov,uint8_t **output,size_t *length)
 {
     sei_calls++;
     return ca_video_metadata_insert(codec,data,size,pts,fov,output,length);
 }
 static int counted_mux(ca_misb_ts *mux,ca_video_codec codec,const uint8_t *data,size_t size,
                        uint64_t pts,bool key,const ca_metadata *metadata,const timespec *utc,
-                       ca_misb_write_fn write,void *opaque)
+                       ca_misb_write_fn write,void *opaque,const ca_optics *optics)
 {
     ts_calls++;
-    return ca_misb_ts_write(mux,codec,data,size,pts,key,metadata,utc,write,opaque);
+    return ca_misb_ts_write(mux,codec,data,size,pts,key,metadata,utc,write,opaque,optics);
 }
 // Count the expensive operations in the real adapter; all RTSP connections,
 // session demand checks, codecs and network processing remain production code.
 #define ca_video_metadata_insert counted_insert
 #define ca_misb_ts_write counted_mux
 #include "../src/streaming/rtsp_xop.cpp"
+#include "camera_app/calibration.h"
+
+// the frame's field of view as an optical sample with no lens calibration
+static const ca_optics *fov(float hfov)
+{
+    static ca_optics sample;
+    sample = ca_optics_uncalibrated(hfov);
+    return &sample;
+}
 #undef ca_video_metadata_insert
 #undef ca_misb_ts_write
 
@@ -165,8 +174,8 @@ int main()
     uint8_t headers[]={0,0,0,1,0x67,0x42,0xc0,0x1f,0xda,0x01,0x40,0x16,0xe8,0x40,
                       0,0,0,1,0x68,0xce,0x06,0xe2};
     uint8_t idr[]={0,0,0,1,0x65,0x88,0x84};
-    auto push=[&]() { assert(ca_rtsp_push_video(server,0,idr,sizeof(idr),true,60)==0); };
-    assert(ca_rtsp_push_video(server,0,headers,sizeof(headers),false,60)==0);
+    auto push=[&]() { assert(ca_rtsp_push_video(server,0,idr,sizeof(idr),true,fov(60))==0); };
+    assert(ca_rtsp_push_video(server,0,headers,sizeof(headers),false,fov(60))==0);
     assert(!server->streams[0].misb.headers.empty());
     auto initial=server->streams[0].next_timestamp;
     for(unsigned i=0;i<20;i++) push();
