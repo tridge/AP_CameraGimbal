@@ -612,3 +612,8 @@ vpn-test:
 .PHONY: camera-definitions mt11_tools
 camera-definitions: _camera-definitions
 mt11_tools: _mt11_tools
+
+.PHONY: gaussian-splat-test
+gaussian-splat-test:
+	python3 tests/test_gaussian_splat.py
+	python3 tests/test_telemetry_trim.py
