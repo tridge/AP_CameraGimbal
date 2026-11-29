@@ -301,3 +301,16 @@ def thermal_provenance(meta):
             # the converter already adjusted the yaw, as extract_rgb_frames marks it
             provenance['optics_state'] = 'applied'
     return provenance
+
+
+def trim_in_camera_basis(frd):
+    """Rotation vector from camera-app forward/right/down to COLMAP right/down/forward."""
+    return np.asarray(frd) @ R_BODY_CAM
+
+
+def trim_in_app_basis(rdf):
+    return np.asarray(rdf) @ R_BODY_CAM.T
+
+
+def app_rotation(world_from_camera):
+    return R_ENU_NED.T @ world_from_camera @ R_BODY_CAM.T
