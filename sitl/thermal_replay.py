@@ -12,7 +12,7 @@ MAX_AGE_MS = 250
 # the camera's SITL backend takes less than this much telemetry with a frame
 MAX_TELEMETRY = 2048
 USED = ('schema', 'pts90k', 'utc_us', 'position', 'velocity', 'vehicle_attitude', 'gimbal_attitude',
-        'heading_rad', 'zoom', 'hfov_deg', 'replay')
+        'heading_rad', 'zoom', 'hfov_deg', 'optics', 'replay')
 
 
 class Replay:
@@ -97,6 +97,8 @@ class ThermalReplay(Replay):
 
     def metadata(self, meta):
         telemetry = dict(meta.get('telemetry') or {})
+        if isinstance(meta.get('optics'), dict):
+            telemetry['optics'] = meta['optics']
         telemetry['schema'] = 'apcg.telemetry.v1'
         position = telemetry.get('position') or {}
         fixed = self.ground is not None

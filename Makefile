@@ -206,6 +206,7 @@ $(SITL_BUILD)/photo.jpg:
 		-i testsrc2=size=640x360:rate=1 -frames:v 1 -y $@
 
 _sitl-test-mt11: _sitl-mt11
+	python3 sitl/test_calibration.py --backend mt11 --build $(SITL_BUILD)
 	python3 sitl/test_sitl.py $(SITL_BUILD)/camera-app \
 		$(SITL_BUILD)/mt11-web sitl/gimbal_sim.py \
 		$(abspath $(SITL_BUILD)/runtime) --backend mt11 --orientation upright
@@ -250,6 +251,7 @@ _sitl-a8: _generated $(A8_SITL_BUILD)/main.h264 $(A8_SITL_BUILD)/sub.h264 \
 SITL_RUN_ENV_a8 = CAMERA_GIMBAL_SITL_BACKEND=a8 CAMERA_GIMBAL_SITL_BUILD=$(abspath $(A8_SITL_BUILD))
 
 _sitl-test-a8: _sitl-a8
+	python3 sitl/test_calibration.py --backend a8 --build $(A8_SITL_BUILD)
 	python3 sitl/test_unigcs.py $(A8_SITL_BUILD)/camera-app --backend a8 --video-codec h265
 	python3 sitl/test_unigcs.py $(A8_SITL_BUILD)/camera-app --backend a8 --orientation inverted
 	python3 sitl/test_sitl.py $(A8_SITL_BUILD)/camera-app \
@@ -445,6 +447,7 @@ _sitl-test-zt30: _sitl-zt30 _camera-definitions
 	python3 sitl/test_zt30.py --build $(ZT30_SITL_BUILD)
 	python3 sitl/test_zt30.py --build $(ZT30_SITL_BUILD) --orientation upright --no-version-reply
 	python3 sitl/test_thermal_detect.py --backend zt30 --build $(ZT30_SITL_BUILD)
+	python3 sitl/test_calibration.py --backend zt30 --build $(ZT30_SITL_BUILD)
 
 ZT30_CROSS_COMPILE ?= $(A8_CROSS_COMPILE)
 ZT30_SDK_LIBDIR ?= $(ZT30_RUNTIME_ROOT)/config/lib
