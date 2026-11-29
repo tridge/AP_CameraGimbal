@@ -669,8 +669,7 @@ The configured camera component exposes all numeric camera-app settings through
 Requests may target that camera component or component 0 (all); the gimbal component
 uses the same configuration and does not publish a duplicate parameter table.
 Names are uppercase and at most 16 characters. Values use `MAV_PARAM_TYPE_INT32`
-with C-cast encoding, advertised in `AUTOPILOT_VERSION.capabilities`. All values
-are exactly representable in the protocol's float field. Booleans use 0/1;
+with C-cast encoding, advertised in `AUTOPILOT_VERSION.capabilities`. Use binary INT32 `PARAM_EXT`, the web UI or the INI for calibration IDs of 2²⁴ or more, which a float cannot carry exactly. Booleans use 0/1;
 enums use the numeric choices below. String settings, including
 `general.timezone` and SupportProxy names and credentials, are available only
 through the web UI/INI. The additional proxy parameters are listed in
@@ -705,6 +704,15 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `IMG_SHUTTER` | `image.shutter` | 0 auto; 1–8: 1/30, 1/50, 1/100, 1/250, 1/500, 1/750, 1/1000, 1/2000 s |
 | `IMG_METERING` | `image.metering` | 0 average, 1 center, 2 spot |
 | `IMG_WHITE_BAL` | `image.white_balance` | 0 auto, 1 daylight, 2 cloudy, 3 fluorescent, 4 incandescent |
+| `CAL_x_ROLL`, `CAL_x_TILT`, `CAL_x_PAN` | `calibration.<lens>_roll`, `_tilt`, `_pan` | −1000…1000 centidegrees, default 0 |
+| `CAL_x_FOCAL` | `calibration.<lens>_focal` | 9000…11000, default 10000 (unit focal scale) |
+| `CAL_x_ID` | `calibration.<lens>_id` | 0…2147483647, default 0 (none or hand edited); MAVLink changes to trim or focal clear the ID, including parameter-file restores. The web form clears it with JavaScript. Submitting without JavaScript preserves the submitted ID |
+
+MT11 and ZT30 have W (wide), Z (zoom) and T (thermal). A8, Z1-Mini and RPi/CADDX have W.
+ZR10 has Z. The Calibration tab loads settings per physical lens and saves through the ordinary
+parameter form. Camera exports identify the quantized settings. The estimation report carries
+the original fit evidence. RPi/CADDX uses commanded angles, so its trim describes mounting alignment.
+The temporary ZT30 web load keeps its settings until reboot.
 
 Detection (cameras with raw thermal only; all apply immediately). See
 [thermal hotspot detection](../docs/thermal-detection.md) for the method and the
