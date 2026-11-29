@@ -890,11 +890,17 @@ static const struct parameter replacement_parameters[] = {
     {"detect_radius_m", "detect", "radius_m", S_DET_RADIUS_M, S_DET_RADIUS_M_HELP, PARAM_INTEGER, 1, 500, 1, NULL, 0},
     {"detect_log", "detect", "log", S_DET_LOG, S_DET_LOG_HELP, PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
 #endif
+#define CAL_FIELD(L,F,N,LO,HI) {"cal_" #L "_" #F, "calibration", #L "_" #F, S_CAL_##N, S_CAL_TAB, PARAM_INTEGER, LO, HI, 1, NULL, 0},
+#define CAL_LENS(K,L,I) CAL_FIELD(L,roll,ROLL,-1000,1000) CAL_FIELD(L,tilt,TILT,-1000,1000) \
+    CAL_FIELD(L,pan,PAN,-1000,1000) CAL_FIELD(L,focal,FOCAL,9000,11000) CAL_FIELD(L,id,ID,0,2147483647)
+    APCAM_CAL_LENSES(CAL_LENS)
+#undef CAL_LENS
+#undef CAL_FIELD
 };
 
 // TAB_DETECT exists only with raw thermal, so other targets emit no empty tab.
 enum parameter_tab {
-    TAB_SYSTEM, TAB_NETWORK, TAB_VIDEO, TAB_PROXY, TAB_SURVEY,
+    TAB_SYSTEM, TAB_NETWORK, TAB_VIDEO, TAB_PROXY, TAB_SURVEY, TAB_CALIBRATION,
 #if APCAM_HAVE_RAW_THERMAL
     TAB_DETECT,
 #endif
@@ -905,7 +911,7 @@ static const struct {
     enum string_id label;
 } parameter_tabs[TAB_COUNT] = {
     {"system", S_PARAMS_SYSTEM}, {"network", S_PARAMS_NETWORK},
-    {"video", S_PARAMS_VIDEO}, {"supportproxy", S_PARAMS_PROXY}, {"survey", S_PARAMS_SURVEY},
+    {"video", S_PARAMS_VIDEO}, {"supportproxy", S_PARAMS_PROXY}, {"survey", S_PARAMS_SURVEY}, {"calibration", S_CAL_TAB},
 #if APCAM_HAVE_RAW_THERMAL
     {"detection", S_PARAMS_DETECT},
 #endif
@@ -916,6 +922,7 @@ static enum parameter_tab parameter_tab(const struct parameter *p)
     if (!strcmp(p->section, "network") ||
         !strcmp(p->form_name, "mavlink_tcp_port") || !strcmp(p->form_name, "mavlink_udp_port"))
         return TAB_NETWORK;
+    if (!strcmp(p->section, "calibration")) return TAB_CALIBRATION;
     if (!strcmp(p->section, "survey")) return TAB_SURVEY;
 #if APCAM_HAVE_RAW_THERMAL
     if (!strcmp(p->section, "detect")) return TAB_DETECT;
@@ -985,6 +992,9 @@ static const char *replacement_defaults[] = {
 #if APCAM_HAVE_RAW_THERMAL
     "false", "32", "capped", "5", "0", "3000", "20", "false",
 #endif
+#define CAL_LENS(K,L,I) "0", "0", "0", "10000", "0",
+    APCAM_CAL_LENSES(CAL_LENS)
+#undef CAL_LENS
 };
 
 
@@ -2327,6 +2337,9 @@ static bool append_update(struct ini_update *updates, size_t capacity, size_t *c
 /* parameters that do not exist on this camera stay out of the form */
 static bool parameter_shown(const struct parameter *parameter)
 {
+#ifdef ZT30_WEB_DEV
+    if (strcmp(parameter->section,"calibration")) return false;
+#endif
     if (APCAM_NUM_STREAMS < 2 && (!strcmp(parameter->section, "stream.sub") ||
         !strcmp(parameter->form_name, "proxy_video2_port") ||
         !strcmp(parameter->form_name, "proxy_video2_name"))) return false;
@@ -3198,7 +3211,7 @@ static bool save_config(const char *config_path, const char *backup_path,
 #endif
     bool existing = stat(config_path, &st) == 0;
     if (!existing) {
-#ifdef CAMERA_APP_ZT30_DEV
+#if defined(CAMERA_APP_ZT30_DEV) || defined(ZT30_WEB_DEV)
         if (errno == ENOENT) {
             st = {}; st.st_mode = 0644; st.st_uid = geteuid(); st.st_gid = getegid();
         } else
@@ -4656,7 +4669,7 @@ static void append_head(APC_StringBuffer *page, const char *title,
         escaped.data(), style});
 #ifdef ZT30_WEB_DEV
     page->append("<p role=status>ZT30 development load: temporary web and SSH services. "
-                 "Vendor video remains separate; camera changes are unavailable in this load.</p>");
+                 "Calibration settings last until reboot.</p>");
 #endif
 }
 
@@ -4834,6 +4847,11 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
     page->append("<div class=field><label for=\"");
     page->append_html(parameter->form_name);
     page->append("\">");
+    if (!strcmp(parameter->section,"calibration")) {
+        page->append_html(T(!strncmp(parameter->key,"wide_",5) ? S_CAL_WIDE :
+                            !strncmp(parameter->key,"zoom_",5) ? S_CAL_ZOOM : S_CAL_THERMAL));
+        page->append(" ");
+    }
     page->append_html(T(parameter->label));
     page->append("</label>");
     if (parameter->kind == PARAM_TIMEZONE) {
@@ -4899,7 +4917,7 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
             }
             page->append(" value=\"");
         } else {
-            page->appendf("\" type=number min=\"%.8g\" max=\"%.8g\" step=\"%.8g\" value=\"",
+            page->appendf("\" type=number min=\"%.8g\" max=\"%.10g\" step=\"%.8g\" value=\"",
                        minimum, maximum, parameter->step);
         }
         if (present) page->append_html(display_value);
@@ -4917,7 +4935,7 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
     }
     free(submitted_value);
     page->append("<div class=help>");
-    page->append_html(T(parameter->help));
+    if (strcmp(parameter->section,"calibration")) page->append_html(T(parameter->help));
     if (strcmp(parameter->section, "support_proxy") == 0 ||
         (strcmp(parameter->section, "network") == 0 && strcmp(parameter->key, "capture") != 0 &&
          strcmp(parameter->key, "video1_uri") != 0 && strcmp(parameter->key, "video2_uri") != 0 &&
@@ -5472,12 +5490,20 @@ static char *render_parameter_page(const char *message, bool message_is_error,
 #endif
         webroot.render(page, "parameters-form.html", {T(S_APP_PARAMETERS_NOTICE), csrf_token, T(S_PARAMS_CATEGORIES)});
         for (unsigned tab = 0; tab < TAB_COUNT; tab++) {
+#ifdef ZT30_WEB_DEV
+            if (tab != TAB_CALIBRATION) continue;
+#endif
+            if (tab == TAB_CALIBRATION && !APCAM_HAVE_CALIBRATION) continue;
             page.appendf("<button type=button role=tab id=tab-%s aria-controls=parameters-%s "
                              "aria-selected=false tabindex=-1>%s</button>",
                        parameter_tabs[tab].name, parameter_tabs[tab].name, T(parameter_tabs[tab].label));
         }
         page.append("</div>");
         for (unsigned tab = 0; tab < TAB_COUNT; tab++) {
+#ifdef ZT30_WEB_DEV
+            if (tab != TAB_CALIBRATION) continue;
+#endif
+            if (tab == TAB_CALIBRATION && !APCAM_HAVE_CALIBRATION) continue;
             page.appendf("<section class=\"card parameter-panel\" id=parameters-%s "
                              "aria-labelledby=tab-%s><h2>%s</h2><div class=fields>",
                        parameter_tabs[tab].name, parameter_tabs[tab].name, T(parameter_tabs[tab].label));
@@ -5494,6 +5520,41 @@ static char *render_parameter_page(const char *message, bool message_is_error,
                 page.append("</p>");
             }
 #endif
+            if (tab == TAB_CALIBRATION) {
+                // translated strings are escaped: they sit in attributes and text
+                page.append("<div id=cal-controls data-model='"); page.append_html(APCAM_MODEL_NAME);
+                page.append("' data-error='"); page.append_html(T(S_CAL_ERROR));
+                page.append("' data-manual='"); page.append_html(T(S_CAL_MANUAL));
+                page.append("' data-result='"); page.append_html(T(S_CAL_RESULT));
+                page.append("'>");
+                const auto &camera=APC_Camera::get_singleton();
+                for (unsigned i=0;i<camera.num_lenses();i++) {
+                    const auto *lens=camera.lens(i);
+                    const char *key=lens->type()==APC_Lens::Type::Thermal ? "thermal" :
+                        i==1 || APCAM_TARGET==APCAM_TARGET_ZR10 ? "zoom" : "wide";
+                    double hfov=lens->get_FOV();
+#ifdef ZT30_WEB_DEV
+                    if (lens->type()==APC_Lens::Type::Thermal) {
+                        char text[32];
+                        long cd;
+                        if (ini_get_value(config,"thermal","hfov_cd",text,sizeof(text)) &&
+                            parse_long_strict(text,0,17900,&cd)) hfov=cd*.01;
+                    }
+#endif
+                    page.appendf("<button type=button class=cal-clear data-lens=%s data-hfov=%.9g data-tele=%.9g data-optical=%.9g "
+                                 "data-digital=%.9g data-width=%u data-height=%u>",
+                                 key,hfov,lens->get_FOV(lens->optical_zoom_max()),
+                                 lens->optical_zoom_max(),lens->digital_zoom_max(),lens->width(),lens->height());
+                    page.append_html(T(S_CAL_CLEAR)); page.append(" ");
+                    page.append_html(T(!strcmp(key,"wide") ? S_CAL_WIDE : !strcmp(key,"zoom") ? S_CAL_ZOOM : S_CAL_THERMAL));
+                    page.append("</button> ");
+                }
+                page.append("<label>"); page.append_html(T(S_CAL_LOAD));
+                page.append(" <input id=cal-file type=file accept='.json,application/json'></label> "
+                            "<button type=button id=cal-download>");
+                page.append_html(T(S_FILES_DOWNLOAD));
+                page.append("</button><pre id=cal-report aria-live=polite></pre></div>");
+            }
             if (tab == TAB_SURVEY) {
                 page.append("<p>Survey tracks fixed ground points using the selected pattern. "
                     "Save settings before starting. Uses uploaded terrain first, with flight-controller terrain as fallback. Requires gimbal ownership.</p>"
@@ -5539,7 +5600,12 @@ static char *render_parameter_page(const char *message, bool message_is_error,
             }
             page.append("</section>");
         }
+#ifdef ZT30_WEB_DEV
+        page.appendf("<button type=submit name=action value=save>%s</button></form>"
+                     "<script src=/parameters.js defer></script></body></html>",T(S_PARAMS_SAVE));
+#else
         webroot.render(page, "parameters-actions.html", {T(S_PARAMS_SAVE_ALL), T(S_PARAMS_SAVE), T(S_PARAMS_SAVE_RESTART)});
+#endif
         free(config);
         *page_len = page.size();
         return page.release();
@@ -7715,12 +7781,10 @@ static void handle_request(int fd, const char *peer)
         goto done;
     }
 #ifdef ZT30_WEB_DEV
-    /* This initial load has no replacement camera process. Only authentication
-     * changes are writable, and their files live entirely under the RAM root.
-     * SSH keys are installed by the host controller, never via the web login. */
+    /* Calibration and login settings use the boot-volatile development root. */
     if (strcmp(request.method, "POST") == 0 && !login_route &&
         strcmp(request.path, "/logout") != 0 && strcmp(request.path, "/language") != 0 &&
-        strcmp(request.path, "/users/password") != 0) {
+        strcmp(request.path, "/users/password") != 0 && strcmp(request.path, "/parameters") != 0) {
         send_text_error(fd, 503, "Service Unavailable",
                         "Camera changes are unavailable in the initial ZT30 development load.", NULL);
         goto done;
@@ -8061,6 +8125,10 @@ static void handle_request(int fd, const char *peer)
             if (kind == CAMERA_NONE) kind = DEFAULT_CAMERA_KIND;
             path = config_path(kind);
             old_config = read_file(path, MAX_CONFIG, &old_length);
+#ifdef ZT30_WEB_DEV
+            restart = false;
+            if (!old_config && errno==ENOENT) old_config=strdup("");
+#endif
             (void)old_length;
             if (old_config == NULL) {
                 snprintf(error, sizeof(error), T(S_E_CANNOT_READ), path, strerror(errno));

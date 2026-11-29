@@ -182,6 +182,21 @@ enum string_id {
     S_P_THERMAL_GAIN,
     S_H_THERMAL_GAIN,
     S_PARAMS_SURVEY,
+    S_CAL_TAB,
+    S_CAL_ROLL,
+    S_CAL_TILT,
+    S_CAL_PAN,
+    S_CAL_FOCAL,
+    S_CAL_ID,
+    S_CAL_WIDE,
+    S_CAL_ZOOM,
+    S_CAL_THERMAL,
+    S_CAL_LOAD,
+    S_CAL_CLEAR,
+    S_CAL_ERROR,
+    S_CAL_MANUAL,
+    S_CAL_RESULT,
+
     S_SURV_PATTERN,
     S_SURV_PATTERN_HELP,
     S_SURV_BOTH,
@@ -903,6 +918,20 @@ static constexpr Translations translations = [] {
     result[S_H_THERMAL_PALETTE] = {"Pseudo-colour palette applied by the thermal module to video and still images.", "热成像模块应用于视频和照片的伪彩调色板。", "サーマルモジュールが映像と静止画に適用する疑似カラーパレット。"};
     result[S_P_THERMAL_GAIN] = {"Thermal gain", "热成像增益", "サーマルゲイン"};
     result[S_H_THERMAL_GAIN] = {"High gain gives the most sensitivity for ordinary scenes. Low gain covers hotter scenes with less sensitivity.", "高增益对普通场景灵敏度最高。低增益可覆盖更高温的场景，但灵敏度较低。", "高ゲインは通常のシーンで最も高感度です。低ゲインはより高温のシーンに対応しますが、感度は下がります。"};
+    result[S_CAL_TAB] = {"Calibration", "标定", "較正"};
+    result[S_CAL_ROLL] = {"Roll (centidegrees)", "横滚（百分之一度）", "ロール（百分の一度）"};
+    result[S_CAL_TILT] = {"Tilt (centidegrees)", "俯仰（百分之一度）", "チルト（百分の一度）"};
+    result[S_CAL_PAN] = {"Pan (centidegrees)", "偏航（百分之一度）", "パン（百分の一度）"};
+    result[S_CAL_FOCAL] = {"Focal scale × 10000", "焦距比例 × 10000", "焦点距離倍率 × 10000"};
+    result[S_CAL_ID] = {"Calibration ID", "标定编号", "較正 ID"};
+    result[S_CAL_WIDE] = {"Wide", "广角", "広角"};
+    result[S_CAL_ZOOM] = {"Zoom", "变焦", "ズーム"};
+    result[S_CAL_THERMAL] = {"Thermal", "热成像", "熱画像"};
+    result[S_CAL_LOAD] = {"Load calibration file", "加载标定文件", "較正ファイルを読み込む"};
+    result[S_CAL_CLEAR] = {"Clear", "清除", "クリア"};
+    result[S_CAL_ERROR] = {"Invalid calibration file", "标定文件无效", "較正ファイルが無効です"};
+    result[S_CAL_MANUAL] = {"Camera settings export; fit evidence unavailable", "相机设置导出；无拟合证据", "カメラ設定の出力。推定データなし"};
+    result[S_CAL_RESULT] = {"Held-out centre and corners (median / p90, m)", "验证集中心与角点（中位数 / P90，米）", "検証用の中心と四隅（中央値 / P90、m）"};
     result[S_PARAMS_SURVEY] = {"Survey", "Survey", "Survey"};
     result[S_SURV_PATTERN] = {"Survey pattern", "Survey pattern", "Survey pattern"};
     result[S_SURV_PATTERN_HELP] = {"Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid."};

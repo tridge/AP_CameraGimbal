@@ -718,8 +718,9 @@ try:
         assert re.search(rb'<input[^>]*name="' + name + rb'"[^>]*value="0"', body)
     assert b'name="position_targeting"' in body
     assert b'name="osd_cross"' in body and b'name="osd_thermal_fov"' in body
-    assert b'id=tab-survey aria-controls=parameters-survey aria-selected=false tabindex=-1>Survey</button>' \
-           b'<button type=button role=tab id=tab-detection aria-controls=parameters-detection' in body
+    assert re.search(rb'id=tab-survey aria-controls=parameters-survey aria-selected=false tabindex=-1>Survey</button>'
+                     rb'<button type=button role=tab id=tab-calibration aria-controls=parameters-calibration[^>]*>[^<]*</button>'
+                     rb'<button type=button role=tab id=tab-detection aria-controls=parameters-detection', body)
     assert b'name="detect_gap" id="detect_gap" type=number min="4" max="200" step="1" value="32"' in body
     assert b'<option value="capped" selected>Capped</option>' in body
     assert b'value="true" selected' in body
@@ -802,10 +803,20 @@ try:
         "network_video3_uri": "",
         "action": "save",
     }
+    replacement_parameters.update({f"cal_{lens}_{field}": "10000" if field=="focal" else "0"
+                                   for lens in ("wide","zoom","thermal")
+                                   for field in ("roll","tilt","pan","focal","id")})
+
+    displayed = {n.decode() for n in re.findall(rb'<(?:input|select) (?:required )?name="([^"]+)"', body)
+                 if n not in (b'lang',b'csrf')}
+    assert displayed == replacement_parameters.keys() - {'action'}, displayed ^ replacement_parameters.keys()
+    replacement_parameters["cal_thermal_id"] = "2147483611"
+
     status, body, _ = form(
         "/parameters", "initial-password", csrf, replacement_parameters
     )
     assert status == 200 and b"Parameters saved" in body, (status, body.decode())
+    assert b'id="cal_thermal_id" type=number min="0" max="2147483647" step="1" value="2147483611"' in body
     status, _, headers = form("/survey", "initial-password", csrf, {"survey_mode": "2"})
     assert status == 303 and headers["Location"] == "/parameters#survey"
     assert (root / "app" / "camera.ini.survey.command").read_text().strip() == "2"

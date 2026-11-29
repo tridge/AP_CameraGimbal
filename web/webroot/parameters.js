@@ -113,7 +113,7 @@
       }
     }
     const reconnect = document.getElementById('network-reconnect');
-    reconnect.hidden = !primary || reconnect.dataset.sitl === 'true';
+    if (reconnect) reconnect.hidden = !primary || reconnect.dataset.sitl === 'true';
     if (primary) {
       const link = document.getElementById('network-link');
       const url = new URL(location.href);
@@ -159,7 +159,7 @@
     }
     const reconnect = document.getElementById('network-reconnect');
     const link = document.getElementById('network-link');
-    if (event.submitter && event.submitter.value === 'save_restart' && !reconnect.hidden &&
+    if (event.submitter && event.submitter.value === 'save_restart' && reconnect && !reconnect.hidden &&
         new URL(link.href).hostname !== location.hostname) {
       // Keep the reconnect link visible if removing our address breaks the response.
       event.preventDefault();
@@ -298,4 +298,150 @@
   }
   refreshVPN();
   setInterval(refreshVPN, 3000);
+})();
+
+(() => {
+  const controls = document.getElementById('cal-controls');
+  if (!controls) return;
+  const report = document.getElementById('cal-report');
+  const axes = 'forward-right-down; R_true = R_reported * exp([roll,tilt,pan]); hfov spans full active image edges';
+  const names = ['roll', 'tilt', 'pan', 'focal', 'id'];
+  const supported = new Map([...controls.querySelectorAll('[data-lens]')].map(el => [el.dataset.lens, el.dataset]));
+  const field = (lens, key) => document.getElementById('cal_' + lens + '_' + key);
+  const valid = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
+  function requireValue(ok) {
+    if (!ok) throw new Error(controls.dataset.error);
+  }
+  const quantize = v => Math.sign(v) * Math.round(Math.abs(v));
+  function crc32(text) {
+    let crc = -1;
+    for (const byte of new TextEncoder().encode(text)) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    return ~crc >>> 0;
+  }
+  const lensId = (lens, values) => (crc32(JSON.stringify([lens, ...values])) & 0x7fffffff) || 1;
+  function canonical(value) {
+    if (value && typeof value === 'object' && !Array.isArray(value))
+      return Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])]));
+    return Array.isArray(value) ? value.map(canonical) : value;
+  }
+  function nominal(lens, optical, digital) {
+    const d = supported.get(lens);
+    requireValue(valid(optical, 1, +d.optical) && valid(digital, 1, +d.digital));
+    const thermal = lens === 'thermal' && document.getElementById('thermal_hfov_cd');
+    const base = thermal ? Number(thermal.value) / 100 : +d.hfov;
+    const tan = deg => Math.tan(deg * Math.PI / 360);
+    const ratio = +d.optical === 1 ? 1 : 1 + (tan(base) / tan(+d.tele) - 1) * (optical - 1) / (+d.optical - 1);
+    return Math.atan(tan(base) / (ratio * digital)) * 360 / Math.PI;
+  }
+  let filling = false;
+  function fill(lens, values) {
+    filling = true;
+    try {
+      names.forEach((key, i) => {
+        const input = field(lens, key);
+        input.value = values[i];
+        input.dispatchEvent(new Event('change', {bubbles:true}));
+      });
+    } finally { filling = false; }
+  }
+  for (const lens of supported.keys()) {
+    field(lens, 'id').readOnly = true;
+    for (const key of names.slice(0,4)) {
+      const edited = () => { if (!filling) { field(lens, 'id').value = 0; report.textContent = ''; } };
+      field(lens,key).addEventListener('input',edited);
+      field(lens,key).addEventListener('change',edited);
+    }
+  }
+  function load(doc) {
+    requireValue(typeof doc?.tool?.name === 'string' && typeof doc.tool.version === 'string' &&
+      Number.isFinite(Date.parse(doc.created_utc)) && (doc.camera_id === null || typeof doc.camera_id === 'string'));
+    requireValue(doc?.schema === 'apcg.calibration.v1' && doc.camera_model === controls.dataset.model &&
+      doc.axes === axes && doc.semantics === 'total' && Number.isInteger(doc.id) && valid(doc.id,0,0xffffffff) &&
+      doc.lenses && typeof doc.lenses === 'object' && !Array.isArray(doc.lenses));
+    const pending = [], messages = [];
+    for (const [lens, entry] of Object.entries(doc.lenses)) {
+      requireValue(['wide','zoom','thermal'].includes(lens) && ['ok','caution'].includes(entry?.status) &&
+        Array.isArray(entry.reasons) && entry.reasons.every(v => typeof v === 'string'));
+      requireValue(Number.isInteger(entry.image?.width) && entry.image.width > 0 &&
+        Number.isInteger(entry.image?.height) && entry.image.height > 0 &&
+        [0,90,180,270].includes(entry.image.rotation_deg));
+      if (doc.tool.name !== 'camera-export') requireValue(entry.nominal_hfov_deg > 0 &&
+        typeof entry.model?.name === 'string' && Array.isArray(entry.model.params) &&
+        entry.model.params.length && entry.model.params.every(Number.isFinite) && entry.evidence);
+      const trim = names.slice(0,3).map(k => entry.trim_deg?.[k]);
+      requireValue(trim.every(v => valid(v,-10,10)) && valid(entry.focal_scale,0.9,1.1) &&
+        valid(entry.nominal_hfov_deg,0,179.999999) && Number.isFinite(entry.fitted_zoom) && entry.fitted_zoom >= 1 &&
+        Number.isFinite(entry.digital_zoom) && entry.digital_zoom >= 1);
+      const values = [...trim.map(v => quantize(v*100)), quantize(entry.focal_scale*10000)];
+      requireValue(entry.id === lensId(lens,values));
+      if (supported.has(lens)) {
+        const baseline = nominal(lens,entry.fitted_zoom,entry.digital_zoom);
+        requireValue((baseline > 0 || entry.nominal_hfov_deg === 0) && Math.abs(baseline-entry.nominal_hfov_deg) <= 0.02);
+        pending.push([lens,[...values,entry.id]]);
+      }
+      messages.push(lens + ' — ' + [entry.status,...entry.reasons].join('; '));
+      const scores = entry.evidence?.holdout?.ground_m;
+      if (scores) {
+        messages.push(controls.dataset.result);
+        for (const k of ['centre','corners']) {
+          const {before,after} = scores[k];
+          const numbers = [before.median,before.p90,after.median,after.p90];
+          // null: no held-out ray of that kind hit the ground
+          requireValue(numbers.every(v => v === null || (Number.isFinite(v) && v >= 0)));
+          if (numbers.includes(null)) { messages.push(k + ' —'); continue; }
+          const [a,b,c,d] = numbers.map(v => v.toFixed(2));
+          messages.push(k + ' ' + a + ' / ' + b + ' → ' + c + ' / ' + d);
+        }
+      }
+    }
+    requireValue(pending.length);
+    for (const [lens,values] of pending) fill(lens,values);
+    report.textContent = messages.join('\n');
+  }
+  let selection = 0;
+  document.getElementById('cal-file').addEventListener('change', async event => {
+    const file = event.target.files[0], generation = ++selection;
+    if (!file) return;
+    try {
+      requireValue(file.size > 0 && file.size <= 4*1024*1024);
+      const text = await file.text();
+      if (generation === selection) load(JSON.parse(text));
+    } catch (_) {
+      if (generation === selection) report.textContent = controls.dataset.error;
+    }
+    if (generation === selection) event.target.value = '';
+  });
+  controls.querySelectorAll('.cal-clear').forEach(button => button.addEventListener('click', () => {
+    ++selection;
+    fill(button.dataset.lens,[0,0,0,10000,0]);
+    report.textContent = '';
+  }));
+  document.getElementById('cal-download').addEventListener('click', () => {
+    try {
+      const lenses = {};
+      for (const [lens,d] of supported) {
+        const v = names.slice(0,4).map(k => {
+          const el = field(lens,k);
+          requireValue(el.checkValidity() && Number.isInteger(el.valueAsNumber));
+          return el.valueAsNumber;
+        });
+        lenses[lens] = {id:lensId(lens,v),status:'caution',reasons:[controls.dataset.manual],
+          trim_deg:{roll:v[0]/100,tilt:v[1]/100,pan:v[2]/100},focal_scale:v[3]/10000,
+          nominal_hfov_deg:nominal(lens,1,1),fitted_zoom:1,digital_zoom:1,
+          image:{width:+d.width,height:+d.height,rotation_deg:0}};
+      }
+      const doc = {schema:'apcg.calibration.v1',id:crc32(JSON.stringify(canonical(lenses)).replace(/[^\x00-\x7f]/g, c =>
+          '\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))),semantics:'total',
+        axes,created_utc:new Date().toISOString(),tool:{name:'camera-export',version:'1'},
+        camera_model:controls.dataset.model,camera_id:null,lenses};
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)+'\n'],{type:'application/json'}));
+      link.download = doc.camera_model+'-calibration.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href),1000);
+    } catch (_) { report.textContent = controls.dataset.error; }
+  });
 })();
