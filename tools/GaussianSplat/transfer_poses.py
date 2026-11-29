@@ -184,7 +184,7 @@ def main():
         for d in ('thermal', 'images'):
             if (args.thermal / d).exists() and not (args.seed / d).exists():
                 (args.seed / d).symlink_to((args.thermal / d).resolve())
-        (args.seed / 'frames.json').write_text(json.dumps(dict(th_info, frames=seeded), indent=1))
+        (args.seed / 'frames.json').write_text(json.dumps(dict(th_info, frames=seeded, pose_source='transferred'), indent=1))
         print('wrote %d seeded frames to %s' % (len(seeded), args.seed))
 
 

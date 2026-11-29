@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splat_common import add_optics_arguments, extraction_optics, thermal_provenance  # noqa: E402
 from splat_common import (LocalFrame, camera_rotation, decode_frames, fatal, intrinsics,
                           raw_to_celsius, read_mkv_metadata, terrain_height, triangulate_rays)
 
@@ -119,6 +120,7 @@ def main():
     ap.add_argument('--max-range', type=float, default=2000, help='maximum camera to target distance (m)')
     ap.add_argument('--max-median-dev', type=float, default=15.0,
                     help='skip frames whose median temperature differs from the typical frame by more (C)')
+    add_optics_arguments(ap)
     args = ap.parse_args()
 
     if not args.mkv.exists():
@@ -207,6 +209,8 @@ def main():
     images.mkdir(parents=True, exist_ok=True)
     thermal.mkdir(parents=True, exist_ok=True)
     clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+    if args.lens is None:
+        args.lens = 'thermal'
     frames = []
     tmin, tmax = [], []
     # drop blank frames and frames whose radiometry has drifted (the whole scene offset by tens of
@@ -229,12 +233,14 @@ def main():
         centre, R = frame_pose(meta, local)
         tmin.append(float(np.percentile(celsius, 1)))
         tmax.append(float(celsius.max()))
-        frames.append(dict(index=i, name=name, utc_us=meta['telemetry'].get('utc_us'),
+        provenance = thermal_provenance(meta)
+        frames.append(dict(provenance=provenance, index=i, name=name, utc_us=meta['telemetry'].get('utc_us'),
                            position=centre.tolist(), rotation=R.tolist(),
                            minimum_c=float(celsius.min()), maximum_c=float(celsius.max()),
                            temperature_scale_k=meta.get('temperature_scale_k', 1 / 64),
                            temperature_offset_k=meta.get('temperature_offset_k', 0)))
-    info = dict(source=str(args.mkv.resolve()), width=width, height=height, hfov_deg=hfov,
+    optics = extraction_optics(args, args.hfov or first.get('hfov_deg'))
+    info = dict(**optics, source=str(args.mkv.resolve()), width=width, height=height, hfov_deg=hfov,
                 K=K.tolist(), rotation_deg=rotation,
                 origin=dict(lat=t_lat, lon=t_lon, alt_amsl=home_alt, frame='ENU, up from takeoff altitude'),
                 target_enu=[0.0, 0.0, target_up],
