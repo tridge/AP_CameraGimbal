@@ -22,30 +22,32 @@ int ca_mp4_open(ca_mp4 **out,const char *path,unsigned w,unsigned h,unsigned fps
     *out=new ca_mp4{f,fps==30?0U:1U};files.emplace_back(path);return 0;
 }
 int ca_mp4_close(ca_mp4 *writer) { assert(writer);closes++;fclose(writer->file);delete writer;return 0; }
-int ca_mp4_write_video(ca_mp4 *writer,const uint8_t *p,size_t n,uint64_t,bool,float) {
+int ca_mp4_write_video(ca_mp4 *writer,const uint8_t *p,size_t n,uint64_t,bool,const ca_optics*) {
     assert(writer && p && n);writes[writer->stream]++;
     if(fail_write) { errno=ENOSPC;return -1; }
     return fwrite(p,1,n,writer->file)==n?0:-1;
 }
 int ca_thermal_stream_recording(ca_thermal_stream*,bool active,const char*) { raw_active=active;return 0; }
+// the recorder only forwards the sample
+void ca_metadata_snapshot(ca_metadata *m) { *m={}; }
 int main(int argc,char **argv) {
     assert(argc==2);ca_zt30::Recording recorder;
     recorder.configure(argv[1],1920,1080,nullptr);
     uint8_t bytes[]{0,0,0,1,0x65};ca_zt30::EncodedFrame frame;frame.data=bytes;frame.bytes=sizeof(bytes);
     assert(recorder.set(true)==0 && recorder.active() && raw_active);
     std::string first=recorder.path();assert(!first.empty());
-    recorder.frame(0,frame,1,false,58);assert(writes[0]==0);
-    recorder.frame(1,frame,1,true,0);assert(writes[1]==1 && writes[0]==0);
-    recorder.frame(0,frame,2,true,58);assert(writes[0]==1);
-    recorder.frame(0,frame,3,false,58);assert(writes[0]==2);
+    recorder.frame(0,frame,1,false,ca_optics_uncalibrated(58));assert(writes[0]==0);
+    recorder.frame(1,frame,1,true,ca_optics_uncalibrated(0));assert(writes[1]==1 && writes[0]==0);
+    recorder.frame(0,frame,2,true,ca_optics_uncalibrated(58));assert(writes[0]==1);
+    recorder.frame(0,frame,3,false,ca_optics_uncalibrated(58));assert(writes[0]==2);
     assert(recorder.set(false)==0 && !recorder.active() && !raw_active && closes==2);
     assert(recorder.set(true)==0 && recorder.path()!=first);
-    fail_write=true;recorder.frame(0,frame,4,true,58);
+    fail_write=true;recorder.frame(0,frame,4,true,ca_optics_uncalibrated(58));
     assert(!recorder.active() && !raw_active && closes==4);
     fail_write=false;fail_open=opens+2;
     assert(recorder.set(true)<0 && !recorder.active() && !raw_active && closes==5);
     fail_open=0;assert(recorder.set(true)==0);
-    std::thread consumer([&] { uint64_t pts=10;while(recorder.active())recorder.frame(0,frame,pts++,true,58); });
+    std::thread consumer([&] { uint64_t pts=10;while(recorder.active())recorder.frame(0,frame,pts++,true,ca_optics_uncalibrated(58)); });
     assert(recorder.set(false)==0);consumer.join();
     assert(!recorder.active() && closes==7);
     extension="ts";

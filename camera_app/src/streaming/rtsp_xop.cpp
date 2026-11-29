@@ -1,5 +1,6 @@
 #include "camera_app/rtsp.h"
 #include "camera_app/video_metadata.h"
+#include "camera_app/calibration.h"
 #include "camera_app/misb.h"
 #include "camera_app/support_video.h"
 #include "camera_app/log.h"
@@ -386,7 +387,7 @@ static int collect_ts(void *opaque,const void *data,size_t length)
 
 static int push_video(struct ca_rtsp *rtsp, unsigned stream_id,
                       const uint8_t *data, size_t length, bool key_frame,
-                      float hfov_deg, bool timed, uint32_t timestamp)
+                      const struct ca_optics *optics, bool timed, uint32_t timestamp)
 {
     if (rtsp == nullptr || data == nullptr || length == 0) return -1;
     std::lock_guard<std::mutex> lock(rtsp->mutex);
@@ -403,7 +404,7 @@ static int push_video(struct ca_rtsp *rtsp, unsigned stream_id,
     if(elementary) {
         uint8_t *annotated=nullptr;
         size_t annotated_length=0;
-        int inserted=ca_video_metadata_insert(stream.codec,data,length,stamp,hfov_deg,
+        int inserted=ca_video_metadata_insert(stream.codec,data,length,stamp,optics,
                                                &annotated,&annotated_length);
         if(inserted<0) return -1;
         if(!inserted) {
@@ -432,11 +433,11 @@ static int push_video(struct ca_rtsp *rtsp, unsigned stream_id,
         }
         ca_metadata metadata;
         timespec utc;
-        ca_metadata_snapshot(&metadata); metadata.hfov_deg=hfov_deg;
+        ca_optics_metadata(optics,&metadata); // the same sample as the elementary stream's SEI
         auto bytes=std::make_shared<std::vector<uint8_t>>();
         if(clock_gettime(CLOCK_REALTIME,&utc)<0 ||
            ca_misb_ts_write(&stream.misb,stream.codec,data,length,stream.misb_pts,
-                            key_frame,&metadata,&utc,collect_ts,bytes.get())<0) return -1;
+                            key_frame,&metadata,&utc,collect_ts,bytes.get(),optics)<0) return -1;
         if(!bytes->empty()) {
             if(bytes->size()>std::numeric_limits<uint32_t>::max()) return -1;
             xop::AVFrame ts;
@@ -452,32 +453,32 @@ static int push_video(struct ca_rtsp *rtsp, unsigned stream_id,
 
 extern "C" int ca_rtsp_push_h264_stream(struct ca_rtsp *rtsp, unsigned stream_id,
                                           const uint8_t *data, size_t length,
-                                          bool key_frame, float hfov_deg)
+                                          bool key_frame, const struct ca_optics *optics)
 {
-    return push_video(rtsp, stream_id, data, length, key_frame, hfov_deg, false, 0);
+    return push_video(rtsp, stream_id, data, length, key_frame, optics, false, 0);
 }
 
 extern "C" int ca_rtsp_push_video_timed(struct ca_rtsp *rtsp, unsigned stream_id,
                                          const uint8_t *data, size_t length,
-                                         bool key_frame, float hfov_deg, uint64_t pts_us)
+                                         bool key_frame, const struct ca_optics *optics, uint64_t pts_us)
 {
     uint32_t timestamp = static_cast<uint32_t>((pts_us / 1000000U) * 90000U +
                                               (pts_us % 1000000U) * 9U / 100U);
-    return push_video(rtsp, stream_id, data, length, key_frame, hfov_deg, true, timestamp);
+    return push_video(rtsp, stream_id, data, length, key_frame, optics, true, timestamp);
 }
 
 extern "C" int ca_rtsp_push_video(struct ca_rtsp *rtsp, unsigned stream_id,
                                     const uint8_t *data, size_t length,
-                                    bool key_frame, float hfov_deg)
+                                    bool key_frame, const struct ca_optics *optics)
 {
-    return ca_rtsp_push_h264_stream(rtsp, stream_id, data, length, key_frame, hfov_deg);
+    return ca_rtsp_push_h264_stream(rtsp, stream_id, data, length, key_frame, optics);
 }
 
 extern "C" int ca_rtsp_push_h264(struct ca_rtsp *rtsp,
                                   const uint8_t *data, size_t length,
-                                  bool key_frame, float hfov_deg)
+                                  bool key_frame, const struct ca_optics *optics)
 {
-    return ca_rtsp_push_h264_stream(rtsp, 0, data, length, key_frame, hfov_deg);
+    return ca_rtsp_push_h264_stream(rtsp, 0, data, length, key_frame, optics);
 }
 
 extern "C" int ca_rtsp_set_frame_rate(struct ca_rtsp *rtsp,

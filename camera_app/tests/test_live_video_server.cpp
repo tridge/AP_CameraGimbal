@@ -15,6 +15,15 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include "camera_app/calibration.h"
+
+// the frame's field of view as an optical sample with no lens calibration
+static const ca_optics *fov(float hfov)
+{
+    static ca_optics sample;
+    sample = ca_optics_uncalibrated(hfov);
+    return &sample;
+}
 
 static int contains(const uint8_t *data, size_t length, const char text[4])
 {
@@ -69,7 +78,7 @@ int main(int argc, char **argv)
         const struct timespec delay = {.tv_sec = 0, .tv_nsec = 20000000L};
         (void)nanosleep(&delay, NULL);
         if (ca_live_video_server_publish(server, 1U, h264,
-                                         h264_length, 0U, true, 88.0f) < 0) {
+                                         h264_length, 0U, true, fov(88.0f)) < 0) {
             goto done;
         }
         ssize_t bytes = recv(fd, received + used, sizeof(received) - used, 0);

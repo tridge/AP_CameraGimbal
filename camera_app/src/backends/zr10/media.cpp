@@ -4,6 +4,7 @@
 #include <new>
 #include "pipeline.h"
 #include "camera_app/directories.h"
+#include "camera_app/calibration.h"
 #include "camera_app/overlay.h"
 
 #include "camera_app/live_video_server.h"
@@ -165,7 +166,8 @@ static void consume_frame(struct APC_Media_ZR10_State *media, unsigned channel,
 {
     enum ca_video_codec codec = media->pipeline.streams[channel].codec;
     bool key_frame = video_key_frame(codec, data, length);
-    float hfov_deg = media->owner->hfov(false);
+    // one pose and field of view for every copy of this frame
+    const ca_optics optics = ca_optics_sample(CA_CAL_ZOOM, media->owner->hfov(false), 0);
 
     if (!atomic_exchange(&media->encoded_frame_logged[channel], true)) {
         ca_log("VENC channel %u first encoded frame bytes=%zu key=%u", channel,
@@ -176,9 +178,9 @@ static void consume_frame(struct APC_Media_ZR10_State *media, unsigned channel,
                                                      : media->sub_rtsp_stream;
         if (pts <= media->last_pts[channel]) pts = media->last_pts[channel] + 1;
         media->last_pts[channel] = pts;
-        (void)ca_rtsp_push_video_timed(media->rtsp, stream, data, length, key_frame, hfov_deg, pts);
+        (void)ca_rtsp_push_video_timed(media->rtsp, stream, data, length, key_frame, &optics, pts);
         (void)ca_live_video_server_publish(media->live_video, channel, data,
-                                            length, pts, key_frame, hfov_deg);
+                                            length, pts, key_frame, &optics);
         if (channel == CA_ZR10_MAIN_VENC && !media->isp_bin_loaded &&
             ++media->main_frames >= CA_ZR10_ISP_BIN_AFTER_FRAMES) {
             if (ca_zr10_load_isp_bin(CA_ZR10_ISP_BIN) == 0) {
@@ -199,7 +201,7 @@ static void consume_frame(struct APC_Media_ZR10_State *media, unsigned channel,
         media->recording_wait_keyframe = false;
     }
     if (atomic_load(&media->recording) && !media->recording_wait_keyframe &&
-        ca_mp4_write_video(media->mp4, data, length, pts, key_frame, hfov_deg) < 0) {
+        ca_mp4_write_video(media->mp4, data, length, pts, key_frame, &optics) < 0) {
         ca_log("recording stopped after MP4 write failure: %s",
                strerror(errno));
         (void)ca_mp4_close(media->mp4);

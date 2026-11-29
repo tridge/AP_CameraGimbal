@@ -5,6 +5,7 @@
 #include "pipeline.h"
 #include "native.h"
 #include "camera_app/directories.h"
+#include "camera_app/calibration.h"
 #include "camera_app/APC_Media_Backend.h"
 #include "camera_app/live_video_server.h"
 #include "camera_app/rtsp.h"
@@ -119,16 +120,18 @@ static void consume_native(void *opaque, const uint8_t *data, size_t n, uint64_t
     if (stream > 1) return;
     if (pts <= m->last_pts[stream]) pts = m->last_pts[stream] + 1;
     m->last_pts[stream] = pts;
+    // one pose and field of view for every copy of this frame
+    const ca_optics optics = ca_optics_sample(CA_CAL_WIDE, Z1_HFOV_DEG, 0);
     /* Both advertised paths expose the same fixed 1080p stream for now. */
     if (stream == 0) for (unsigned i = 0; i < 2; i++) {
-        (void)ca_rtsp_push_video_timed(m->rtsp, i ? m->sub : 0, data, n, key, Z1_HFOV_DEG, pts);
-        (void)ca_live_video_server_publish(m->live, i, data, n, pts, key, Z1_HFOV_DEG);
+        (void)ca_rtsp_push_video_timed(m->rtsp, i ? m->sub : 0, data, n, key, &optics, pts);
+        (void)ca_live_video_server_publish(m->live, i, data, n, pts, key, &optics);
     }
     unsigned recording_stream = m->config.settings.recording_resolution == CA_VIDEO_2160P ? 1 : 0;
     if (stream == recording_stream) {
         pthread_mutex_lock(&m->lock);
         if (m->mp4 && key) m->wait_key = false;
-        if (m->mp4 && !m->wait_key && ca_mp4_write_video(m->mp4, data, n, pts, key, Z1_HFOV_DEG) < 0) {
+        if (m->mp4 && !m->wait_key && ca_mp4_write_video(m->mp4, data, n, pts, key, &optics) < 0) {
             ca_log("Z1 recording write failed: %s", strerror(errno));
             (void)ca_mp4_close(m->mp4); m->mp4 = NULL;
             atomic_store(&m->recording, false);

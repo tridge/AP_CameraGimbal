@@ -7,6 +7,7 @@
 #include "camera_app/log.h"
 #include "camera_app/misb.h"
 #include "camera_app/mp4.h"
+#include "camera_app/calibration.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -28,7 +29,8 @@ struct live_stream {
     uint8_t *frame;
     size_t length;
     uint64_t pts;
-    float hfov_deg;
+    struct ca_optics optics; // kept with the access unit until a client writes it
+    bool have_optics;
     uint64_t generation;
     uint64_t config_generation;
     unsigned width;
@@ -137,8 +139,8 @@ static void *client_thread(void *opaque)
         uint8_t *frame;
         size_t length;
         uint64_t pts;
-        bool key_frame;
-        float hfov_deg;
+        bool key_frame, have_optics;
+        struct ca_optics optics;
 
         pthread_mutex_lock(&server->lock);
         while (!atomic_load(&server->stop) &&
@@ -163,7 +165,8 @@ static void *client_thread(void *opaque)
         generation = state.generation;
         length = state.length;
         pts = state.pts;
-        hfov_deg = state.hfov_deg;
+        optics = state.optics;
+        have_optics = state.have_optics;
         key_frame = state.key_frame;
         size_t prefix = key_frame && !started ? state.headers.size() : 0U;
         if (key_frame) header_generation = state.header_generation;
@@ -178,7 +181,7 @@ static void *client_thread(void *opaque)
         if (key_frame) started = true;
         if (writer != NULL && started) {
             if (ca_fmp4_write_video(writer, frame, length, pts,
-                                    key_frame, hfov_deg) < 0) {
+                                    key_frame, have_optics ? &optics : nullptr) < 0) {
                 free(frame);
                 break;
             }
@@ -330,7 +333,7 @@ int ca_live_video_server_configure(struct ca_live_video_server *server,
 
 int ca_live_video_server_publish(struct ca_live_video_server *server,
                                  unsigned stream, const uint8_t *annex_b,
-                                 size_t length, uint64_t pts, bool key_frame, float hfov_deg)
+                                 size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics)
 {
     struct live_stream *state;
     uint8_t *copy;
@@ -368,7 +371,8 @@ int ca_live_video_server_publish(struct ca_live_video_server *server,
     state->frame = copy;
     state->length = length;
     state->pts = pts;
-    state->hfov_deg = hfov_deg;
+    state->have_optics = optics != nullptr;
+    if (optics) state->optics = *optics;
     state->key_frame = key_frame;
     state->generation++;
     pthread_cond_broadcast(&server->changed);

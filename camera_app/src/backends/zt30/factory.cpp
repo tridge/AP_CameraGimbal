@@ -3,6 +3,7 @@
  * Configurable RGB and thermal streams, paired recordings and still capture;
  * the browser retains a separate 720p H264 RGB preview.
  */
+#include "camera_app/calibration.h"
 #include "owned_media.h"
 #include "zoom_feedback.h"
 #include "zoom_control.h"
@@ -239,39 +240,45 @@ struct Context {
         // Browser preview stays 720p H264 independently from the RTSP format.
         std::lock_guard<std::mutex> g(c.route_lock);
         const unsigned stream=c.thermal_primary?1:0;
-        if(!(stream?c.external_sub:c.external_main))c.push(stream,f,mapped,key);
-        return !ca_live_video_server_publish(c.live,stream,f.data,f.bytes,mapped,key,0);
+        const ca_optics optics=c.rgb_optics();
+        if(!(stream?c.external_sub:c.external_main))c.push(stream,f,mapped,key,optics);
+        return !ca_live_video_server_publish(c.live,stream,f.data,f.bytes,mapped,key,&optics);
     }
     static bool main_frame(void *opaque,const EncodedFrame &frame,uint64_t pts,bool key) {
         auto &c=*static_cast<Context*>(opaque);
         std::lock_guard<std::mutex> g(c.route_lock);
-        if(!c.thermal_primary)c.push(0,frame,pts,key);
+        if(!c.thermal_primary)c.push(0,frame,pts,key,c.rgb_optics());
         return true;
     }
-    void push(unsigned stream,const EncodedFrame &f,uint64_t pts,bool key) {
+    // One pose and field of view per image, for every copy of it.
+    ca_optics rgb_optics() const {
+        const bool wide=primary_source.load()==EncoderSource::Wide;
+        return ca_optics_sample(wide?CA_CAL_WIDE:CA_CAL_ZOOM,zoom_feedback().hfov(wide,monotonic_ns()/1000000),0);
+    }
+    void push(unsigned stream,const EncodedFrame &f,uint64_t pts,bool key,const ca_optics &optics) {
         if(waiting_key[stream] && !key)return;
         waiting_key[stream]=false;
-        (void)ca_rtsp_push_video_timed(rtsp,stream,f.data,f.bytes,key,0,pts);
+        (void)ca_rtsp_push_video_timed(rtsp,stream,f.data,f.bytes,key,&optics,pts);
     }
     static bool sub_frame(void *opaque,const EncodedFrame &f,uint64_t pts,bool key) {
         auto &c=*static_cast<Context*>(opaque);std::lock_guard<std::mutex> g(c.route_lock);
-        if(c.thermal_primary)c.push(1,f,pts,key);
+        if(c.thermal_primary)c.push(1,f,pts,key,c.rgb_optics());
         return true;
     }
-    static void thermal_video_frame(void *opaque,EncoderCodec codec,const EncodedFrame &f,uint64_t pts,bool key) {
+    static void thermal_video_frame(void *opaque,EncoderCodec codec,const EncodedFrame &f,uint64_t pts,bool key,const ca_optics &optics) {
         auto &c=*static_cast<Context*>(opaque);std::lock_guard<std::mutex> g(c.route_lock);
         const unsigned stream=c.thermal_primary?0:1;
-        if((codec==EncoderCodec::H265?CA_VIDEO_H265:CA_VIDEO_H264)==(stream?c.settings.sub_codec:c.settings.main_codec))c.push(stream,f,pts,key);
-        if(codec==EncoderCodec::H264)(void)ca_live_video_server_publish(c.live,stream,f.data,f.bytes,pts,key,0);
+        if((codec==EncoderCodec::H265?CA_VIDEO_H265:CA_VIDEO_H264)==(stream?c.settings.sub_codec:c.settings.main_codec))c.push(stream,f,pts,key,optics);
+        if(codec==EncoderCodec::H264)(void)ca_live_video_server_publish(c.live,stream,f.data,f.bytes,pts,key,&optics);
     }
     static bool recording_frame(void *opaque,const EncodedFrame &frame,uint64_t pts,bool key) {
         auto &c=*static_cast<Context*>(opaque);
-        c.recordings.frame(0,frame,pts,key,zoom_feedback().hfov(c.primary_source==EncoderSource::Wide,monotonic_ns()/1000000));
+        c.recordings.frame(0,frame,pts,key,c.rgb_optics());
         return true;
     }
-    static void thermal_recording_frame(void *opaque,const EncodedFrame &frame,uint64_t pts,bool key) {
+    static void thermal_recording_frame(void *opaque,const EncodedFrame &frame,uint64_t pts,bool key,const ca_optics &optics) {
         auto &c=*static_cast<Context*>(opaque);
-        c.recordings.frame(1,frame,pts,key,c.thermal_hfov_cd.load()*.01f);
+        c.recordings.frame(1,frame,pts,key,optics);
     }
     static bool drain(void*) { return true; }
 };

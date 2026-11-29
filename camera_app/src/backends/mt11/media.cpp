@@ -12,6 +12,7 @@
 #include "camera_app/log.h"
 #include "camera_app/binlog.h"
 #include "camera_app/thermal_detector.h"
+#include "camera_app/calibration.h"
 #include "camera_app/autofocus.h"
 #include "camera_app/live_video_server.h"
 #include "camera_app/APC_Media_Backend.h"
@@ -41,6 +42,8 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+struct mt11_visible_view { enum ca_media_lens lens; float hfov; };
 
 class APC_Media_MT11;
 struct APC_Media_MT11_State {
@@ -104,9 +107,8 @@ struct APC_Media_MT11_State {
     bool thermal_range_valid;
     struct ca_thermal_range thermal_range;
     atomic_bool encoded_frame_logged[4];
-    enum ca_media_lens lens;
+    APC_ATOMIC(mt11_visible_view) visible_view;
     float zoom;
-    APC_ATOMIC(float) visible_hfov_deg;
     float digital_ratio[2];
     ot_vpss_grp selected_group;
     struct ca_e5739 *e5739;
@@ -286,7 +288,12 @@ static void consume_frame(struct APC_Media_MT11_State *media, unsigned channel,
     bool thermal = is_rtsp
         ? ((channel == CA_MT11_MAIN_VENC) == atomic_load(&media->thermal_main))
         : channel == CA_MT11_THERMAL_RECORD_VENC;
-    float hfov_deg = media->owner->hfov(thermal);
+    // One pose and field of view per image, for every copy of it. A side-by-side frame has no single lens.
+    const bool composed = is_rtsp && !thermal && atomic_load(&media->combined);
+    const auto view = media->visible_view.load();
+    const ca_cal_lens source = composed ? CA_CAL_NONE : thermal ? CA_CAL_THERMAL :
+        view.lens == CA_MEDIA_LENS_ZOOM ? CA_CAL_ZOOM : CA_CAL_WIDE;
+    const ca_optics optics = ca_optics_sample(source, thermal ? CA_THERMAL_HFOV_DEG : view.hfov, 0);
     if (!atomic_exchange(&media->encoded_frame_logged[channel], true)) {
         ca_log("VENC channel %u first encoded frame bytes=%zu key=%u", channel,
                length, key_frame ? 1U : 0U);
@@ -294,16 +301,16 @@ static void consume_frame(struct APC_Media_MT11_State *media, unsigned channel,
     if (is_rtsp) {
         unsigned stream = channel == CA_MT11_MAIN_VENC
                               ? 0U : media->thermal_rtsp_stream;
-        (void)ca_rtsp_push_video(media->rtsp, stream, data, length, key_frame, hfov_deg);
+        (void)ca_rtsp_push_video(media->rtsp, stream, data, length, key_frame, &optics);
         (void)ca_live_video_server_publish(media->live_video, channel, data,
-                                            length, pts, key_frame, hfov_deg);
+                                            length, pts, key_frame, &optics);
         return;
     }
     unsigned recording_channel = channel - CA_MT11_RGB_RECORD_VENC;
     pthread_mutex_lock(&media->lock);
     if (atomic_load(&media->recording) &&
         ca_mp4_write_video(media->mp4[recording_channel], data, length, pts,
-                          key_frame, hfov_deg) < 0) {
+                          key_frame, &optics) < 0) {
         ca_log("recording stopped after channel %u MP4 write failure: %s",
                channel, strerror(errno));
         for (unsigned i = 0; i < 2U; i++) {
@@ -716,10 +723,9 @@ int APC_Media_MT11::init(const struct ca_media_config *config)
         media->venc_created[channel] = TD_TRUE;
     }
     media->selected_group = CA_MT11_WIDE_GROUP;
-    media->lens = CA_MEDIA_LENS_WIDE;
     atomic_store(&media->thermal_main, false);
     media->zoom = 1.0f;
-    atomic_store(&media->visible_hfov_deg, CA_VISIBLE_HFOV_DEG);
+    media->visible_view.store({CA_MEDIA_LENS_WIDE, CA_VISIBLE_HFOV_DEG});
     media->digital_ratio[CA_MT11_ZOOM_GROUP] = 1.0f;
     media->digital_ratio[CA_MT11_WIDE_GROUP] = 1.0f;
     if (ca_e5739_open(&media->e5739,
@@ -1313,12 +1319,11 @@ static int select_lens_locked(struct APC_Media_MT11_State *media, enum ca_media_
         media->selected_group = group;
         (void)set_group_running_locked(media, old_group, false);
     }
-    media->lens = lens;
     float hfov = lens == CA_MEDIA_LENS_ZOOM
         ? ca_zoom_lens_hfov(media->e5739 != NULL ? ca_e5739_zoom(media->e5739) : NAN,
                             media->digital_ratio[group])
         : ca_lens1_hfov(media->digital_ratio[group]);
-    atomic_store(&media->visible_hfov_deg, hfov);
+    media->visible_view.store({lens, hfov});
     return 0;
 }
 
@@ -1394,7 +1399,7 @@ int APC_Media_MT11::set_zoom(float zoom)
     media->zoom = zoom;
     (void)ss_mpi_venc_request_idr(0, TD_TRUE);
     ca_log("RGB zoom=%.1fx lens=%s optical=%.2fx digital_crop=%.2fx",
-           zoom, media->lens == CA_MEDIA_LENS_WIDE ? "wide" : "zoom",
+           zoom, media->visible_view.load().lens == CA_MEDIA_LENS_WIDE ? "wide" : "zoom",
            optical_ratio, digital_ratio);
     pthread_mutex_unlock(&media->lock);
     pthread_mutex_unlock(&media->actuator_lock);
@@ -1430,14 +1435,14 @@ int APC_Media_MT11::set_lens_zoom(enum ca_media_lens lens, float zoom)
     }
     media->digital_ratio[group] = digital;
     /* Refresh FOV without changing the selected lens or stream source. */
-    if (select_lens_locked(media, media->lens) < 0) goto done;
-    media->zoom = media->lens == CA_MEDIA_LENS_WIDE ? media->digital_ratio[CA_MT11_WIDE_GROUP] :
+    if (select_lens_locked(media, media->visible_view.load().lens) < 0) goto done;
+    media->zoom = media->visible_view.load().lens == CA_MEDIA_LENS_WIDE ? media->digital_ratio[CA_MT11_WIDE_GROUP] :
         APCAM_ZOOM_LENS_BASE * (media->e5739 ? ca_e5739_zoom(media->e5739) : 1) *
         media->digital_ratio[CA_MT11_ZOOM_GROUP];
     (void)ss_mpi_venc_request_idr(0, TD_TRUE);
     ca_log("RGB %s zoom requested=%.2fx optical=%.2fx digital=%.2fx selected=%s",
            lens == CA_MEDIA_LENS_WIDE ? "wide" : "optical", zoom, optical, digital,
-           media->lens == CA_MEDIA_LENS_WIDE ? "wide" : "zoom");
+           media->visible_view.load().lens == CA_MEDIA_LENS_WIDE ? "wide" : "zoom");
     result = 0;
 done:
     pthread_mutex_unlock(&media->lock);
@@ -1458,14 +1463,14 @@ float APC_Media_MT11::hfov(bool thermal) const
 {
     const auto *media = _state;
     if (media == NULL) return 0.0f;
-    return thermal ? CA_THERMAL_HFOV_DEG : atomic_load(&media->visible_hfov_deg);
+    return thermal ? CA_THERMAL_HFOV_DEG : media->visible_view.load().hfov;
 }
 
 float APC_Media_MT11::zoom() const
 {
     const auto *media = _state;
     if (!media) return 1;
-    return media->lens == CA_MEDIA_LENS_WIDE ? media->digital_ratio[CA_MT11_WIDE_GROUP] :
+    return media->visible_view.load().lens == CA_MEDIA_LENS_WIDE ? media->digital_ratio[CA_MT11_WIDE_GROUP] :
         APCAM_ZOOM_LENS_BASE * (media->e5739 ? ca_e5739_zoom(media->e5739) : 1) *
         media->digital_ratio[CA_MT11_ZOOM_GROUP];
 }
@@ -1498,7 +1503,7 @@ int APC_Media_MT11::set_lens(enum ca_media_lens lens)
 enum ca_media_lens APC_Media_MT11::lens() const
 {
     const auto *media = _state;
-    return media != NULL ? media->lens : CA_MEDIA_LENS_WIDE;
+    return media != NULL ? media->visible_view.load().lens : CA_MEDIA_LENS_WIDE;
 }
 
 static td_s32 reconfigure_rtsp_venc(struct APC_Media_MT11_State *media,
@@ -1672,7 +1677,7 @@ int APC_Media_MT11::set_thermal_main(bool thermal_main)
     (void)ss_mpi_venc_request_idr(CA_MT11_SUB_VENC, TD_TRUE);
     ca_log("RTSP image slots: main=%s secondary=%s",
            thermal_main ? "thermal" :
-                          (media->lens == CA_MEDIA_LENS_WIDE ? "wide" : "zoom"),
+                          (media->visible_view.load().lens == CA_MEDIA_LENS_WIDE ? "wide" : "zoom"),
            thermal_main ? "zoom" : "thermal");
     pthread_mutex_unlock(&media->lock);
     return 0;

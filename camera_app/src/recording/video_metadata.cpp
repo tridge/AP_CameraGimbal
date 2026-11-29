@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "camera_app/video_metadata.h"
+#include "camera_app/calibration.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -157,6 +158,40 @@ bool ca_annexb_next(const uint8_t *data, size_t length, size_t *offset,
     *nal_length = at - *nal;
     return true;
 }
+size_t ca_video_metadata_json_optics(const struct ca_optics *o,
+                                      const struct timespec *utc, uint64_t pts90k,
+                                      char *output, size_t capacity)
+{
+    struct ca_metadata metadata;
+    ca_optics_metadata(o, &metadata);
+    size_t used = ca_video_metadata_json(&metadata, utc, pts90k, output, capacity);
+    if (!used || !o) return used;
+    // replaces the closing brace
+    if (capacity - used < 3) return 0U;
+    output[used - 1] = ',';
+    size_t n = ca_optics_json(*o, output + used, capacity - used - 1);
+    if (!n) return 0U;
+    output[used + n] = '}';
+    output[used + n + 1] = 0;
+    return used + n + 1;
+}
+
+size_t ca_optics_json(const ca_optics &o, char *output, size_t capacity)
+{
+    static const char *const names[] = {"wide", "zoom", "thermal", "none"};
+    const char *lens = names[o.lens <= CA_CAL_NONE ? o.lens : CA_CAL_NONE];
+    // a reader must not apply a calibration again when state is applied
+    int n;
+    if (ca_optics_applied(o))
+        n = snprintf(output, capacity,
+                     "\"optics\":{\"lens\":\"%s\",\"state\":\"applied\",\"trim_cd\":[%d,%d,%d],"
+                     "\"focal_e4\":%u,\"cal_id\":%u,\"nominal_hfov_deg\":%.4f}",
+                     lens, o.trim_cd[0], o.trim_cd[1], o.trim_cd[2], unsigned(o.focal_e4),
+                     unsigned(o.cal_id), isfinite(o.nominal_hfov_deg) ? double(o.nominal_hfov_deg) : 0.0);
+    else
+        n = snprintf(output, capacity, "\"optics\":{\"lens\":\"%s\",\"state\":\"raw\"}", lens);
+    return n < 0 || size_t(n) >= capacity ? 0U : size_t(n);
+}
 
 bool ca_video_nal_is_vcl(enum ca_video_codec codec, uint8_t header)
 {
@@ -165,7 +200,8 @@ bool ca_video_nal_is_vcl(enum ca_video_codec codec, uint8_t header)
 }
 
 int ca_video_metadata_insert(enum ca_video_codec codec,
-                              const uint8_t *data, size_t length, uint64_t pts90k, float hfov_deg,
+                              const uint8_t *data, size_t length, uint64_t pts90k,
+                              const struct ca_optics *optics,
                               uint8_t **output, size_t *output_length)
 {
     size_t offset = 0U, nal, nal_length;
@@ -173,15 +209,12 @@ int ca_video_metadata_insert(enum ca_video_codec codec,
     *output_length = 0U;
     while (ca_annexb_next(data, length, &offset, &nal, &nal_length)) {
         if (nal_length == 0U || !ca_video_nal_is_vcl(codec, data[nal])) continue;
-        struct ca_metadata metadata;
         struct timespec utc;
         char json[CA_VIDEO_METADATA_JSON_MAX];
         uint8_t sei[CA_VIDEO_METADATA_SEI_MAX];
-        ca_metadata_snapshot(&metadata);
-        metadata.hfov_deg = hfov_deg;
         if (clock_gettime(CLOCK_REALTIME, &utc) < 0) return -1;
-        size_t json_length = ca_video_metadata_json(&metadata, &utc, pts90k,
-                                                    json, sizeof(json));
+        size_t json_length = ca_video_metadata_json_optics(optics, &utc, pts90k,
+                                                           json, sizeof(json));
         size_t sei_length = ca_video_metadata_sei(codec, json, json_length, sei, sizeof(sei));
         if (sei_length == 0U || length > SIZE_MAX - sei_length) { errno = EOVERFLOW; return -1; }
         uint8_t *annotated = (uint8_t*)(malloc(length + sei_length));

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <dirent.h>
+#include <map>
 #include <fcntl.h>
 #include <new>
 #include <linux/usbdevice_fs.h>
@@ -187,14 +188,19 @@ void ThermalLive::encode() {
     uint64_t clean_last=now(),record_pts=0,hevc_last=now();bool clean_frames=false,hevc_frames=false;
     EncodedFrame hevc{};hevc.data=hevc_encoded.get();hevc.capacity=4*1024*1024;
     unsigned record_source=2;
-    const auto record=[&](unsigned source,const EncodedFrame &frame,uint64_t pts,bool key) {
+    std::map<uint64_t, ca_optics> samples;
+    const auto sample_for = [&](const EncodedFrame &frame) -> const ca_optics * {
+        const auto it = frame.packets ? samples.find(frame.pts[0]) : samples.end();
+        return it == samples.end() ? nullptr : &it->second;
+    };
+    const auto should_record=[&](unsigned source,uint64_t pts,bool key) {
         const unsigned wanted=(overlay_options.load()&2U)?1U:0U;
-        if(source!=wanted || pts<=record_pts)return;
+        if(!callback || source!=wanted || pts<=record_pts)return false;
         // Switching encoders mid-GOP would splice incompatible references.
         // Wait for the selected encoder's IDR and preserve increasing PTS.
-        if(record_source!=source) { if(!key)return;record_source=source; }
+        if(record_source!=source) { if(!key)return false;record_source=source; }
         record_pts=pts;
-        if(callback)callback(callback_opaque,frame,pts,key);
+        return true;
     };
     EncodedFrame clean{};clean.data=clean_encoded.get();clean.capacity=4*1024*1024;
     EncodedFrame f{};f.data=encoded.get();f.capacity=4*1024*1024;
@@ -246,6 +252,11 @@ void ThermalLive::encode() {
             // Presentation uses SYS's sampled clock; USB receipt is not claimed
             // to be exposure time or a calibrated conversion of UVC timestamps.
             if(stop.load())break;
+            // Retain optics for every input the PTS clock can still accept.
+            while (!samples.empty() && pts > samples.begin()->first &&
+                   pts - samples.begin()->first > PtsClock::MaxLateUs + 1000000)
+                samples.erase(samples.begin());
+            samples.emplace(pts, ca_optics_sample(CA_CAL_THERMAL,hfov_cd.load()*.01f,0));
             const auto clean_result=clean_encoder.submit(nv12.get(),ThermalNv12Bytes,pts);
             if(clean_result!=InputBufferResult::Submitted) {
                 ca_log("ZT30 clean thermal submit result=%u get=%d put=%d stop=%u",unsigned(clean_result),clean_encoder.get_status(),clean_encoder.put_status(),unsigned(stop.load()));
@@ -287,15 +298,16 @@ void ThermalLive::encode() {
             uint64_t mapped=0;bool late=false;bool valid=f.packets && clock.frame(f.pts[0],now()/1000,mapped,&late);
             if(late && !(late_frames++%100))ca_log("ZT30 thermal late frames=%llu",(unsigned long long)late_frames);
             for(unsigned i=1;i<f.packets;++i)if(f.pts[i]!=f.pts[0])valid=false;
-            if(!valid) { ca_log("ZT30 thermal degraded: frame/packet PTS");degraded.store(true);break; }
+            const ca_optics *sample=sample_for(f);
+            if(!valid || !sample) { ca_log("ZT30 thermal degraded: frame/packet PTS");degraded.store(true);break; }
             size_t offset=0,nal=0,length=0;bool key=false;
             while(ca_annexb_next(f.data,f.bytes,&offset,&nal,&length))if(length && (f.data[nal]&31)==5)key=true;
-            if(video_callback)video_callback(video_opaque,EncoderCodec::H264,f,mapped,key);
+            if(video_callback)video_callback(video_opaque,EncoderCodec::H264,f,mapped,key,*sample);
             else {
-                (void)ca_rtsp_push_video_timed(rtsp,stream_id,f.data,f.bytes,key,0,mapped);
-                if(ca_live_video_server_publish(live,1,f.data,f.bytes,mapped,key,0)) { ca_log("ZT30 thermal degraded: web publish");degraded.store(true);break; }
+                (void)ca_rtsp_push_video_timed(rtsp,stream_id,f.data,f.bytes,key,sample,mapped);
+                if(ca_live_video_server_publish(live,1,f.data,f.bytes,mapped,key,sample)) { ca_log("ZT30 thermal degraded: web publish");degraded.store(true);break; }
             }
-            record(1,f,mapped,key);
+            if(should_record(1,mapped,key))callback(callback_opaque,f,mapped,key,*sample);
             ++frames;const auto previous=last;last=now();published_ns.store(last);
             if(!healthy_since || last-previous>=1000000000ULL)healthy_since=last;
             if(normal && !budget_reset && frames>=9000 && last-healthy_since>=600000000000ULL) {
@@ -310,10 +322,11 @@ void ThermalLive::encode() {
             uint64_t mapped=0;bool late=false;bool valid=clean.packets && clean_clock.frame(clean.pts[0],now()/1000,mapped,&late);
             if(late && !(late_frames++%100))ca_log("ZT30 thermal late frames=%llu",(unsigned long long)late_frames);
             for(unsigned i=1;i<clean.packets;i++)if(clean.pts[i]!=clean.pts[0])valid=false;
-            if(!valid) { degraded.store(true);break; }
+            const ca_optics *sample=sample_for(clean);
+            if(!valid || !sample) { degraded.store(true);break; }
             size_t offset=0,nal=0,length=0;bool key=false;
             while(ca_annexb_next(clean.data,clean.bytes,&offset,&nal,&length))if(length && (clean.data[nal]&31)==5)key=true;
-            record(0,clean,mapped,key);
+            if(should_record(0,mapped,key))callback(callback_opaque,clean,mapped,key,*sample);
             clean_last=now();clean_frames=true;
         }
         if(need_hevc) {
@@ -322,12 +335,13 @@ void ThermalLive::encode() {
                 uint64_t mapped=0;bool late=false;bool valid=hevc.packets && hevc_clock.frame(hevc.pts[0],now()/1000,mapped,&late);
             if(late && !(late_frames++%100))ca_log("ZT30 thermal late frames=%llu",(unsigned long long)late_frames);
                 for(unsigned i=1;i<hevc.packets;i++)if(hevc.pts[i]!=hevc.pts[0])valid=false;
-                if(!valid) { degraded.store(true);break; }
+                const ca_optics *sample=sample_for(hevc);
+                if(!valid || !sample) { degraded.store(true);break; }
                 size_t offset=0,nal=0,length=0;bool key=false;
                 while(ca_annexb_next(hevc.data,hevc.bytes,&offset,&nal,&length))if(length) {
                     const unsigned type=(hevc.data[nal]>>1)&63;if(type>=16 && type<=21)key=true;
                 }
-                if(video_callback)video_callback(video_opaque,EncoderCodec::H265,hevc,mapped,key);
+                if(video_callback)video_callback(video_opaque,EncoderCodec::H265,hevc,mapped,key,*sample);
                 hevc_last=now();hevc_frames=true;
             }
             if(now()-hevc_last>(hevc_frames?4000000000ULL:10000000000ULL)) { ca_log("ZT30 thermal HEVC starvation");degraded.store(true);break; }

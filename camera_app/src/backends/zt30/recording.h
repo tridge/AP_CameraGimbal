@@ -1,4 +1,5 @@
 #pragma once
+#include "camera_app/calibration.h"
 #include "encoder_owner.h"
 #include "camera_app/mp4.h"
 #include "camera_app/thermal_stream.h"
@@ -16,7 +17,7 @@ public:
     int close() { return set(false); }
     bool active() const { return enabled.load(); }
     const char *path() const { return active()?paths[0].c_str():nullptr; }
-    void frame(unsigned,const EncodedFrame&,uint64_t,bool,float);
+    void frame(unsigned,const EncodedFrame&,uint64_t,bool,const ca_optics&);
 private:
     int stop_locked();
     int paths_for_capture();

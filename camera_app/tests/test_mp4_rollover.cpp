@@ -14,6 +14,15 @@
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <unistd.h>
+#include "camera_app/calibration.h"
+
+// the frame's field of view as an optical sample with no lens calibration
+static const ca_optics *fov(float hfov)
+{
+    static ca_optics sample;
+    sample = ca_optics_uncalibrated(hfov);
+    return &sample;
+}
 
 static long filesystem;
 static bool sparse;
@@ -91,7 +100,7 @@ int main(int argc, char **argv)
                         else if (hevc && ((au[b] >> 1) & 63) >= 16 && ((au[b] >> 1) & 63) <= 21)
                             au[b] = (au[b] & 0x81) | (1 << 1);
                 }
-                result = ca_mp4_write_video(writer, au, used, i*9000U, false, 54.7f);
+                result = ca_mp4_write_video(writer, au, used, i*9000U, false, fov(54.7f));
                 if (result < 0) break;
             }
             free(au);
@@ -103,7 +112,7 @@ int main(int argc, char **argv)
         ca_metadata_set_position(-353632610 + (int32_t)frame, 1491652300, 620, 30, 0);
         ca_metadata_set_vehicle_attitude(.1f, -.2f, .3f);
         ca_metadata_set_gimbal_attitude(0, -.5f, .25f);
-        result = ca_mp4_write_video(writer, au, used, frame*9000U, false, 54.7f);
+        result = ca_mp4_write_video(writer, au, used, frame*9000U, false, fov(54.7f));
         free(au);
         if (result < 0) break;
         frame++; start = end;
@@ -112,7 +121,7 @@ int main(int argc, char **argv)
     }
     if (expected_failure) {
         assert(result < 0 && errno == EEXIST);
-        assert(ca_mp4_write_video(writer, data, size, 0, true, 54.7f) < 0 && errno == EEXIST);
+        assert(ca_mp4_write_video(writer, data, size, 0, true, fov(54.7f)) < 0 && errno == EEXIST);
         assert(ca_mp4_close(writer) < 0 && errno == EEXIST);
     } else {
         assert(result == 0 && ca_mp4_close(writer) == 0);

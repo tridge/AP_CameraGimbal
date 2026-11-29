@@ -27,7 +27,7 @@ using ca_misb_write_fn = int (*)(void *, const void *, size_t);
 int ca_misb_ts_write(ca_misb_ts *mux, ca_video_codec codec,
                       const uint8_t *annex_b, size_t length, uint64_t pts90k,
                       bool key_frame, const ca_metadata *metadata, const timespec *utc,
-                      ca_misb_write_fn write, void *opaque);
+                      ca_misb_write_fn write, void *opaque, const struct ca_optics *optics = nullptr);
 
 /* Display dimensions and optional fixed HEVCDecoderConfigurationRecord fields. */
 bool ca_video_sps_config(ca_video_codec codec, const uint8_t *sps, size_t length,
