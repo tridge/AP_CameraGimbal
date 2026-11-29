@@ -371,6 +371,7 @@ function thermalMKV({
     schema: 'apcg.thermal.v1',
     rotation_deg: 180,
     hfov_deg: hfov,
+    optics: { lens: 'thermal', state: 'applied', cal_id: 37 },
     temperature_scale_k: 1 / 64,
     temperature_offset_k: 0,
     telemetry: {
@@ -409,6 +410,7 @@ test('thermal Matroska resolves APCG mapping, negative relative ticks, raw packe
   assert.equal(source.frames[0].keyframe, true);
   assert.equal(source.frames[0].telemetry.utc_us, 1787882912367000);
   assert.equal(source.frames[0].thermalMetadata.rotation_deg, 180);
+  assert.deepEqual(source.frames[0].telemetry.optics, source.frames[0].thermalMetadata.optics);
   assert.equal(source.frames[0].telemetry.hfov_deg, 24.2);
   assert.equal(source.frames[0].telemetry.provenance.nested_hfov_deg, 60);
   assert.equal(source.frames[0].telemetry.thermal.temperature_scale_k, 1 / 64);

@@ -161,8 +161,10 @@ export class PoseTimeline {
     const a = this.samples[lo - 1];
     if (!a || b.utc - a.utc > 2e6) return null;
     const f = (utc - a.utc) / (b.utc - a.utc),
-      out = { ...a.record, pose_utc_us: utc };
+      transition = opticsKey(a.record) !== opticsKey(b.record),
+      out = { ...(transition && f >= 0.5 ? b : a).record, pose_utc_us: utc };
     for (const name of ['position', 'vehicle_attitude', 'gimbal_attitude', 'velocity']) {
+      if (transition && name === 'gimbal_attitude') continue;
       const left = a.record[name],
         right = b.record[name];
       const required = {
@@ -208,4 +210,12 @@ export class PoseTimeline {
     }
     return out;
   }
+}
+
+export function opticsKey(record) {
+  const o = record?.optics;
+  // hand-set trims all have ID 0, so the values themselves identify a calibration
+  return o
+    ? JSON.stringify([o.lens, o.state, o.cal_id ?? null, o.trim_cd ?? null, o.focal_e4 ?? null])
+    : '';
 }

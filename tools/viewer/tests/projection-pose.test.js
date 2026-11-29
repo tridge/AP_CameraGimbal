@@ -76,3 +76,18 @@ test('a short sampling outage prevents a new pose segment from borrowing the old
   const raw = resumed[0].telemetry;
   assert.equal(projectionPose(raw, timeline), raw);
 });
+
+test('yaw fits stop at changes in frame optics', () => {
+  const { frames, timeline } = recording();
+  for (const { telemetry } of frames.slice(90)) {
+    telemetry.optics = { lens: 'wide', state: 'applied' };
+    telemetry.gimbal_attitude.yaw_rad += rad(5);
+  }
+  const before = frames[89].telemetry,
+    after = frames[90].telemetry;
+  assert.equal(
+    projectionPose(before, timeline).projection_yaw_smoothing.last_utc_us,
+    before.utc_us,
+  );
+  assert.equal(projectionPose(after, timeline).projection_yaw_smoothing.first_utc_us, after.utc_us);
+});

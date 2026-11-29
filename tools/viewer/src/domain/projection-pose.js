@@ -1,5 +1,5 @@
 import { validPose } from './geometry.js';
-import { finite } from './time.js';
+import { finite, opticsKey } from './time.js';
 
 const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
 const median = (values) => {
@@ -31,6 +31,8 @@ function fitProjectionPose(record, timeline, seconds) {
       : lo;
   const centre = samples[nearest];
   if (!centre || Math.abs(centre.utc - utc) > 250000 || !validPose(centre.record)) return record;
+  const optics = opticsKey(record);
+  if (opticsKey(centre.record) !== optics) return record;
   const first = [],
     last = [],
     radius = Math.min(2, seconds) * 500000;
@@ -44,6 +46,7 @@ function fitProjectionPose(record, timeline, seconds) {
       if (
         Math.abs(s.utc - utc) > radius ||
         Math.abs(s.utc - previous) > 250000 ||
+        opticsKey(s.record) !== optics ||
         !validPose(s.record)
       )
         break;

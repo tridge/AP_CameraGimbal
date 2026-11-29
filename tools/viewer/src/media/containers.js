@@ -649,6 +649,7 @@ async function blockFrame(
   const thermal = addition ? parseThermalMetadata(addition) : null;
   let record = thermal?.telemetry?.schema === 'apcg.telemetry.v1' ? { ...thermal.telemetry } : null;
   if (record) {
+    if (thermal.optics) record.optics = thermal.optics;
     record.thermal = Object.fromEntries(
       ['temperature_scale_k', 'temperature_offset_k', 'minimum_c', 'maximum_c'].map((k) => [
         k,
