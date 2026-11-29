@@ -1,7 +1,9 @@
 #include "camera_app/calibration.h"
+#include "camera_app/misb.h"
 #include <atomic>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -65,6 +67,22 @@ int main(int argc, char **argv)
     ca_metadata_record_sample(10000);
     sample = ca_optics_sample(CA_CAL_WIDE, 60, 10000);
     assert(sample.have_earth_rotation && !sample.history_fallback && sample.cal_id == 123);
+    // Serialize a captured sample after switching back to identity.
+    ca_config identity = config;
+    identity.calibration[CA_CAL_WIDE] = {0, 0, 0, 10000, 0};
+    ca_calibration_reload(identity);
+    auto untrimmed = ca_optics_sample(CA_CAL_WIDE, 60, 10000);
+    const timespec utc{123, 0};
+    for (auto frame : {untrimmed, sample}) {
+        frame.pose.have_position = true; // Required by the recorded-file extractor.
+        uint8_t packet[CA_MISB_KLV_MAX];
+        size_t size = ca_misb_klv(&frame.pose, &utc, 640, 480, packet, sizeof(packet));
+        assert(size > 0);
+        for (size_t i = 0; i < size; i++)
+            printf("%02x", packet[i]);
+        puts("");
+    }
+    ca_calibration_reload(config);
     ca_rotation::Matrix platform, relative;
     ca_rotation::rotation(vehicle[0] * rad, vehicle[1] * rad, vehicle[2] * rad, platform);
     ca_rotation::relative(platform, sample.R, relative);

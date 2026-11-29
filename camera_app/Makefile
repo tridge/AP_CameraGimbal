@@ -703,13 +703,13 @@ $(VIDEO_METADATA_TEST_TARGET): tests/test_video_metadata.cpp src/recording/video
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^ -lpthread -lm
 
-build/tests/test_calibration: tests/test_calibration.cpp src/protocol/calibration.cpp src/recording/metadata.cpp
+build/tests/test_calibration: tests/test_calibration.cpp src/protocol/calibration.cpp src/recording/metadata.cpp src/recording/misb.cpp
 	mkdir -p $(@D)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^ -lpthread -lm
 
 .PHONY: calibration-test
 calibration-test: build/tests/test_calibration
-	./$< ../tests/fixtures/calibration_rotation.json
+	$(PYTHON) tests/test_calibration_recording.py ./$< ../tests/fixtures/calibration_rotation.json
 
 test: calibration-test
 
