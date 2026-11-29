@@ -23,15 +23,20 @@ function decoderConfig(moov) {
 async function play(path, wasmBinary) {
   let core;
   const response = await fetch(path, {cache: 'no-store'});
-  if (!response.ok) throw new Error('HTTP ' + response.status);
+  // native: the stream is not one this decoder handles, so the page shows its own error
+  if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), {native: true});
   const reader = response.body.getReader();
   let chunk = new Uint8Array(0);
+  // set when the stream had to be waited for, i.e. the decoder was at the live edge
+  let caughtUp = false;
   async function read(size) {
     const bytes = new Uint8Array(size);
     let used = 0;
     while (used < size) {
       if (!chunk.length) {
+        const waited = performance.now();
         const next = await reader.read();
+        if (performance.now() - waited > 5) caughtUp = true;
         if (next.done) throw new Error('Stream ended');
         chunk = next.value;
       }
@@ -51,7 +56,8 @@ async function play(path, wasmBinary) {
     const data = await read(size - 8);
     const type = String.fromCharCode(...header.subarray(4));
     if (type === 'moov') {
-      const config = decoderConfig(data);
+      let config;
+      try { config = decoderConfig(data); } catch (error) { throw Object.assign(error, {native: true}); }
       if (initialized) throw new Error('Unexpected MP4 initialization');
       importScripts('/hevc-codec.js');
       core = await HevcDecoder({wasmBinary});
@@ -66,7 +72,10 @@ async function play(path, wasmBinary) {
       const tfdt = box(box(data, 'traf'), 'tfdt');
       const view = new DataView(tfdt.buffer, tfdt.byteOffset, tfdt.byteLength);
       mediaTime = (tfdt[0] ? Number(view.getBigUint64(4)) : view.getUint32(4)) / 90;
-      if (startTime === undefined) startTime = performance.now() - mediaTime;
+      // tfdt advances a nominal frame per frame sent, so frames the server skips
+      // look like lag: measure only the backlog built up since the last wait
+      if (startTime === undefined || caughtUp) startTime = performance.now() - mediaTime;
+      caughtUp = false;
     } else if (type === 'mdat') {
       if (!initialized || mediaTime === undefined) throw new Error('Missing HEVC initialization');
       const address = core._sample_buffer(data.length);
@@ -98,5 +107,5 @@ let pendingFrame = false;
 onmessage = ({data}) => {
   if (data === 'displayed') { pendingFrame = false; return; }
   if (data.path === '/live/video1.mp4' || data.path === '/live/video2.mp4')
-    play(data.path, data.wasm).catch(error => postMessage({error: error.message}));
+    play(data.path, data.wasm).catch(error => postMessage({error: error.message, native: !!error.native}));
 };

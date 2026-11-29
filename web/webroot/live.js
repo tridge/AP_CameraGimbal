@@ -32,7 +32,7 @@
     capture = null;
     if (video.srcObject) video.srcObject = null;
   };
-  const software = () => {
+  const software = nativeDetail => {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('bitmaprenderer');
     if (!context || !canvas.captureStream || !window.Worker) return false;
@@ -40,15 +40,16 @@
     worker = current;
     video.removeAttribute('src');
     video.load();
-    const failed = detail => {
+    const failed = (detail, native) => {
       if (worker !== current) return;
+      const shown = native ? nativeDetail : detail;
       stopSoftware();
-      reconnect(L.liveUnavailable + detail);
+      reconnect(L.liveUnavailable + shown);
     };
     current.onerror = event => failed(event.message || L.errorDecode);
     current.onmessage = ({data}) => {
       if (worker !== current) { data.frame?.close(); return; }
-      if (data.error) { failed(data.error); return; }
+      if (data.error) { failed(data.error, data.native); return; }
       const frame = data.frame;
       if (canvas.width !== frame.width || canvas.height !== frame.height) {
         canvas.width = frame.width;
@@ -95,9 +96,9 @@
   video.addEventListener('ended', () => { if (!worker && video.ended) reconnect(L.streamEnded); });
   video.addEventListener('error', () => {
     if (worker) return;
-    if (script.dataset.hevc === '1' && (video.error?.code === 3 || video.error?.code === 4) && software()) return;
     const names = ['', L.errorAborted, L.errorNetwork, L.errorDecode, L.errorUnsupported];
     const detail = video.error ? (names[video.error.code] || (L.errorCode + video.error.code)) + (video.error.message ? ': ' + video.error.message : '') : L.unknownError;
+    if (script.dataset.hevc === '1' && (video.error?.code === 3 || video.error?.code === 4) && software(detail)) return;
     reconnect(L.liveUnavailable + detail);
   });
   // Native players can keep playing an old buffer after an underrun.
