@@ -461,7 +461,7 @@ $(TARGETING_TEST_TARGET): tests/test_targeting.cpp src/protocol/targeting.cpp
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^ -lpthread -lm
 
 $(STILL_TEST_TARGET): tests/test_still.cpp src/recording/still.cpp \
-		src/recording/metadata.cpp
+		src/recording/metadata.cpp src/protocol/calibration.cpp
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^ -lpthread -lm
 
@@ -1138,8 +1138,8 @@ build/tests/test_mt11_overlay: tests/test_mt11_overlay.cpp src/backends/mt11/ove
 	mkdir -p $(@D)
 	$(HOST_CXX) -O2 -std=gnu++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -I../include -I$(SS928_MPP_ROOT)/include/hisilicon -DAPCAM_TARGET=APCAM_TARGET_MT11 -o $@ $(filter %.cpp,$^)
 
-tests/test_survey: tests/test_survey.cpp src/protocol/survey.cpp src/protocol/targeting.cpp src/config.cpp include/camera_app/survey.h
-	$(HOST_CXX) $(APCAM_CPPFLAGS) -Iinclude -std=gnu++17 -Wall -Wextra -Werror $(filter %.cpp,$^) -o $@ -pthread
+tests/test_survey: tests/test_survey.cpp src/protocol/survey.cpp src/protocol/targeting.cpp src/config.cpp src/protocol/calibration.cpp src/recording/metadata.cpp include/camera_app/survey.h
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) $(filter %.cpp,$^) -o $@ -pthread
 
 survey-test: tests/test_survey
 	./tests/test_survey
@@ -1213,6 +1213,7 @@ thermal-worker-test: build/tests/test_thermal_worker
 test: thermal-worker-test
 
 build/tests/test_detection: tests/test_detection.cpp src/protocol/detection.cpp src/protocol/survey.cpp src/protocol/targeting.cpp src/config.cpp \
+        src/protocol/calibration.cpp src/recording/metadata.cpp \
         include/camera_app/detection.h include/camera_app/survey.h include/camera_app/targeting.h \
         include/camera_app/metadata.h include/camera_app/terrain.h include/camera_app/config.h $(APCAM_HEADERS)
 	@mkdir -p $(@D)

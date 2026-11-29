@@ -193,9 +193,15 @@ static void survey_request_mission_item(ca_mavlink_server *s,uint64_t now)
     v.mission_request_ms=now;
 }
 
+// Calibrated field of view of a survey lens: grid spacing, footprints and saved results all use it.
+static ca_optics survey_optics(ca_mavlink_server *s,unsigned lens)
+{
+    return ca_optics_from_pose(ca_survey_cal_lens(lens),ca_media_survey_hfov(s->media,lens),ca_metadata{});
+}
+
 static void survey_capture_notice(ca_mavlink_server *s,const ca_survey_result &r)
 {
-    const auto &p=r.pose;
+    const ca_metadata &p=r.optical;
     mavlink_message_t m;
     float q[4]={NAN,NAN,NAN,NAN};
     if(p.have_vehicle_attitude && p.have_gimbal_attitude)
@@ -330,7 +336,7 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         s->target_location_active=false; stop_tracking_rate(s);
         v.state=!valid?"waiting for fresh terrain and telemetry":"waiting for straight flight"; return;
     }
-    if(v.grid_valid && fabsf(ca_media_survey_hfov(s->media,cfg.lens)-v.request.hfov)>.01f) {
+    if(v.grid_valid && fabsf(survey_optics(s,cfg.lens).hfov_deg-v.request.hfov)>.01f) {
         survey_pause(s,"survey paused: lens field of view changed"); return;
     }
     // A small heading difference accumulates arbitrarily large lateral error
@@ -354,9 +360,9 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         if(speed<cfg.min_speed+2 || course_rate>2) { v.straight_ms=0; return; }
         if(!v.straight_ms) v.straight_ms=now;
         if(now-v.straight_ms<2000) return;
-        float hfov=ca_media_survey_hfov(s->media,cfg.lens);
+        const auto optics=survey_optics(s,cfg.lens);
         float aspect=cfg.lens==0?1.25f:16.0f/9;
-        if(!v.grid.init(path_pose,cfg,hfov,aspect,APCAM_GIMBAL_RATE_MAX,now)) return;
+        if(!v.grid.init(path_pose,cfg,optics.hfov_deg,aspect,APCAM_GIMBAL_RATE_MAX,now)) return;
         v.grid_navigation=navigation;
         ++v.leg; v.grid_valid=true; v.cycle=0; v.slot=0;
         v.burst=0; v.steady_ms=0; v.next_image_ms=0;
@@ -366,7 +372,8 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         ca_targeting_predict_position(&v.grid.origin.lat,&v.grid.origin.lon,&ground,
             path_pose.vn,path_pose.ve,0,v.grid.cycle_s/2);
         v.cycle_start=now;
-        v.request.hfov=hfov; v.request.aspect=aspect;
+        v.request.nominal_hfov=optics.nominal_hfov_deg;
+        v.request.hfov=optics.hfov_deg; v.request.aspect=aspect;
         v.state="survey leg started";
         if(!realigning) parameter_status(s,"Survey started; see achieved overlap and coverage");
     }
@@ -463,6 +470,7 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
     uint64_t burst_reserve=uint64_t(cfg.burst-v.burst-1)*v.frame_ms+150;
     if(!settled && now+burst_reserve<deadline) return;
     ca_metadata m; ca_metadata_snapshot(&m); double corners[4][2];
+    m=ca_optics_from_pose(ca_survey_cal_lens(cfg.lens),0,m).pose;
     if(!ca_survey_footprint(m,v.request.target_alt,v.request.hfov,v.request.aspect,corners)) return;
     auto &r=v.request;
     if(s->next_image_index==INT32_MAX) { s->next_image_index=1; ++v.session; r.session=v.session; }

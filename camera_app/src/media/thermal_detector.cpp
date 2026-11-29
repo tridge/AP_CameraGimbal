@@ -1,4 +1,5 @@
 #include "camera_app/thermal_detector.h"
+#include "camera_app/calibration.h"
 
 #include <atomic>
 
@@ -50,7 +51,7 @@ bool ca_detector_enabled()
 
 void ca_detector_submit(const uint16_t *pixels, unsigned width, unsigned height, uint64_t mono_us,
     uint64_t utc_us, bool rotated_180, float hfov_deg, const ca_metadata *pose, const float *ground_m,
-    bool ground_fixed)
+    bool ground_fixed, bool recorded)
 {
     auto *worker = detector.load(std::memory_order_relaxed);
     if (!worker || !ca_detector_enabled() || !ca_thermal_worker_wants(*worker, mono_us)) return;
@@ -67,6 +68,11 @@ void ca_detector_submit(const uint16_t *pixels, unsigned width, unsigned height,
         context.have_pose = true;
     } else {
         context.have_pose = ca_metadata_at(mono_us/1000, &context.pose);
+    }
+    if (context.have_pose && !recorded) {
+        const auto optics = ca_optics_from_pose(CA_CAL_THERMAL, hfov_deg, context.pose);
+        context.pose = optics.pose;
+        context.hfov_deg = optics.hfov_deg;
     }
     (void)ca_thermal_worker_submit(*worker, pixels, width, height, mono_us, utc_us, &context);
 }

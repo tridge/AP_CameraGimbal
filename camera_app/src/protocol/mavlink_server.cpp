@@ -921,7 +921,9 @@ static void broadcast_image_captured(struct ca_mavlink_server *server,
     captured.time_boot_ms = boot_ms(server);
     captured.capture_result = (int8_t)(success ? 1 : -1);
     captured.image_index = image_index;
-    ca_metadata_snapshot(&metadata);
+    const bool thermal = (APCAM_HAVE_THERMAL_VIDEO && server->photo_scope == CA_PHOTO_SCOPE_THERMAL) ||
+                         ca_media_thermal_main(server->media);
+    metadata = ca_optics_sample(ca_media_cal_lens(server->media, thermal), 0, 0).pose;
     if (metadata.have_position) {
         captured.lat = metadata.lat_e7;
         captured.lon = metadata.lon_e7;
@@ -1023,6 +1025,14 @@ static void stream_properties(const struct ca_mavlink_server *server,
 #endif
 }
 
+// Calibrated field of view of a stream's lens, for the whole-degree stream messages.
+static float stream_hfov(const struct ca_mavlink_server *server, bool thermal)
+{
+    if (!thermal && ca_media_side_by_side(server->media)) return 0;
+    return ca_optics_from_pose(ca_media_cal_lens(server->media, thermal),
+                               ca_media_hfov(server->media, thermal), ca_metadata{}).hfov_deg;
+}
+
 // CAMERA_FOV_STATUS describes the current main camera source. Unlike the
 // stream messages it carries both angles as floats, without degree rounding.
 static void send_camera_fov(struct ca_mavlink_server *server, const struct route *route)
@@ -1032,8 +1042,10 @@ static void send_camera_fov(struct ca_mavlink_server *server, const struct route
     status.lat_camera = status.lon_camera = status.alt_camera = INT32_MAX;
     status.lat_image = status.lon_image = status.alt_image = INT32_MAX;
     for (float &v : status.q) v = NAN;
-    ca_metadata metadata;
-    ca_metadata_snapshot(&metadata);
+    const bool thermal = ca_media_thermal_main(server->media);
+    // a fresh sample for the selected lens: pose and field of view from one calibration read
+    const ca_optics optics = ca_media_optics(server->media, thermal);
+    const ca_metadata &metadata = optics.pose;
     if (metadata.have_position) {
         status.lat_camera = metadata.lat_e7;
         status.lon_camera = metadata.lon_e7;
@@ -1045,14 +1057,13 @@ static void send_camera_fov(struct ca_mavlink_server *server, const struct route
         euler_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
                             metadata.vehicle_yaw_rad + metadata.gimbal_yaw_rad, status.q);
     }
-    const bool thermal = ca_media_thermal_main(server->media);
     unsigned width, height;
     ca_video_resolution_size(server->settings.main_resolution, &width, &height);
 #if APCAM_HAVE_THERMAL_VIDEO
     // Use the native thermal sensor aspect, before encoder stretching/padding.
     if (thermal) { width = APCAM_LENS3_WIDTH; height = APCAM_LENS3_HEIGHT; }
 #endif
-    status.hfov = ca_media_hfov(server->media, thermal);
+    status.hfov = optics.hfov_deg;
     status.vfov = ca_video_vfov(status.hfov, width, height);
     if (ca_media_side_by_side(server->media) || !(status.hfov > 0 && status.hfov < 180))
         status.hfov = status.vfov = NAN;
@@ -1102,7 +1113,7 @@ static void send_stream_information(struct ca_mavlink_server *server,
 #endif
     info.resolution_h = (uint16_t)width;
     info.resolution_v = (uint16_t)height;
-    info.hfov = (uint16_t)lroundf(ca_media_hfov(server->media, thermal));
+    info.hfov = (uint16_t)lroundf(stream_hfov(server, thermal));
     info.stream_id = (uint8_t)stream_id;
     put_text(info.name, sizeof(info.name), misb ?
         (thermal ? "Thermal MISB KLV" : "Visible MISB KLV") :
@@ -1162,7 +1173,7 @@ static void send_stream_information(struct ca_mavlink_server *server,
         }
         put_text(info.uri,sizeof(info.uri),uri);
         info.encoding = VIDEO_STREAM_ENCODING_UNKNOWN; // FFV1 is identified by Matroska CodecID
-        info.hfov = (uint16_t)lroundf(ca_media_hfov(server->media, true));
+        info.hfov = (uint16_t)lroundf(stream_hfov(server, true));
     } else info.encoding = codec == CA_VIDEO_H265 ? VIDEO_STREAM_ENCODING_H265
                                            : VIDEO_STREAM_ENCODING_H264;
     (void)mavlink_msg_video_stream_information_encode_status(
@@ -1190,12 +1201,12 @@ static void send_stream_status(struct ca_mavlink_server *server,
 #endif
     status.resolution_h = (uint16_t)width;
     status.resolution_v = (uint16_t)height;
-    status.hfov = (uint16_t)lroundf(ca_media_hfov(server->media,
+    status.hfov = (uint16_t)lroundf(stream_hfov(server,
         (status.flags & VIDEO_STREAM_STATUS_FLAGS_THERMAL) != 0U));
     if (raw_thermal_stream(stream_id)) {
         status.bitrate = 0; status.framerate = ca_thermal_stream_fps();
         status.resolution_h = 640; status.resolution_v = 512;
-        status.hfov = (uint16_t)lroundf(ca_media_hfov(server->media,true));
+        status.hfov = (uint16_t)lroundf(stream_hfov(server,true));
         status.flags = VIDEO_STREAM_STATUS_FLAGS_THERMAL |
             (ca_thermal_stream_available() && ca_thermal_stream_enabled() ? VIDEO_STREAM_STATUS_FLAGS_RUNNING : 0);
         // a configured URI is where the stream is advertised, as in the information message
@@ -2512,9 +2523,9 @@ static int apply_camera_config(struct ca_mavlink_server *server, size_t index, d
     struct ca_config previous = server->settings, next = previous;
     bool was_recording = ca_media_recording(server->media);
     bool was_tracking = server->target_location_active;
-    if (ca_config_param_assign(&next, index, value) < 0) return -1;
     const int id = ca_config_calibration_id_index(index);
     const bool had_id = id >= 0 && ca_config_param_get(&server->parameters, id) != 0;
+    if (ca_config_param_assign(&next, index, value) < 0) return -1;
     if (apply_runtime_config(server, &next) < 0) {
         if (errno == EBUSY && was_recording && video_format_parameter(index)) {
             /* Match web saves: leave the active recording intact and let
@@ -2544,13 +2555,13 @@ static int apply_camera_config(struct ca_mavlink_server *server, size_t index, d
         return -1;
     }
     ca_binlog_parameter(ca_config_param_name(index),value,false);
-    parameter_status(server, "Parameter applied and saved");
     if (had_id && ca_config_param_get(&server->parameters, id) == 0) {
         send_parameter(server, id);
         const int ext_id = ca_camera_param_find(ca_config_param_name(id));
         if (ext_id >= 0) send_ext_parameter(server, nullptr, ext_id);
         ca_binlog_parameter(ca_config_param_name(id), 0, false);
     }
+    parameter_status(server, "Parameter applied and saved");
     return 0;
 }
 

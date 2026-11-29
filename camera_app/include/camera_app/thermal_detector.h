@@ -14,6 +14,6 @@ bool ca_detector_enabled();
 // mono_us is CLOCK_MONOTONIC receipt time. A null pose is looked up by time.
 void ca_detector_submit(const uint16_t *pixels, unsigned width, unsigned height, uint64_t mono_us,
     uint64_t utc_us, bool rotated_180, float hfov_deg, const ca_metadata *pose = nullptr,
-    const float *ground_m = nullptr, bool ground_fixed = false);
+    const float *ground_m = nullptr, bool ground_fixed = false, bool recorded = false);
 bool ca_detector_poll(ca_scan_sample &sample);
 ca_scan_counters ca_detector_counters();

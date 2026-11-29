@@ -8,6 +8,16 @@ bool ca_metadata_at(uint64_t,ca_metadata *) { return false; }
 size_t ca_video_metadata_json(const ca_metadata *,const timespec *,uint64_t,char *out,size_t size) {
     assert(size>=3);memcpy(out,"{}",3);return 2;
 }
+// identity calibration: the sample is the raw pose and the nominal field of view
+ca_optics ca_optics_from_pose(ca_cal_lens lens,float hfov,const ca_metadata &raw) {
+    ca_optics o{};o.lens=lens;o.focal_e4=10000;o.hfov_deg=o.nominal_hfov_deg=hfov;o.pose=raw;o.pose.hfov_deg=hfov;return o;
+}
+size_t ca_optics_json(const ca_optics &,char *out,size_t size) {
+    return size_t(snprintf(out,size,"\"optics\":{\"lens\":\"thermal\",\"state\":\"raw\"}"));
+}
+size_t ca_video_metadata_json_optics(const ca_optics *o,const timespec *utc,uint64_t pts,char *out,size_t size) {
+    return ca_video_metadata_json(&o->pose,utc,pts,out,size);
+}
 int main() {
     ca_thermal_stream stream;
     stream.pixels.resize(640U*512U);stream.streaming_clients=1;
@@ -28,6 +38,15 @@ int main() {
         assert(stream.json.find("\"temperature_scale_k\":0.015625,\"temperature_offset_k\":0,")!=std::string::npos);
         assert(stream.json.find("\"minimum_raw\":1234,\"maximum_raw\":1234,\"minimum_c\":-253.868750,\"maximum_c\":-253.868750")!=std::string::npos);
     }
+    const std::string optics = R"({"focal_e4":10100,"lens":"thermal","cal_id":37,"trim_cd":[0,0,0],"nominal_hfov_deg":30,"state":"applied"})";
+    const std::string replay = "{\"optics\":" + optics + "}";
+    ca_thermal_stream_publish_terrain(&stream, pixels.data(), mono_us(), replay.c_str(), 0, 29.7f,
+                                      nullptr, &at, false, true);
+    assert(stream.json.find("\"optics\":" + optics) < stream.json.find("\"telemetry\":"));
+    assert(stream.json.find("\"calibration\":\"calibrated_pinhole\"") != std::string::npos);
+    ca_thermal_stream_publish_terrain(&stream, pixels.data(), mono_us(), "{}", 0, 30,
+                                      nullptr, &at, false, true);
+    assert(stream.json.find("\"optics\":") == std::string::npos);
     // 20 degC is 293.15 K, 18762 counts; extremes are reported with their pixels
     pixels.assign(640U*512U,18762);pixels[640U*100U+7U]=25162;pixels[640U*511U+639U]=12362;
     ca_thermal_range range{};

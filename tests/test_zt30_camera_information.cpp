@@ -19,8 +19,14 @@ float ca_media_lens_zoom(const ca_media*,enum ca_media_lens) { return feedback; 
 float ca_media_lens_zoom_command(const ca_media*,enum ca_media_lens) { return commanded; }
 enum ca_media_lens ca_media_lens(const ca_media*) { return selected; }
 bool ca_media_thermal_main(const ca_media*) { return false; }
+bool ca_media_side_by_side(const ca_media*) { return false; }
 unsigned ca_media_frame_rate(const ca_media*,bool thermal) { return thermal?15:30; }
 float ca_media_hfov(const ca_media*,bool) { return 60; }
+static ca_cal_lens sampled_lens;
+enum ca_cal_lens ca_media_cal_lens(const ca_media*,bool thermal) {
+    sampled_lens=thermal?CA_CAL_THERMAL:CA_CAL_ZOOM;
+    return sampled_lens;
+}
 bool ca_thermal_stream_available() { return true; }
 bool ca_thermal_stream_enabled() { return true; }
 unsigned ca_thermal_stream_fps() { return 5; }
@@ -74,11 +80,15 @@ int main() {
     assert(fabsf(commanded-5.3f)<.001f);
     assert(set_zoom(&server,1,0)==MAV_RESULT_ACCEPTED && stops==5);
     feedback=1;
+    for(auto &client:server.clients) client.fd=-1;
+    server.uart_fd=-1;
     uint32_t initial_flags=0;
     for(bool ready : {false,true,false}) {
         photo_ready=ready;
         for(unsigned scope : {unsigned(CA_PHOTO_SCOPE_ALL),unsigned(CA_PHOTO_SCOPE_THERMAL)}) {
             server.photo_scope=ca_photo_scope(scope);
+            broadcast_image_captured(&server,1,true);
+            assert(sampled_lens==(scope==CA_PHOTO_SCOPE_THERMAL?CA_CAL_THERMAL:CA_CAL_ZOOM));
             send_camera_information(&server,&destination);
             assert(reply.msgid==MAVLINK_MSG_ID_CAMERA_INFORMATION);
             mavlink_camera_information_t info{};

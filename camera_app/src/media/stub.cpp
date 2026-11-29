@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include "apcam/atomic.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,8 @@ struct sitl_video {
 };
 #endif
 
+struct sitl_visible_view { enum ca_media_lens lens; float hfov; };
+
 class APC_Media_SITL;
 struct APC_Media_SITL_State {
     struct ca_recorder recorder;
@@ -54,7 +57,7 @@ struct APC_Media_SITL_State {
     float digital_ratio[2];
     float optical_ratio;
     bool optical_available;
-    APC_ATOMIC(float) visible_hfov_deg;
+    APC_ATOMIC(sitl_visible_view) visible_view;
     APC_ATOMIC(enum ca_media_lens) lens;
     APC_ATOMIC(bool) thermal_main;
     APC_ATOMIC(bool) combined;
@@ -259,6 +262,7 @@ struct terrain_frame {
     size_t length[CA_SITL_STREAMS];
     bool key[CA_SITL_STREAMS];
     float fov[2];
+    ca_optics optics[CA_SITL_STREAMS];
     bool thermal_main;
     uint64_t pts;
     struct timespec due;
@@ -293,13 +297,13 @@ static int64_t time_difference_ns(struct timespec a, struct timespec b)
 }
 
 // The calibration lens of the RGB image this target is producing.
-static ca_cal_lens rgb_cal_lens(const APC_Media_SITL_State *media)
+static ca_cal_lens rgb_cal_lens(enum ca_media_lens lens)
 {
 #if APCAM_TARGET == APCAM_TARGET_ZR10
-    (void)media;
+    (void)lens;
     return CA_CAL_ZOOM; // its only lens zooms
 #else
-    return APCAM_HAVE_ZOOM_LENS && media->lens == CA_MEDIA_LENS_ZOOM ? CA_CAL_ZOOM : CA_CAL_WIDE;
+    return APCAM_HAVE_ZOOM_LENS && lens == CA_MEDIA_LENS_ZOOM ? CA_CAL_ZOOM : CA_CAL_WIDE;
 #endif
 }
 
@@ -359,8 +363,9 @@ static void *render_terrain_frames(void *opaque)
         frame->due = due;
         frame->pts = (uint64_t)(time_difference_ns(due, started) * 9 / 100000);
         frame->thermal_main = media->thermal_main;
-        frame->fov[0] = media->owner->hfov(false);
-        frame->fov[1] = media->owner->hfov(media->has_thermal);
+        const auto view = media->visible_view.load();
+        frame->fov[0] = view.hfov;
+        frame->fov[1] = media->has_thermal ? media->owner->hfov(true) : view.hfov;
         struct ca_sitl_image image = {};
         pthread_mutex_lock(&media->image_lock);
         image.settings = media->image_settings;
@@ -385,15 +390,21 @@ static void *render_terrain_frames(void *opaque)
         size_t photo_length[3] = {};
         struct ca_exposure exposure;
         ca_tracking_frame tracking_frame;
-        unsigned exposure_lens=media->lens;
+        ca_metadata pose;
+        timespec captured_at;
         int result = ca_sitl_terrain_frame(media->terrain, frame->pts,
                 (uint64_t)due.tv_sec * 1000U + (uint64_t)due.tv_nsec / 1000000U,
                 frame->fov, frame->thermal_main, media->has_thermal,
                 atomic_load(&media->sitl_recording),
-                &image, frame->data, frame->length, frame->key, photos, photo_length, &exposure, frame->raw, &tracking_frame);
+                &image, pose, captured_at, frame->data, frame->length, frame->key, photos, photo_length, &exposure, frame->raw, &tracking_frame);
         if (result==0) {
+            const auto rgb = ca_optics_from_pose(rgb_cal_lens(view.lens), frame->fov[0], pose);
+            frame->optics[0] = image.side_by_side ? ca_optics_from_pose(CA_CAL_NONE, 0, pose) : rgb;
+            frame->optics[2] = frame->optics[3] = rgb;
+            frame->optics[1] = frame->optics[4] = media->has_thermal ?
+                ca_optics_from_pose(CA_CAL_THERMAL, frame->fov[1], pose) : rgb;
             exposure.time_us=ca_binlog_time_us();
-            exposure.lens=exposure_lens;
+            exposure.lens=view.lens;
             pthread_mutex_lock(&media->image_lock);
             media->exposure=exposure;
             media->tracking_frame=tracking_frame;
@@ -413,9 +424,8 @@ static void *render_terrain_frames(void *opaque)
             if (image.capture_generation == media->capture_generation) {
                 media->capture_done = true;
                 media->capture_ms=uint64_t(due.tv_sec)*1000+due.tv_nsec/1000000;
-                // a replayed frame's pose belongs to its recording, not to this rendered photo
-                if(frame->raw && frame->raw->valid && !frame->raw->replay) { media->capture_pose=frame->raw->pose; media->capture_utc=frame->raw->captured_at; }
-                else { ca_metadata_snapshot(&media->capture_pose); clock_gettime(CLOCK_REALTIME,&media->capture_utc); }
+                media->capture_pose=pose;
+                media->capture_utc=captured_at;
             }
             pthread_cond_signal(&media->capture_changed);
             pthread_mutex_unlock(&media->image_lock);
@@ -513,17 +523,14 @@ static void *video_thread(void *opaque)
         size_t rendered_length[CA_SITL_STREAMS];
         bool rendered_key[CA_SITL_STREAMS];
         bool thermal_main = media->thermal_main;
-        float fov[2] = {
-            media->owner->hfov(false),
-            media->owner->hfov(media->has_thermal),
-        };
+        ca_optics rendered_optics[CA_SITL_STREAMS];
         if (media->terrain) {
             struct terrain_frame *frame = next_terrain_frame(queue);
             if (!frame) break;
             memcpy(rendered, frame->data, sizeof(rendered));
             memcpy(rendered_length, frame->length, sizeof(rendered_length));
             memcpy(rendered_key, frame->key, sizeof(rendered_key));
-            memcpy(fov, frame->fov, sizeof(fov));
+            memcpy(rendered_optics, frame->optics, sizeof(rendered_optics));
             thermal_main = frame->thermal_main;
             pts = frame->pts;
             /* Keep each frame's source/FOV with its pixels across queued zoom
@@ -535,12 +542,12 @@ static void *video_thread(void *opaque)
                 const float raw_hfov = raw.replay ? raw.hfov_deg : frame->fov[1];
                 ca_thermal_stream_publish_terrain(media->thermal_stream, frame->raw->pixels,
                     capture_us, frame->raw->telemetry, frame->thermal_gain, raw_hfov, &frame->raw->pose, &frame->raw->captured_at,
-                    raw.replay && raw.rotated_180);
+                    raw.replay && raw.rotated_180, raw.replay);
 #if APCAM_HAVE_RAW_THERMAL
                 ca_detector_submit(frame->raw->pixels, 640, 512, capture_us,
                     uint64_t(frame->raw->captured_at.tv_sec)*1000000U + frame->raw->captured_at.tv_nsec/1000U,
                     raw.replay && raw.rotated_180, raw_hfov, &raw.pose, raw.have_ground ? &raw.ground_m : nullptr,
-                    raw.ground_fixed);
+                    raw.ground_fixed, raw.replay);
                 if (raw.replay) {
                     // CAMERA_THERMAL_RANGE follows the replayed pixels
                     ca_thermal_range range{};
@@ -580,13 +587,7 @@ static void *video_thread(void *opaque)
                 key_frame = rendered_key[stream]; have_frame = length != 0;
             } else break;
             if (have_frame) {
-                const bool thermal_stream = media->has_thermal && (stream == 1U || stream == 4U);
-                float hfov_deg = media->owner->hfov(thermal_stream);
-                if (media->terrain) hfov_deg = fov[(stream == 1U || stream == 4U) ? 1U : 0U];
-                // One pose and field of view per image. A side-by-side frame has no single lens.
-                const bool composed = stream == 0U && media->combined;
-                const ca_optics optics = ca_optics_sample(composed ? CA_CAL_NONE :
-                    thermal_stream ? CA_CAL_THERMAL : rgb_cal_lens(media), hfov_deg, 0);
+                const ca_optics &optics = rendered_optics[stream];
                 pthread_mutex_lock(&media->record_lock);
                 unsigned record = stream == media->rgb_record_source ? 0U :
                                   (media->has_thermal && stream == 4U ? 1U : 2U);
@@ -716,9 +717,9 @@ int APC_Media_SITL::init(const struct ca_media_config *config)
     media->optical_ratio = 1.0f;
     /* Fault injection for the advertised-but-unavailable optical controls. */
     media->optical_available = getenv("CAMERA_APP_TEST_OPTICAL_UNAVAILABLE") == NULL;
-    atomic_store(&media->visible_hfov_deg,
-                 APCAM_DEFAULT_RGB_LENS == CA_MEDIA_LENS_ZOOM ? ca_zoom_lens_hfov(1,1) : ca_lens1_hfov(media->zoom));
     media->lens = static_cast<enum ca_media_lens>(APCAM_DEFAULT_RGB_LENS);
+    media->visible_view.store({media->lens, APCAM_DEFAULT_RGB_LENS == CA_MEDIA_LENS_ZOOM ?
+        ca_zoom_lens_hfov(1, 1) : ca_lens1_hfov(media->zoom)});
     media->thermal_gain = config->settings.thermal_gain;
     media->thermal_palette = config->settings.thermal_palette;
     media->capture_root = strdup(config->capture_root);
@@ -819,7 +820,7 @@ static void update_hfov(struct APC_Media_SITL_State *media)
         hfov = ca_zoom_lens_hfov(media->optical_ratio, media->digital_ratio[media->lens]);
     else
         hfov = ca_lens1_hfov(APCAM_HAVE_ZOOM_LENS ? media->digital_ratio[media->lens] : media->zoom);
-    atomic_store(&media->visible_hfov_deg, hfov);
+    media->visible_view.store({media->lens, hfov});
 }
 
 float APC_Media_SITL::hfov(bool thermal) const
@@ -827,7 +828,7 @@ float APC_Media_SITL::hfov(bool thermal) const
     const auto *media = _state;
     if (media == NULL) return 0.0f;
     if (thermal) return media->has_thermal ? CA_THERMAL_HFOV_DEG : 0.0f;
-    return atomic_load(&media->visible_hfov_deg);
+    return media->visible_view.load().hfov;
 }
 
 /* Match the hardware calibration lookup's ceiling, including float boundary
@@ -1031,26 +1032,22 @@ static int capture_sitl_photo(struct APC_Media_SITL_State *media, enum ca_photo_
         media->capture_mask = 0;
         media->capture_generation++; /* discard any late response */
     }
-    const char *suffix[] = {"_C.jpg", "_Z.jpg", "_I.jpg"};
+    const char suffix[] = {'C', 'Z', 'I'};
     for (unsigned i = 0; i < 3 && !error; i++) {
         if (!(mask & (1U << i))) continue;
         if (!media->photo_length[i]) { error = EIO; break; }
+        char path[PATH_MAX];
+        const ca_cal_lens lens = i==2 ? CA_CAL_THERMAL : rgb_cal_lens(i==1 ? CA_MEDIA_LENS_ZOOM : CA_MEDIA_LENS_WIDE);
+        const auto optics = ca_optics_from_pose(lens, media->capture_fov[i], media->capture_pose);
         if(survey) {
             survey->pose=media->capture_pose; survey->captured_at=media->capture_utc; survey->frame_ms=media->capture_ms;
             if(survey->frame_ms>survey->request.deadline_ms) { error=ETIMEDOUT; break; }
-            if(ca_still_write_jpeg(media->capture_root,i==0?'C':'Z',media->photos[i],media->photo_length[i],
-                &survey->captured_at,survey->path,sizeof(survey->path),&survey->pose)<0) error=errno;
-            continue;
+            survey->optical=optics.pose;
+            survey->request.hfov=optics.hfov_deg;
         }
-        char path[4096];
-        int n = snprintf(path, sizeof(path), "%s/SITL_XXXXXX%s", media->capture_root, suffix[i]);
-        if (n < 0 || (size_t)n >= sizeof(path)) { error = ENAMETOOLONG; break; }
-        int fd = mkstemps(path, 6);
-        if (fd < 0) { error = errno; break; }
-        int written = write_file_all(fd, media->photos[i], media->photo_length[i]);
-        if (written < 0) error = errno;
-        if (close(fd) < 0 && !error) error = errno;
-        if (error) unlink(path);
+        if(ca_still_write_jpeg(media->capture_root,suffix[i],media->photos[i],media->photo_length[i],
+            &media->capture_utc,survey ? survey->path : path,survey ? sizeof(survey->path) : sizeof(path),
+            &optics.pose)<0) error=errno;
     }
     pthread_mutex_unlock(&media->image_lock);
     if (error) { errno = error; return -1; }
@@ -1306,6 +1303,7 @@ int APC_Media_SITL::capture_survey(const ca_survey_request &request, ca_survey_r
     timespec mono;clock_gettime(CLOCK_MONOTONIC,&mono);
     result.frame_ms=uint64_t(mono.tv_sec)*1000+mono.tv_nsec/1000000;
     (void)ca_metadata_at(result.frame_ms,&result.pose);
+    ca_survey_calibrate(result);
     const char *source=getenv("CAMERA_APP_SITL_PHOTO");
     if(!source) { errno=ENODATA; return -1; }
     FILE *f=fopen(source,"rb"); if(!f) return -1;
@@ -1314,7 +1312,7 @@ int APC_Media_SITL::capture_survey(const ca_survey_request &request, ca_survey_r
     while((n=fread(buf,1,sizeof(buf),f))) pixels.insert(pixels.end(),buf,buf+n);
     bool ok=!ferror(f);fclose(f); if(!ok) return -1;
     return ca_still_write_jpeg(_state->capture_root,request.lens==1?'C':'Z',pixels.data(),pixels.size(),
-        &result.captured_at,result.path,sizeof(result.path),&result.pose);
+        &result.captured_at,result.path,sizeof(result.path),&result.optical);
 #else
     (void)request;(void)result;(void)generation;errno=ENOTSUP;return -1;
 #endif

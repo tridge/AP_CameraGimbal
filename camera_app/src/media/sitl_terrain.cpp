@@ -20,7 +20,7 @@
 #include <string.h>
 
 extern char **environ;
-struct ca_sitl_terrain { int fd; pid_t pid; unsigned width[CA_SITL_STREAMS], height[CA_SITL_STREAMS]; };
+struct ca_sitl_terrain { int fd; pid_t pid; bool reports_pose; unsigned width[CA_SITL_STREAMS], height[CA_SITL_STREAMS]; };
 
 static int transfer(int fd, void *buffer, size_t length, bool writing)
 {
@@ -112,12 +112,13 @@ int ca_sitl_terrain_open(struct ca_sitl_terrain **out, const char *script,
     }
 #endif
     char ready;
-    if (transfer(t->fd, &ready, 1, false) < 0 || ready != 'R') {
+    if (transfer(t->fd, &ready, 1, false) < 0 || (ready != 'R' && ready != 'P')) {
         int saved = errno ? errno : EPROTO;
         ca_sitl_terrain_close(t);
         errno = saved;
         return -1;
     }
+    t->reports_pose = ready == 'P';
     *out = t;
     return 0;
 }
@@ -166,12 +167,11 @@ static void raw_replay(const char *json, ca_sitl_raw_thermal &raw)
 
 int ca_sitl_terrain_frame(struct ca_sitl_terrain *t, uint64_t pts, uint64_t presentation_ms,
                           const float hfov[2], bool thermal_main, bool has_thermal, bool separate_recording,
-                          const struct ca_sitl_image *image,
+                          const struct ca_sitl_image *image, ca_metadata &metadata, timespec &utc,
                           uint8_t *data[CA_SITL_STREAMS], size_t length[CA_SITL_STREAMS], bool key[CA_SITL_STREAMS],
                           uint8_t *photos[3], size_t photo_length[3], struct ca_exposure *exposure, struct ca_sitl_raw_thermal *raw, ca_tracking_frame *tracking)
 {
-    struct ca_metadata metadata;
-    struct timespec utc, now;
+    struct timespec now;
     ca_metadata_snapshot(&metadata);
     clock_gettime(CLOCK_REALTIME, &utc);
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -242,6 +242,16 @@ int ca_sitl_terrain_frame(struct ca_sitl_terrain *t, uint64_t pts, uint64_t pres
         if (!data[i] || transfer(t->fd, data[i], length[i], false) < 0) return -1;
     }
     if (transfer(t->fd, exposure, sizeof(*exposure), false) < 0) return -1;
+    if (t->reports_pose) {
+        uint32_t size;
+        char pose_json[2048];
+        if (transfer(t->fd, &size, sizeof(size), false) < 0) return -1;
+        size = ntohl(size);
+        if (!size || size >= sizeof(pose_json)) { errno = EPROTO; return -1; }
+        if (transfer(t->fd, pose_json, size, false) < 0) return -1;
+        pose_json[size] = 0;
+        raw_pose(pose_json, metadata, utc);
+    }
     if(tracking) {
         uint32_t size[2];
         if(transfer(t->fd,size,sizeof(size),false)<0) return -1;
@@ -263,8 +273,11 @@ int ca_sitl_terrain_frame(struct ca_sitl_terrain *t, uint64_t pts, uint64_t pres
         if (!empty && (transfer(t->fd, raw->pixels, pixels_size, false) < 0 ||
             transfer(t->fd, raw->telemetry, metadata_size, false) < 0)) return -1;
         raw->telemetry[metadata_size] = 0;
-        if (!empty) (void)raw_pose(raw->telemetry,raw->pose,raw->captured_at);
         if (!empty) raw_replay(raw->telemetry,*raw);
+        // A rendered frame keeps the request's other telemetry (velocity, zoom, ages)
+        // under the renderer's pose; a replayed one has only its own.
+        if (!empty && !raw->replay) raw->pose = metadata;
+        if (!empty) (void)raw_pose(raw->telemetry,raw->pose,raw->captured_at);
         // Renderer wire format is gray16le, independently of host endianness.
         const uint8_t *bytes = reinterpret_cast<const uint8_t *>(raw->pixels);
         for (unsigned i=0; !empty && i<640U*512U; i++) raw->pixels[i] = bytes[2*i] | (uint16_t(bytes[2*i+1]) << 8);

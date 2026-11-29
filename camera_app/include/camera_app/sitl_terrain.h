@@ -43,7 +43,7 @@ int ca_sitl_terrain_open(struct ca_sitl_terrain **out, const char *script,
  * One request in flight: bounded memory and no accumulating video latency. */
 int ca_sitl_terrain_frame(struct ca_sitl_terrain *terrain, uint64_t pts, uint64_t presentation_ms,
                           const float hfov[2], bool thermal_main, bool has_thermal, bool separate_recording,
-                          const struct ca_sitl_image *image,
+                          const struct ca_sitl_image *image, ca_metadata &render_pose, timespec &render_utc,
                           uint8_t *data[CA_SITL_STREAMS], size_t length[CA_SITL_STREAMS], bool key[CA_SITL_STREAMS],
                           uint8_t *photos[3], size_t photo_length[3], struct ca_exposure *exposure,
                           struct ca_sitl_raw_thermal *raw = nullptr, ca_tracking_frame *tracking=nullptr);

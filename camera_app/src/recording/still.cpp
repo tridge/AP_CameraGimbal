@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "camera_app/calibration.h"
 #include "camera_app/directories.h"
 #include "camera_app/still.h"
 #include "camera_app/card_writer.h"
@@ -104,8 +105,20 @@ int ca_still_write_jpeg(const char *root, char suffix,
         return -1;
     }
     /* EXIF/XMP go right after SOI; the rest of the file is untouched */
-    if(capture_metadata) metadata=*capture_metadata;
-    else ca_metadata_snapshot(&metadata);
+    // The file suffix names the lens: C the wide (or only) RGB lens, Z zoom, I thermal.
+    {
+        ca_cal_lens lens = suffix == 'Z' ? CA_CAL_ZOOM : suffix == 'I' ? CA_CAL_THERMAL : CA_CAL_WIDE;
+#if APCAM_TARGET == APCAM_TARGET_ZR10
+        lens = CA_CAL_ZOOM; // its only lens zooms
+#endif
+        // the image's pose with its lens calibration; there is no field of view in EXIF/XMP
+        if (capture_metadata) {
+            metadata = *capture_metadata;
+        } else {
+            ca_metadata_snapshot(&metadata);
+            metadata = ca_optics_from_pose(lens, 0, metadata).pose;
+        }
+    }
     segments_length = ca_metadata_jpeg_segments(&metadata, captured_at,
                                                 segments, sizeof(segments));
     if (write_all(fd, jpeg, 2U) == 0 &&

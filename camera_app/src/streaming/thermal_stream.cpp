@@ -1,3 +1,4 @@
+#include "camera_app/calibration.h"
 #include "camera_app/thermal_stream.h"
 #include <stddef.h>
 #include <errno.h>
@@ -19,6 +20,7 @@ void ca_thermal_test_pattern(uint16_t *pixels, uint64_t sequence)
 #include "camera_app/video_metadata.h"
 #include "camera_app/raw_thermal.h"
 #include "apcam/target.h"
+#include "apcam/json_reader.h"
 #include <arpa/inet.h>
 #include <atomic>
 #include <errno.h>
@@ -58,6 +60,7 @@ struct ca_thermal_stream {
     std::string json;
     uint64_t sequence = 0, capture_us = 0;
     ca_metadata pose{};
+    ca_metadata optical{}; // pose as the frame reported it, calibration included
     timespec captured_at{};
     struct SurveyFrame {
         std::vector<uint16_t> pixels;
@@ -106,12 +109,44 @@ struct ThermalClient {
     std::deque<std::shared_ptr<const Bytes>> survey_queue;
 };
 
+static gcu_json json_member(gcu_json object, const char *name)
+{
+    if (gcu_json_take(&object, '{')) {
+        do {
+            gcu_json key = object;
+            if (!gcu_json_string(&object, nullptr, 0) || !gcu_json_take(&object, ':')) break;
+            gcu_json_space(&object);
+            const char *value = object.p;
+            if (!gcu_json_value(&object, 0)) break;
+            char field[32];
+            if (gcu_json_string(&key, field, sizeof(field)) && !strcmp(field, name))
+                return {value, object.p};
+        } while (gcu_json_take(&object, ','));
+    }
+    return {object.end, object.end};
+}
+
 static void publish_frame(ca_thermal_stream *s, const uint16_t *pixels, uint64_t now,
                           const char *telemetry, uint8_t gain, bool rotated,
-                          const char *simulation_source, float hfov,
-                          const ca_metadata &pose, const timespec &captured_at,
-                          const char *calibration="sensor_kelvin_64")
+                          const char *simulation_source, const ca_optics &optics,
+                          const ca_metadata &raw_pose, const timespec &captured_at,
+                          const char *calibration="sensor_kelvin_64", bool recorded=false)
 {
+    // one sample gives the frame's field of view, its telemetry and the pose a survey capture saves
+    const float hfov = optics.hfov_deg;
+    char optics_json[160];
+    std::string replay_optics;
+    bool applied = ca_optics_applied(optics);
+    if (recorded) {
+        const auto obj = json_member({telemetry, telemetry + strlen(telemetry)}, "optics");
+        if (obj.p != obj.end) {
+            replay_optics = "\"optics\":" + std::string(obj.p, obj.end);
+            auto state = json_member(obj, "state");
+            char value[16];
+            applied = gcu_json_string(&state, value, sizeof(value)) && !strcmp(value, "applied");
+        }
+    } else if (!ca_optics_json(optics, optics_json, sizeof(optics_json))) return;
+    const char *field = recorded ? replay_optics.c_str() : optics_json;
     unsigned minimum = UINT16_MAX, maximum = 0;
     for (unsigned i=0;i<640U*512U;i++) {
         if (pixels[i]<minimum) minimum=pixels[i];
@@ -132,19 +167,21 @@ static void publish_frame(ca_thermal_stream *s, const uint16_t *pixels, uint64_t
         "\"pixel_format\":\"gray16le\",\"bits_per_sample\":16,"
         "\"temperature_scale_k\":%s,\"temperature_offset_k\":%s,\"temperature_calibration\":\"%s\",\"gain\":%d,"
         "\"minimum_raw\":%u,\"maximum_raw\":%u,\"minimum_c\":%s,\"maximum_c\":%s,"
-        "\"rotation_deg\":%u,\"hfov_deg\":%s,\"calibration\":\"%s\","
+        "\"rotation_deg\":%u,\"hfov_deg\":%s,\"calibration\":\"%s\"%s%s,"
         "\"altitude_datum\":\"AMSL\",\"gimbal_frame\":\"roll_pitch_level_yaw_vehicle\","
         "\"telemetry\":%s}",
         (unsigned long long)s->sequence,(unsigned long long)now,
         s->simulated?"simulation":"usb_receive",s->simulated?"true":"false",simulation_source,"0.015625","0",
         calibration,gain==255?-1:int(gain),
         minimum,maximum,minimum_c,maximum_c,
-        rotated?180:0,hfov_json,known_fov?"nominal_pinhole":"unknown",telemetry);
+        rotated?180:0,hfov_json,!known_fov?"unknown":applied?"calibrated_pinhole":"nominal_pinhole",
+        *field ? "," : "", field, telemetry);
     if (n<0 || size_t(n)>=sizeof(json)) return;
     memcpy(s->pixels.data(),pixels,640U*512U*sizeof(uint16_t));
     s->json.assign(json,size_t(n)); s->capture_us=now;
-    s->pose=pose; s->captured_at=captured_at;
-    if(strcmp(simulation_source,"terrain")!=0) (void)ca_metadata_at(now/1000,&s->pose);
+    // a survey capture saves the frame's own geometry; no pose means it has none
+    s->pose=raw_pose; s->optical=raw_pose.have_position ? optics.pose : ca_metadata{};
+    s->captured_at=captured_at;
     wake_worker(s);
 }
 
@@ -164,12 +201,16 @@ static void publish_sensor(ca_thermal_stream *s, const uint16_t *pixels,
         s->json.clear();
         return;
     }
-    ca_metadata metadata;
-    ca_metadata_snapshot(&metadata); // freeze telemetry with pixels, never at client-read time
+    // Freeze telemetry with the pixels: the pose at the frame's own time where the history
+    // covers it, else the current one. A survey capture takes only a frame-time pose.
+    ca_metadata raw;
+    const bool aligned = ca_metadata_at(now/1000, &raw);
+    if (!aligned) ca_metadata_snapshot(&raw);
+    const ca_optics optics = ca_optics_from_pose(CA_CAL_THERMAL, s->thermal_hfov_cd.load()*.01f, raw);
     char telemetry[CA_VIDEO_METADATA_JSON_MAX];
-    if (!ca_video_metadata_json(&metadata,captured_at,now*9/100,telemetry,sizeof(telemetry))) return;
+    if (!ca_video_metadata_json_optics(&optics,captured_at,now*9/100,telemetry,sizeof(telemetry))) return;
     publish_frame(s, pixels, now, telemetry, gain, rotated,
-                  s->simulated ? "test_pattern" : "", s->thermal_hfov_cd.load()*.01f, metadata, *captured_at, calibration);
+                  s->simulated ? "test_pattern" : "", optics, aligned ? raw : ca_metadata{}, *captured_at, calibration);
 }
 
 void ca_thermal_stream_publish(ca_thermal_stream *s,const uint16_t *pixels,
@@ -188,15 +229,25 @@ void ca_thermal_stream_source_timeout(ca_thermal_stream *s,unsigned milliseconds
 void ca_thermal_stream_publish_terrain(ca_thermal_stream *s, const uint16_t *pixels,
                                       uint64_t capture_us, const char *telemetry, uint8_t gain, float hfov,
                                       const ca_metadata *render_pose, const timespec *render_utc,
-                                      bool rotated_180)
+                                      bool rotated_180, bool recorded)
 {
     if (!s || !pixels || !telemetry || !*telemetry) return;
     // Terrain pixels are already upright. Metadata belongs to the rendered
     // pose, not the newer vehicle state at encoding/client delivery time.
     ca_metadata pose=render_pose?*render_pose:ca_metadata{};
     timespec captured=render_utc?*render_utc:timespec{};
+    // a recorded frame keeps its own geometry and calibration state
+    ca_optics optics = recorded ? ca_optics_raw(CA_CAL_THERMAL, hfov, pose) :
+        ca_optics_from_pose(CA_CAL_THERMAL, hfov, pose);
+    // The renderer's telemetry text holds the reported pose. With a calibration it is rewritten
+    // from the corrected pose so the frame's nested telemetry agrees with its field of view.
+    char corrected[CA_VIDEO_METADATA_JSON_MAX];
+    if (!recorded && ca_optics_applied(optics)) {
+        if (!ca_video_metadata_json_optics(&optics,&captured,capture_us*9/100,corrected,sizeof(corrected))) return;
+        telemetry = corrected;
+    }
     // Rendered pixels are upright; a replayed recording keeps its own orientation.
-    publish_frame(s, pixels, capture_us, telemetry, gain, rotated_180, "terrain", hfov, pose, captured);
+    publish_frame(s, pixels, capture_us, telemetry, gain, rotated_180, "terrain", optics, pose, captured, "sensor_kelvin_64", recorded);
 }
 
 int ca_thermal_stream_capture(ca_thermal_stream *s, const char *root,
@@ -222,7 +273,7 @@ int ca_thermal_stream_capture(ca_thermal_stream *s, const char *root,
             if(s->capture_us/1000>=request.deadline_ms) { errno=ETIMEDOUT; return -1; }
             if(s->capture_us/1000>request.eligible_ms && !s->json.empty()) {
                 frame={s->pixels,s->json,s->capture_us,s->sequence};
-                result.pose=s->pose; result.captured_at=s->captured_at;
+                result.pose=s->pose; result.optical=s->optical; result.captured_at=s->captured_at;
                 result.frame_ms=s->capture_us/1000;
                 break;
             }
@@ -230,7 +281,8 @@ int ca_thermal_stream_capture(ca_thermal_stream *s, const char *root,
         usleep(5000);
     }
     double corners[4][2];
-    if(!ca_survey_footprint(result.pose,request.target_alt,request.hfov,request.aspect,corners)) { errno=ETIMEDOUT; return -1; }
+    result.request.hfov=result.optical.hfov_deg;
+    if(!ca_survey_footprint(result.optical,request.target_alt,result.request.hfov,request.aspect,corners)) { errno=ETIMEDOUT; return -1; }
     ca_raw_thermal *raw=nullptr;
     if(ca_raw_thermal_open(&raw,root)<0) return -1;
     int ret=ca_raw_thermal_write_at(raw,frame.pixels.data(),640,512,&result.captured_at);
@@ -625,7 +677,7 @@ int ca_thermal_stream_capture(ca_thermal_stream *,const char *,const ca_survey_r
 void ca_thermal_stream_publish(ca_thermal_stream *,const uint16_t *,const timespec *,uint8_t,bool) {}
 void ca_thermal_stream_source_timeout(ca_thermal_stream *, unsigned) {}
 void ca_thermal_stream_publish_assumed(ca_thermal_stream *,const uint16_t *,const timespec *,uint8_t,bool,uint64_t) {}
-void ca_thermal_stream_publish_terrain(ca_thermal_stream *, const uint16_t *, uint64_t, const char *, uint8_t, float, const ca_metadata *, const timespec *, bool) {}
+void ca_thermal_stream_publish_terrain(ca_thermal_stream *, const uint16_t *, uint64_t, const char *, uint8_t, float, const ca_metadata *, const timespec *, bool, bool) {}
 unsigned ca_thermal_stream_port() { return 0; }
 bool ca_thermal_stream_available() { return false; }
 unsigned ca_thermal_stream_fps() { return 0; }

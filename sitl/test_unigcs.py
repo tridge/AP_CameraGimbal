@@ -386,12 +386,12 @@ def main():
                 assert c.request(0x83,b'\x01')[0:2] == bytes((1, 2 if args.video_codec == 'h265' else 1))
                 assert c.request(0xd5,b'\x03') == b'\x03\x00\x00\x00'
                 assert c.request(0xc6,b'\x01') == b'\x01'
-                photos = set((root/'capture').glob('*.jpg'))
+                photos = set((root/'capture').rglob('*.jpg'))
                 assert photos, 'C6 photo ACK did not produce an image'
                 # 9F/00 is a legacy command, not a v3 capture alias.
                 c.sock.sendall(command(0x9f,b'\x00'))
                 c.request(0x80)
-                assert set((root/'capture').glob('*.jpg')) == photos
+                assert set((root/'capture').rglob('*.jpg')) == photos
                 assert c.request(0xe1,b'\x0a')[:4] == b'\x0a\x32\x32\x32'
                 if args.backend != 'zr10':
                     assert c.request(0xe3,b'\x00\x0a\x3c') == b'\x00\x0a\x01'
@@ -494,9 +494,9 @@ def main():
                 assert len(old.reply(0x80))==5
                 assert 0x94 not in old.received, 'unexpected no-ACK response'
                 # Android UniGCS 3.2.1 uses 9F/00 on the A8, unlike MT11 C6/01.
-                photos = set((root/'capture').glob('*.jpg'))
+                photos = set((root/'capture').rglob('*.jpg'))
                 assert old.request(0x9f,b'\x00') == b'\x00'
-                captured_photos = set((root/'capture').glob('*.jpg')) - photos
+                captured_photos = set((root/'capture').rglob('*.jpg')) - photos
                 assert captured_photos, 'legacy photo ACK did not capture an image'
                 assert all(p.read_bytes().startswith(b'\xff\xd8') for p in captured_photos)
                 photos |= captured_photos
@@ -505,12 +505,12 @@ def main():
                     old.sock.sendall(long_command(0x9f,payload))
                 old.request(0x80)
                 assert 0x9f not in old.received, 'invalid photo request acknowledged'
-                assert set((root/'capture').glob('*.jpg')) == photos
+                assert set((root/'capture').rglob('*.jpg')) == photos
                 old.received.clear()
                 old.sock.sendall(long_command(0x9f,b'\x00',control=0))
                 old.request(0x80)
                 assert 0x9f not in old.received, 'no-ACK photo request acknowledged'
-                assert set((root/'capture').glob('*.jpg')) > photos
+                assert set((root/'capture').rglob('*.jpg')) > photos
                 # A storage failure must not be reported as a successful capture.
                 (root/'capture').rename(root/'saved-capture')
                 (root/'capture').write_text('not a directory')
