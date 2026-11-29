@@ -20,7 +20,7 @@ function decoderConfig(moov) {
   return box(box(data, 'hvc1', 8), 'hvcC', 78);
 }
 
-async function play(path) {
+async function play(path, wasmBinary) {
   let core;
   const response = await fetch(path, {cache: 'no-store'});
   if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -54,7 +54,7 @@ async function play(path) {
       const config = decoderConfig(data);
       if (initialized) throw new Error('Unexpected MP4 initialization');
       importScripts('/hevc-codec.js');
-      core = await HevcDecoder();
+      core = await HevcDecoder({wasmBinary});
       const address = core._malloc(config.length);
       if (!address) throw new Error('Decoder memory exhausted');
       core.HEAPU8.set(config, address);
@@ -97,6 +97,6 @@ async function play(path) {
 let pendingFrame = false;
 onmessage = ({data}) => {
   if (data === 'displayed') { pendingFrame = false; return; }
-  if (data === '/live/video1.mp4' || data === '/live/video2.mp4')
-    play(data).catch(error => postMessage({error: error.message}));
+  if (data.path === '/live/video1.mp4' || data.path === '/live/video2.mp4')
+    play(data.path, data.wasm).catch(error => postMessage({error: error.message}));
 };

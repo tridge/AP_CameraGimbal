@@ -23,6 +23,8 @@
   let retry = null;
   let startedAt = 0;
   let worker, capture;
+  // fetched once per page: the server sends every asset with no-store
+  let wasm = null;
   const stopSoftware = () => {
     if (worker) worker.terminate();
     worker = null;
@@ -61,7 +63,13 @@
       current.postMessage('displayed');
     };
     status.textContent = L.connecting + ' (HEVC WASM)';
-    current.postMessage('/live/video' + (Number(stream.value) + 1) + '.mp4');
+    const path = '/live/video' + (Number(stream.value) + 1) + '.mp4';
+    wasm ??= fetch('/hevc-codec.wasm', {credentials: 'same-origin'}).then(response => {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.arrayBuffer();
+    });
+    wasm.then(binary => { if (worker === current) current.postMessage({path, wasm: binary}); },
+              error => { wasm = null; failed(error.message); });
     return true;
   };
   const start = () => {
