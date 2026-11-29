@@ -6,6 +6,12 @@ import { ProjectionScheduler } from './ui/projection-scheduler.js';
 import { SplatPanel } from './ui/splat-panel.js';
 import { sourceKind, splatUnavailable, timingCorrected } from './domain/splat-request.js';
 import { projectionPose } from './domain/projection-pose.js';
+import {
+  applyCalibration,
+  parseCalibration,
+  reviewCalibration,
+  thermalSource,
+} from './domain/calibration.js';
 import { videoInformation, metadataJSON } from './domain/video-info.js';
 import { LocalSource } from './media/local-source.js';
 import { LiveSource, parseLiveUrl } from './media/live-source.js';
@@ -88,6 +94,7 @@ const state = {
   rotation: 0,
   rotationMode: 'auto', // 'auto' follows the recorded rotation, else 0 or 180
   fovOverride: null,
+  calibration: null,
   indexed: false,
   indexPercent: 0,
   indexFailed: false,
@@ -262,6 +269,18 @@ function fileKey() {
   if (state.live) return `fire-review:live:${state.live.url}:${state.live.started}`;
   return reviewKey(state.file, state.sourceUrl);
 }
+function setCalibration(c) {
+  state.calibration = c;
+  $('calibration-clear').hidden = !c;
+  $('calibration-status').textContent = c
+    ? Object.entries(c.lenses)
+        .map(
+          ([name, lens]) =>
+            `${name}: roll ${lens.trimDeg[0].toFixed(2)}°, tilt ${lens.trimDeg[1].toFixed(2)}°, pan ${lens.trimDeg[2].toFixed(2)}°, focal ×${lens.focalScale.toFixed(4)}${lens.status === 'ok' ? '' : ` (caution: ${lens.reasons.join('; ') || 'see file'})`}`,
+        )
+        .join('. ') + '.'
+    : 'No calibration loaded.';
+}
 function nameOf(record, key) {
   const value = record?.[key];
   return finite(value) ? value.toFixed(2) : '—';
@@ -284,10 +303,22 @@ function currentRecord(frame = state.frame) {
           : 'video telemetry',
   };
 }
-function alignedRecord(frame = state.frame) {
+// The pose and field of view used for projection: the camera calibration file, when one is
+// loaded, is applied last so it also covers poses taken from the aligned timeline.
+function calibrated(record, frame) {
+  return applyCalibration(record, state.calibration, thermalSource(frame, state.file?.name), {
+    fovOverridden: state.fovOverride !== null,
+  });
+}
+// A pose from another frame keeps that frame's calibration state; the field of view is the displayed frame's.
+function calibratedPose(pose, frame) {
+  const view = calibrated(currentRecord(frame), frame);
+  return { ...calibrated(pose, frame), hfov_deg: view.hfov_deg, hfov_source: view.hfov_source };
+}
+function alignedRecord(frame = state.frame, raw = false) {
   const record = currentRecord(frame);
   if (!record) return null;
-  if (state.offset === 0 && !state.anchors.length) return record;
+  if (state.offset === 0 && !state.anchors.length) return raw ? record : calibrated(record, frame);
   if (state.dirtyPose) {
     poseTimeline.rebuild(state.frames);
     state.dirtyPose = false;
@@ -297,14 +328,24 @@ function alignedRecord(frame = state.frame) {
   const result = poseTimeline
     .scope(frame.epoch)
     .at(utc, record, state.offset === 0 && !state.anchors.length);
-  return result ? { ...result, hfov_deg: record.hfov_deg, hfov_source: record.hfov_source } : null;
+  if (!result) return null;
+  return raw
+    ? { ...result, hfov_deg: record.hfov_deg, hfov_source: record.hfov_source }
+    : calibratedPose(result, frame);
 }
-function projectedRecord(record = alignedRecord()) {
+// The smoother refits yaw from the raw timeline, so the calibration goes on after it.
+function projectedRecord() {
+  const record = alignedRecord(state.frame, true);
   if (state.dirtyPose) {
     poseTimeline.rebuild(state.frames);
     state.dirtyPose = false;
   }
-  return projectionPose(record, poseTimeline.scope(state.frame?.epoch), state.projectionYawSeconds);
+  const smoothed = projectionPose(
+    record,
+    poseTimeline.scope(state.frame?.epoch),
+    state.projectionYawSeconds,
+  );
+  return smoothed && calibratedPose(smoothed, state.frame);
 }
 function updateVideoTrack() {
   if (!map) return;
@@ -438,6 +479,7 @@ function saveReview() {
       rotation: state.rotation,
       rotationMode: state.rotationMode,
       fovOverride: state.fovOverride,
+      calibration: reviewCalibration(state.calibration),
       timelineVersion: 2,
       timelineOrigin: state.origin,
     });
@@ -719,6 +761,11 @@ async function openVideo(file, sourceUrl = null, live = null) {
     finite(saved.fovOverride) && saved.fovOverride > 0 && saved.fovOverride < 179
       ? saved.fovOverride
       : null;
+  try {
+    setCalibration(saved.calibration ? parseCalibration(saved.calibration) : null);
+  } catch {
+    setCalibration(null);
+  }
   state.rotationMode = savedRotationMode(saved);
   state.rotation = displayRotation(state.rotationMode, null);
   $('rotation').value = String(state.rotationMode);
@@ -1327,10 +1374,8 @@ function updateTelemetry() {
           .join(' / ') + '°'
       : 'Unavailable',
   );
-  add(
-    'Horizontal FOV',
-    finite(record?.hfov_deg) ? `${record.hfov_deg.toFixed(2)}°` : 'Unavailable',
-  );
+  const hfov = (pose ?? calibrated(record, state.frame))?.hfov_deg;
+  add('Horizontal FOV', finite(hfov) ? `${hfov.toFixed(2)}°` : 'Unavailable');
   let low = namedValue(record, 'TMIN'),
     high = namedValue(record, 'TMAX');
   if (state.decoded?.kind === 'gray16') {
@@ -1480,7 +1525,7 @@ async function markFinding() {
           hfov_deg: pose.hfov_deg,
         }
       : null,
-    fovSource: record?.hfov_source ?? 'unavailable',
+    fovSource: pose?.hfov_source ?? record?.hfov_source ?? 'unavailable',
     elevation: elevation.terrain?.provenance?.() ?? { source: 'Terrain not configured' },
     quality: 'Unconfirmed observation; nominal geometry and clock/elevation uncertainty apply',
     createdAt: new Date().toISOString(),
@@ -2184,6 +2229,38 @@ $('settings-button').onclick = () => {
     : 'No flight log loaded.';
   $('settings-dialog').showModal();
 };
+let calibrationSelection = 0;
+function calibrationChanged() {
+  saveReview();
+  updateVideoTrack();
+  renderFindings();
+  updateTelemetry();
+}
+$('calibration-file').onchange = async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file) return;
+  const selection = ++calibrationSelection;
+  const generation = state.generation;
+  const current = () => selection === calibrationSelection && generation === state.generation;
+  $('calibration-clear').hidden = false;
+  try {
+    if (file.size > 4 * 1024 * 1024) throw new Error('The calibration file is too large.');
+    const value = JSON.parse(await file.text());
+    if (!current()) return;
+    setCalibration(parseCalibration(value));
+    calibrationChanged();
+  } catch (error) {
+    if (!current()) return;
+    $('calibration-clear').hidden = !state.calibration;
+    $('calibration-status').textContent = `Not loaded: ${error.message}`;
+  }
+};
+$('calibration-clear').onclick = () => {
+  ++calibrationSelection;
+  setCalibration(null);
+  calibrationChanged();
+};
 $('apply-settings').onclick = async () => {
   const generation = state.generation;
   try {
@@ -2250,7 +2327,7 @@ $('anchors-file').onchange = async (e) => {
   e.target.value = '';
   if (!file) return;
   try {
-    if (file.size > 1048576) throw new Error('Anchor file exceeds 1 MiB.');
+    if (file.size > 1024 * 1024) throw new Error('Anchor file exceeds 1 MiB.');
     const data = JSON.parse(await file.text());
     validateTiePoints(data);
     $('anchors-json').value = JSON.stringify(data, null, 2);

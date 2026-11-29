@@ -210,6 +210,16 @@ is shown upright; **Raw 0°** and **Rotate 180°** override it. Existing metadat
 in findings; it does not silently change the projection hypothesis. Field FOV,
 boresight, timing and elevation calibration still determine ground accuracy.
 A horizontal FOV override is available in Settings and is recorded in findings.
+A camera calibration file (`apcg.calibration.v1`, see
+[camera calibration](../../docs/camera-calibration.md)) can be loaded in Settings to
+try a per-lens attitude trim and field-of-view correction on an existing
+recording. It is applied to footprints, image projection and pixel picking, and
+is saved with the review of that recording. Frames whose telemetry says the
+camera already applied a calibration (`optics.state` is `applied`) are left as
+they are, and the FOV override still takes precedence over the file's focal
+scale. For untagged recordings, the viewer recognizes raw thermal frames and the
+camera’s encoded thermal (`_I`) and RGB (`_A`) filenames. Untagged RGB footage
+requires a file with a single RGB lens. An unidentified source keeps its recorded geometry.
 For raw thermal Matroska, the outer thermal HFOV defines the lens; the nested
 snapshot may describe RGB and is never used as a thermal FOV fallback. An
 explicit user override takes precedence and is identified in exported findings.

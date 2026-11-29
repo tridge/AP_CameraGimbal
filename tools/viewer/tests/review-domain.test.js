@@ -55,6 +55,21 @@ test('pose interpolation wraps angles and does not bridge missing poses, clock g
   timeline.rebuild([{ telemetry: a }, { telemetry: record(5e6, 0) }]);
   assert.equal(timeline.at(3e6, a), null);
   assert.equal(frameAt([{ pts: 600 }, { pts: 601 }, { pts: 604 }], 3, 600), 1);
+  // a raw and an already calibrated pose are not blended
+  const raw = { ...record(1e6, 0), optics: { lens: 'wide', state: 'raw' } },
+    applied = { ...record(2e6, 1), optics: { lens: 'wide', state: 'applied', cal_id: 7 } };
+  applied.position.alt_amsl_m = 110;
+  timeline.rebuild([{ telemetry: raw }, { telemetry: applied }]);
+  assert.ok(Math.abs(timeline.at(1.4e6, raw).vehicle_attitude.yaw_rad - 0.4) < 1e-12);
+  assert.equal(timeline.at(1.6e6, raw).position.alt_amsl_m, 106);
+  assert.equal(timeline.at(1.6e6, raw).optics.state, 'applied');
+  assert.equal(timeline.at(1.6e6, raw).gimbal_attitude.yaw_rad, 1);
+  const manual = (utc, yaw, pan) => ({
+    ...record(utc, yaw),
+    optics: { lens: 'wide', state: 'applied', trim_cd: [0, 0, pan], focal_e4: 10000, cal_id: 0 },
+  });
+  timeline.rebuild([{ telemetry: manual(1e6, 0, 100) }, { telemetry: manual(2e6, 1, 200) }]);
+  assert.equal(timeline.at(1.4e6, raw).gimbal_attitude.yaw_rad, 0);
 });
 test('rebasing an edited clip preserves recorded-frame identity and the UTC fit, including hidden observations', () => {
   const anchors = validateTiePoints([
