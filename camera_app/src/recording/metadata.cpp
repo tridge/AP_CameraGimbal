@@ -222,7 +222,7 @@ void ca_metadata_record_sample(uint64_t now)
     pthread_mutex_unlock(&history.lock);
 }
 
-bool ca_metadata_at(uint64_t when, ca_metadata *out)
+bool ca_metadata_at(uint64_t when, ca_metadata *out, ca_metadata_interval *interval)
 {
     memset(out,0,sizeof(*out));
     pthread_mutex_lock(&history.lock);
@@ -232,11 +232,14 @@ bool ca_metadata_at(uint64_t when, ca_metadata *out)
         if(history.ms[k]<=when) before=k;
         else { after=k; break; }
     }
+    if (interval) interval->fraction=0;
     if(before<0 || when-history.ms[before]>200) { pthread_mutex_unlock(&history.lock); return false; }
     *out=history.pose[before];
+    const unsigned gap_ms=when-history.ms[before];
     if(after>=0 && history.ms[after]-history.ms[before]<=250) {
         const auto &b=history.pose[after];
-        double t=double(when-history.ms[before])/(history.ms[after]-history.ms[before]);
+        double t=double(gap_ms)/(history.ms[after]-history.ms[before]);
+        if (interval) { interval->before=*out; interval->after=b; interval->fraction=t; }
         out->lat_e7+=llround((double(b.lat_e7)-out->lat_e7)*t);
         out->lon_e7=int32_t(llround(remainder(out->lon_e7*1e-7+remainder((double(b.lon_e7)-out->lon_e7)*1e-7,360)*t,360)*1e7));
         out->alt_amsl_m+=(b.alt_amsl_m-out->alt_amsl_m)*t;
@@ -247,9 +250,27 @@ bool ca_metadata_at(uint64_t when, ca_metadata *out)
         out->have_position=out->have_position && b.have_position;
         out->have_vehicle_attitude=out->have_vehicle_attitude && b.have_vehicle_attitude;
         out->have_gimbal_attitude=out->have_gimbal_attitude && b.have_gimbal_attitude;
-    } else advance_pose(*out,(when-history.ms[before])*.001);
+        out->position_age_ms=out->vehicle_attitude_age_ms=out->gimbal_attitude_age_ms=0;
+    } else {
+        advance_pose(*out,gap_ms*.001);
+        if(out->have_position)
+            out->position_age_ms=out->have_velocity ? 0 : out->position_age_ms+gap_ms;
+        if(out->have_vehicle_attitude)
+            out->vehicle_attitude_age_ms=isfinite(out->vehicle_yaw_rate_rad_s) ?
+                0 : out->vehicle_attitude_age_ms+gap_ms;
+        if(out->have_gimbal_attitude)
+            out->gimbal_attitude_age_ms=isfinite(out->gimbal_yaw_rate_rad_s) ?
+                0 : out->gimbal_attitude_age_ms+gap_ms;
+    }
+    if(out->have_velocity) out->velocity_age_ms+=gap_ms;
     pthread_mutex_unlock(&history.lock);
-    return out->have_position && out->have_vehicle_attitude && out->have_gimbal_attitude;
+    return true;
+}
+
+bool ca_metadata_at(uint64_t when, ca_metadata *out)
+{
+    return ca_metadata_at(when,out,nullptr) && out->have_position &&
+        out->have_vehicle_attitude && out->have_gimbal_attitude;
 }
 
 /* ---- EXIF (TIFF little-endian) ---- */

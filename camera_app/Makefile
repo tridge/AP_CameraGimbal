@@ -146,7 +146,7 @@ MEDIA_LIBS := $(VENDOR_LIB_DIR)/libss_mpi.a $(VENDOR_LIB_DIR)/libsecurec.a \
 	$(SS928_MPP_ROOT)/lib/linux/3rdparty/libiniparser.a \
 	$(XOP_COMPAT_LIB)
 
-MISB_SOURCES := src/recording/misb.cpp src/recording/misb_ts.cpp
+MISB_SOURCES := src/protocol/calibration.cpp src/recording/misb.cpp src/recording/misb_ts.cpp
 COMMON_SOURCES := $(if $(filter z1mini,$(CAMERA_BACKEND)),src/protocol/xfrobot_server.cpp) src/main.cpp \
 	src/config.cpp \
 	src/log.cpp src/recording/binlog.cpp src/recording/system_stats.cpp src/protocol/manual_control.cpp \
@@ -703,7 +703,17 @@ $(VIDEO_METADATA_TEST_TARGET): tests/test_video_metadata.cpp src/recording/video
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^ -lpthread -lm
 
-tests/test_misb: tests/test_misb.cpp src/recording/misb.cpp src/recording/misb_ts.cpp src/recording/video_metadata.cpp src/recording/metadata.cpp
+build/tests/test_calibration: tests/test_calibration.cpp src/protocol/calibration.cpp src/recording/metadata.cpp
+	mkdir -p $(@D)
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^ -lpthread -lm
+
+.PHONY: calibration-test
+calibration-test: build/tests/test_calibration
+	./$< ../tests/fixtures/calibration_rotation.json
+
+test: calibration-test
+
+tests/test_misb: tests/test_misb.cpp $(MISB_SOURCES) src/recording/video_metadata.cpp src/recording/metadata.cpp
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^ -lpthread -lm
 
 $(MP4_TEST_TARGET): tests/test_mp4.cpp src/recording/mp4_minimp4.cpp \

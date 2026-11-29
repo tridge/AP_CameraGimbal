@@ -1,3 +1,4 @@
+#include "camera_app/calibration.h"
 #include "camera_app/terrain.h"
 #include <string>
 #ifndef _GNU_SOURCE
@@ -2489,6 +2490,7 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
     }
     if(memcmp(&next->survey,&previous.survey,sizeof(next->survey)) || !next->position_targeting || pipeline)
         survey_pause(server,"survey paused: configuration changed");
+    ca_calibration_reload(*next);
     server->settings = *next;
     server->photo_scope = next->photo_scope;
     if (next->position_targeting != previous.position_targeting) send_gimbal_information(server, NULL);
