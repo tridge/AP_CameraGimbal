@@ -21,6 +21,10 @@ class Definitions(unittest.TestCase):
             with self.subTest(target=target):
                 root = ET.parse(ROOT / 'build/camera-definitions' / (target + '.xml')).getroot()
                 params = {p.get('name') for p in root.findall('parameters/parameter')}
+                lenses = 'WZT' if target in ('mt11', 'zt30') else 'Z' if target == 'zr10' else 'W'
+                self.assertEqual({p for p in params if p.startswith('CAL_')},
+                                 {f'CAL_{lens}_{field}' for lens in lenses
+                                  for field in ('ROLL','TILT','PAN','FOCAL','ID')})
                 self.assertEqual('REC_RESOLUTION' in params, target != 'rpi_libcam_caddx')
 
     def test_single_stream_target_has_no_sub_stream_settings(self):

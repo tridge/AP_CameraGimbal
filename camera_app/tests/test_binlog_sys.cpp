@@ -8,6 +8,7 @@ int main(int argc, char **argv)
     assert(argc == 2);
     struct ca_config config;
     ca_config_defaults(&config);
+    config.calibration[CA_CAL_WIDE].id = 16777217;
     assert(ca_binlog_init(argv[1]) == 0);
     assert(ca_binlog_start(&config));
     sleep(11);

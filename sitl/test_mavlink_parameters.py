@@ -233,6 +233,8 @@ def main():
     parser.add_argument("--build", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path)
     args = parser.parse_args()
+    EXPECTED.update(f"CAL_{lens}_{field}" for lens in ("WZT" if args.backend == "mt11" else "W")
+                    for field in ("ROLL", "TILT", "PAN", "FOCAL", "ID"))
     if args.backend != "mt11":
         EXPECTED.difference_update({"REC_CODEC", "OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT",
                                     "THERMAL_GAIN"})
@@ -304,6 +306,22 @@ def main():
                 values[message.param_id] = message
             assert set(values) == EXPECTED
             assert {m.param_index for m in values.values()} == set(range(len(EXPECTED)))
+            # Use the binary extension for IDs outside the exact range of classic PARAM_VALUE.
+            for cal_id in (2147483647, 0):
+                link.mav.param_ext_set_send(42,CAMERA,b'CAL_W_ID',cal_id.to_bytes(4,'little'),
+                                            M.MAV_PARAM_EXT_TYPE_INT32)
+                ack = receive(link,'PARAM_EXT_ACK',lambda m: m.param_id=='CAL_W_ID' and
+                              m.param_result!=M.PARAM_ACK_IN_PROGRESS)
+                assert ack.param_result==M.PARAM_ACK_ACCEPTED
+                link.mav.param_ext_request_read_send(42,CAMERA,b'CAL_W_ID',-1)
+                msg = receive(link,'PARAM_EXT_VALUE',lambda m: m.param_id=='CAL_W_ID')
+                assert int.from_bytes(msg._param_value_raw[:4],'little')==cal_id
+                if cal_id:
+                    link.mav.param_ext_set_send(42,CAMERA,b'CAL_W_PAN',(1).to_bytes(4,'little'),
+                                                M.MAV_PARAM_EXT_TYPE_INT32)
+                    msg = receive(link,'PARAM_EXT_VALUE',lambda m: m.param_id=='CAL_W_ID')
+                    assert int.from_bytes(msg._param_value_raw[:4],'little')==0
+                    assert write(link, "CAL_W_PAN", 0)==0
             for name, value in values.items():
                 assert read(link, "", index=value.param_index).param_id == name
             assert read(link, "VIDEO_MAIN_CODEC").param_value == (1 if args.backend == "mt11" else 0)  # exactly 16 bytes

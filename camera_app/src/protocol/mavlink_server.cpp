@@ -2373,8 +2373,8 @@ static uint8_t handle_gimbal_set_attitude(struct ca_mavlink_server *server,
     return MAV_RESULT_DENIED;
 }
 
-/* The camera component owns the shared camera/gimbal configuration. Values
- * are C-cast INT32 (all ranges fit exactly in a float), as used by ArduPilot.
+/* The camera component owns the shared camera/gimbal configuration.
+ * Classic PARAM uses C-cast INT32. PARAM_EXT preserves the full integer ID.
  * Keep running and saved settings separate for restart-only configuration. */
 static void refresh_parameters(struct ca_mavlink_server *server)
 {
@@ -2423,7 +2423,7 @@ static bool live_config_parameter(size_t index)
     return name && (!strncmp(name,"IMG_",4) || !strcmp(name,"PHOTO_SCOPE") ||
                     !strcmp(name,"RAW_STREAM_FPS") || !strcmp(name,"RAW_RECORD_FPS") ||
                     !strcmp(name,"LOG_DISARMED") || !strcmp(name,"REC_AUTOSTART") ||
-                    !strncmp(name,"SURV_",5) || !strcmp(name,"OSD_CROSS") || !strcmp(name,"OSD_RECORD") ||
+                    !strncmp(name,"CAL_",4) || !strncmp(name,"SURV_",5) || !strcmp(name,"OSD_CROSS") || !strcmp(name,"OSD_RECORD") ||
                     !strcmp(name,"MAV_POS_TARGET") || !strcmp(name,"TRACK_METHOD") || !strcmp(name,"THERMAL_PALETTE") || !strcmp(name,"THERMAL_HFOV_CD") || !strcmp(name,"OSD_THERMAL_FOV") ||
                     !strncmp(name,"DET_",4));
 #else
@@ -2503,12 +2503,16 @@ static bool video_format_parameter(size_t index)
         strcmp(name, "VIDEO_MAIN_CODEC") == 0 || strcmp(name, "VIDEO_SUB_CODEC") == 0;
 }
 
-static int apply_camera_config(struct ca_mavlink_server *server, size_t index, float value)
+static void send_ext_parameter(struct ca_mavlink_server *server, const struct route *route, size_t index);
+
+static int apply_camera_config(struct ca_mavlink_server *server, size_t index, double value)
 {
     struct ca_config previous = server->settings, next = previous;
     bool was_recording = ca_media_recording(server->media);
     bool was_tracking = server->target_location_active;
     if (ca_config_param_assign(&next, index, value) < 0) return -1;
+    const int id = ca_config_calibration_id_index(index);
+    const bool had_id = id >= 0 && ca_config_param_get(&server->parameters, id) != 0;
     if (apply_runtime_config(server, &next) < 0) {
         if (errno == EBUSY && was_recording && video_format_parameter(index)) {
             /* Match web saves: leave the active recording intact and let
@@ -2539,6 +2543,12 @@ static int apply_camera_config(struct ca_mavlink_server *server, size_t index, f
     }
     ca_binlog_parameter(ca_config_param_name(index),value,false);
     parameter_status(server, "Parameter applied and saved");
+    if (had_id && ca_config_param_get(&server->parameters, id) == 0) {
+        send_parameter(server, id);
+        const int ext_id = ca_camera_param_find(ca_config_param_name(id));
+        if (ext_id >= 0) send_ext_parameter(server, nullptr, ext_id);
+        ca_binlog_parameter(ca_config_param_name(id), 0, false);
+    }
     return 0;
 }
 
@@ -2596,7 +2606,7 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
     server->parameters=desired;
     struct ca_config next=server->settings;
     for(size_t i=0;i<ca_config_param_count();i++)if(live_config_parameter(i))
-        (void)ca_config_param_assign(&next,i,float(ca_config_param_get(&desired,i)));
+        (void)ca_config_param_assign(&next,i,ca_config_param_get(&desired,i));
     memcpy(next.timezone,desired.timezone,sizeof(next.timezone));
     next.vpn=desired.vpn;
     memcpy(next.video1_uri,desired.video1_uri,sizeof(next.video1_uri));
@@ -2627,7 +2637,7 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
     struct ca_config next = server->settings;
     for (size_t i = 0; i < ca_config_param_count(); i++) {
         if (live_config_parameter(i))
-            (void)ca_config_param_assign(&next, i, (float)ca_config_param_get(&desired, i));
+            (void)ca_config_param_assign(&next, i, ca_config_param_get(&desired, i));
     }
     memcpy(next.timezone, desired.timezone, sizeof(next.timezone));
     next.network_capture = desired.network_capture;
@@ -2721,7 +2731,8 @@ static uint8_t handle_parameter(struct ca_mavlink_server *server,
     if (message->msgid == MAVLINK_MSG_ID_PARAM_SET) {
         /* MAVProxy may send REAL32 even for an integer parameter. Validate
          * the numeric value without truncating fractional or non-finite input. */
-        if ((set.param_type != MAV_PARAM_TYPE_INT32 &&
+        if ((!strncmp(name,"CAL_",4) && strstr(name,"_ID") && set.param_value>=16777216) ||
+            (set.param_type != MAV_PARAM_TYPE_INT32 &&
              set.param_type != MAV_PARAM_TYPE_REAL32) ||
             (live_config_parameter((size_t)index) ?
                 apply_camera_config(server, (size_t)index, set.param_value) :
@@ -2740,7 +2751,7 @@ static uint8_t handle_parameter(struct ca_mavlink_server *server,
 
 /* Camera definition settings use binary little-endian PARAM_EXT values,
  * independently of the original C-cast PARAM_* configuration service. */
-static void ext_encode(char output[128], unsigned type, float value)
+static void ext_encode(char output[128], unsigned type, double value)
 {
     memset(output, 0, 128);
     if (type == MAV_PARAM_EXT_TYPE_UINT8) {
@@ -2748,12 +2759,12 @@ static void ext_encode(char output[128], unsigned type, float value)
         return;
     }
     uint32_t bits;
-    if (type == MAV_PARAM_EXT_TYPE_REAL32) memcpy(&bits, &value, sizeof(bits));
+    if (type == MAV_PARAM_EXT_TYPE_REAL32) { float real = value; memcpy(&bits, &real, sizeof(bits)); }
     else bits = (uint32_t)(int32_t)value;
     for (unsigned i = 0; i < 4; i++) output[i] = (char)(bits >> (8 * i));
 }
 
-static float ext_decode(const char input[128], unsigned type)
+static double ext_decode(const char input[128], unsigned type)
 {
     if (type == MAV_PARAM_EXT_TYPE_UINT8) return (float)(uint8_t)input[0];
     uint32_t bits = 0;
@@ -2765,11 +2776,11 @@ static float ext_decode(const char input[128], unsigned type)
     }
     int32_t value;
     memcpy(&value, &bits, sizeof(value));
-    return (float)value;
+    return value;
 }
 
 static bool camera_parameter_get(struct ca_mavlink_server *server,
-                                  const struct ca_camera_parameter *p, float *value)
+                                  const struct ca_camera_parameter *p, double *value)
 {
     uint8_t thermal;
     switch (p->operation) {
@@ -2777,7 +2788,7 @@ static bool camera_parameter_get(struct ca_mavlink_server *server,
     case CA_CAMERA_CONFIG:
         /* Format choices describe the saved configuration, including changes
          * waiting for a recording to finish, just as in the web UI. */
-        *value = (float)ca_config_param_get(video_format_parameter((size_t)p->config_index)
+        *value = ca_config_param_get(video_format_parameter((size_t)p->config_index)
             ? &server->parameters : &server->settings, (size_t)p->config_index);
         return true;
     case CA_CAMERA_ZOOM:
@@ -2840,7 +2851,7 @@ static void update_binlog(struct ca_mavlink_server *server, bool allow_stop)
         }
         for (size_t i=0;i<ca_camera_param_count() && i<128;i++) {
             struct ca_camera_parameter p;
-            float value;
+            double value;
             if (!ca_camera_param_info(i,&p) || p.operation==CA_CAMERA_CONFIG) continue;
             if (p.operation==CA_CAMERA_GAIN || p.operation==CA_CAMERA_PALETTE) {
                 uint8_t gain,palette;
@@ -2881,7 +2892,7 @@ static void update_binlog(struct ca_mavlink_server *server, bool allow_stop)
 }
 
 static int camera_parameter_set(struct ca_mavlink_server *server,
-                                 const struct ca_camera_parameter *p, float value)
+                                 const struct ca_camera_parameter *p, double value)
 {
     switch (p->operation) {
     case CA_CAMERA_MODE: return set_camera_mode(server,(unsigned)value)==MAV_RESULT_ACCEPTED ? 0 : -1;
@@ -2915,7 +2926,7 @@ static void send_ext_parameter(struct ca_mavlink_server *server,
                                  const struct route *route, size_t index)
 {
     struct ca_camera_parameter p;
-    float current;
+    double current;
     if (!ca_camera_param_info(index, &p) || !camera_parameter_get(server, &p, &current)) return;
     mavlink_param_ext_value_t value = {};
     value.param_count = (uint16_t)ca_camera_param_count();
@@ -2926,7 +2937,8 @@ static void send_ext_parameter(struct ca_mavlink_server *server,
     mavlink_message_t response;
     mavlink_msg_param_ext_value_encode_status(server->system_id, server->camera_component_id,
         &server->encode_status, &response, &value);
-    (void)send_message(server, route, &response);
+    if (route) (void)send_message(server, route, &response);
+    else broadcast_message(server, &response);
 }
 
 static uint8_t handle_ext_parameter(struct ca_mavlink_server *server,
@@ -2986,10 +2998,10 @@ static uint8_t handle_ext_parameter(struct ca_mavlink_server *server,
     ack.param_result = PARAM_ACK_VALUE_UNSUPPORTED;
     memcpy(ack.param_id, set.param_id, 16);
     ack.param_type = found ? (uint8_t)p.type : set.param_type;
-    float current = 0;
+    double current = 0;
     if (found) {
         (void)camera_parameter_get(server, &p, &current);
-        float requested = ext_decode(set.param_value, set.param_type);
+        double requested = ext_decode(set.param_value, set.param_type);
         if (set.param_type == p.type && ca_camera_param_valid(&p, requested)) {
             if (p.operation == CA_CAMERA_CONFIG) {
                 /* Pipeline reconfiguration can outlast the normal set timeout. */

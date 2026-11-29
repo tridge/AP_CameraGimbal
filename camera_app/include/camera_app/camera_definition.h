@@ -26,7 +26,7 @@ struct ca_camera_parameter {
     enum ca_camera_operation operation;
     /* MAV_PARAM_EXT_TYPE: UINT8=1 (boolean), INT32=6, REAL32=9. */
     unsigned type;
-    float initial, minimum, maximum;
+    double initial, minimum, maximum;
     const struct ca_config_option *options;
     size_t option_count;
     int config_index;
@@ -35,7 +35,7 @@ struct ca_camera_parameter {
 size_t ca_camera_param_count(void);
 int ca_camera_param_find(const char *name);
 bool ca_camera_param_info(size_t index, struct ca_camera_parameter *parameter);
-bool ca_camera_param_valid(const struct ca_camera_parameter *parameter, float value);
+bool ca_camera_param_valid(const struct ca_camera_parameter *parameter, double value);
 /* Caller owns the returned, NUL-terminated XML. No configuration values or
  * credentials are included: only target capabilities and factory defaults. */
 char *ca_camera_definition(size_t *length);
