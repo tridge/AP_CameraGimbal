@@ -114,6 +114,8 @@ jobs:
         run: |
           make -C web tests/test_string_buffer
           web/tests/test_string_buffer
+      - name: Test the C13 sensor web service
+        run: make -C web c13-sensors-test
       - name: Test configuration migration, IP addresses, routes and rollback
         run: |
           make -C camera_app timezone-test tests/test_config host

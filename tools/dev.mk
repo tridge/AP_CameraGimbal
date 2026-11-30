@@ -618,3 +618,58 @@ mt11_tools: _mt11_tools
 gaussian-splat-test:
 	python3 tests/test_gaussian_splat.py
 	python3 tests/test_telemetry_trim.py
+# Standalone C13 bench tools run from tmpfs on the stock ARM Linux image.
+C13_PROBE_CC ?= arm-linux-gnueabihf-gcc
+.PHONY: c13-probes
+c13-probes: build/c13/c13_gimbal_test build/c13/c13_video_test
+
+build/c13/c13_%_test: tools/c13_%_test.c
+	@mkdir -p $(@D)
+	$(C13_PROBE_CC) $(CFLAGS) -Os -Wall -Wextra -Werror -static -s -o $@ $<
+
+C13_UCLIBC_PREFIX ?= $(ZR10_CROSS_COMPILE)
+C13_PNG_HEADERS ?= /usr/include/libpng16
+.PHONY: c13-sensor-web
+.PHONY: c13-toolchain-check
+c13-toolchain-check:
+ifeq ($(C13_UCLIBC_PREFIX),$(ARMV7_UCLIBC_PREFIX))
+	@command -v "$(C13_UCLIBC_PREFIX)gcc" >/dev/null || tools/bootstrap_zr10_toolchain.sh
+endif
+	@command -v "$(C13_UCLIBC_PREFIX)gcc" >/dev/null || { echo "C13 ARMv7 uClibc compiler missing: $(C13_UCLIBC_PREFIX)gcc" >&2; exit 1; }
+
+build/c13/c13-sensor-web build/c13/c13-temperatures build/c13/c13-thermal-frame: | c13-toolchain-check
+c13-sensor-web: build/c13/c13-sensor-web build/c13/c13-temperatures build/c13/c13-thermal-frame
+
+build/c13/c13-sensor-web: web/c13/sensors.cpp tools/dev.mk web/APC_HTTPRequest.h web/APC_HTTPResponse.h web/APC_StringBuffer.h
+	@mkdir -p $(@D)
+	$(C13_UCLIBC_PREFIX)g++ -std=gnu++17 -Os -Wall -Wextra -Werror -fno-exceptions -fno-rtti -s -o $@ $<
+
+build/c13/c13-temperatures: camera_app/src/backends/c13/temperatures.c tools/dev.mk
+	@mkdir -p $(@D)
+	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
+
+build/c13/c13-thermal-frame: camera_app/src/backends/c13/thermal_frame.c tools/dev.mk
+	@mkdir -p $(@D)
+	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -idirafter $(C13_PNG_HEADERS) -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
+
+.PHONY: c13-web
+c13-web: _generated | c13-toolchain-check
+	$(MAKE) -C web c13-web CROSS_COMPILE="$(if $(findstring /,$(C13_UCLIBC_PREFIX)),$(abspath $(C13_UCLIBC_PREFIX)),$(C13_UCLIBC_PREFIX))"
+	mkdir -p build/c13
+	cp web/c13-web build/c13/
+
+# Native camera-app uses the same Rockit SONAME as the installed camera runtime.
+.PHONY: c13-camera-app
+c13-camera-app: _generated | c13-toolchain-check
+	python3 tools/bootstrap_c13_rockit.py build/c13/rockit
+	$(MAKE) -C camera_app CAMERA_BACKEND=c13 CROSS_COMPILE="$(if $(findstring /,$(C13_UCLIBC_PREFIX)),$(abspath $(C13_UCLIBC_PREFIX)),$(C13_UCLIBC_PREFIX))"
+	mkdir -p build/c13
+	$(C13_UCLIBC_PREFIX)strip -o build/c13/camera-app camera_app/build/c13/camera-app
+
+.PHONY: c13-ssh
+c13-ssh: c13-toolchain-check
+	+tools/build_c13_ssh.sh build/c13 "$(if $(findstring /,$(C13_UCLIBC_PREFIX)),$(abspath $(C13_UCLIBC_PREFIX)),$(C13_UCLIBC_PREFIX))"
+
+build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
+	@mkdir -p $(@D)
+	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl

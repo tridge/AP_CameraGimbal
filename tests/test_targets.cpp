@@ -30,7 +30,7 @@ int main(void)
     const APC_Camera &camera = APC_Camera::get_singleton();
     assert(camera.num_lenses() == APCAM_NUM_LENSES);
     assert(camera.num_streams() == APCAM_NUM_STREAMS);
-    assert(camera.has_thermal() == bool(APCAM_HAVE_THERMAL));
+    assert(camera.has_thermal() == bool(APCAM_HAVE_THERMAL || APCAM_HAVE_THERMAL_VIDEO));
     assert(camera.has_zoom() == bool(APCAM_HAVE_ZOOM));
     assert(camera.lens(camera.num_lenses()) == nullptr);
     assert(camera.stream_lens_mask(camera.num_streams()) == 0);
@@ -123,6 +123,9 @@ int main(void)
     assert(ca_video_vfov(NAN, 1920, 1080) == 0);
     assert(ca_video_vfov(71.532165f, 0, 1080) == 0);
     assert(ca_video_vfov(71.532165f, 1920, 0) == 0);
+#elif APCAM_TARGET == APCAM_TARGET_C13
+    near(ca_lens1_hfov(1), 77.4f);
+    assert(!camera.has_zoom() && camera.num_streams() == 2);
 #else
     near(ca_lens1_hfov(1), 88);
     assert(ca_lens1_hfov(2) > 51 && ca_lens1_hfov(2) < 52);

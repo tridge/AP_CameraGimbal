@@ -7,7 +7,7 @@ include tools/build.mk
 # Only these are offered by tab completion. Internal steps start with '_';
 # tests, probes and other developer targets are in tools/dev.mk.
 CAMERA_TARGETS := a8 c11 mt11 zr10 zt30 z1mini
-PUBLIC_TARGETS := help $(CAMERA_TARGETS) rpi_libcam_caddx release dependencies clean \
+PUBLIC_TARGETS := help c13 $(CAMERA_TARGETS) rpi_libcam_caddx release dependencies clean \
 	sitl sitl-run sitl-test sitl-kill
 .PHONY: $(PUBLIC_TARGETS)
 
@@ -85,6 +85,7 @@ help:
 	@echo 'Camera firmware, written to build/ (the same files as "make release"):'
 	@echo '  make a8 | mt11 | zr10 | zt30 | z1mini'
 	@echo '  make c11                C11 microSD/web update.zip'
+	@echo '  make c13                C13 application package for web updates (HW 1.0.0)'
 	@echo '  make rpi_libcam_caddx   native Raspberry Pi build'
 	@echo '  make release            all cameras, into $(RELEASE_ROOT)/<version>/'
 	@echo 'Simulators, CAMERA=mt11|a8|zr10|z1mini|zt30|c11 (default mt11):'
@@ -316,7 +317,8 @@ clean:
 	rm -rf $(SITL_BUILD) $(A8_SITL_BUILD) $(ZR10_SITL_BUILD) $(Z1MINI_SITL_BUILD)
 
 # ZR10 application bundle: SD-based installation, no partition image.
-ZR10_CROSS_COMPILE ?= $(CURDIR)/build/zr10-deps/armv7-eabihf--uclibc--stable-2018.11-1/bin/arm-linux-
+ARMV7_UCLIBC_PREFIX := $(CURDIR)/build/zr10-deps/armv7-eabihf--uclibc--stable-2018.11-1/bin/arm-linux-
+ZR10_CROSS_COMPILE ?= $(ARMV7_UCLIBC_PREFIX)
 ZR10_WEB_PASSWORD ?= ardupilot
 ZR10_BUILD_HASH := $(MT11_GIT_HASH)$(shell git diff --quiet HEAD -- || printf -- -dirty)
 ZR10_PACKAGE_OUT ?= build/ZR10_APP_ArduPilot_$(MT11_VERSION)_$(ZR10_BUILD_HASH).tar.gz
@@ -537,3 +539,7 @@ $(C11_LIBDIR)/libhdal.so $(C11_LIBDIR)/libvendor_isp.so: $(C11_ROOTFS)
 build/c11/c11-unpack: tools/c11_unpack.cpp include/apcam/c11_bundle.h
 	mkdir -p $(@D)
 	$(C11_CROSS_COMPILE)g++ -std=c++11 -Os -Wall -Wextra -Werror -static-libstdc++ -static-libgcc -ffunction-sections -fdata-sections -Wl,--gc-sections -s $< -o $@
+
+c13:
+	$(MAKE) -f tools/dev.mk c13-sensor-web c13-web c13-camera-app c13-ssh build/c13/c13-overlay
+	python3 tools/build_c13_overlay.py --output build/c13/C13-hw1.0.0-app.c13

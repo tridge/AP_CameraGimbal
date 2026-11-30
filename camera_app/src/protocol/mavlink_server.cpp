@@ -1077,7 +1077,11 @@ static void send_camera_fov(struct ca_mavlink_server *server, const struct route
     ca_video_resolution_size(server->settings.main_resolution, &width, &height);
 #if APCAM_HAVE_THERMAL_VIDEO
     // Use the native thermal sensor aspect, before encoder stretching/padding.
+#if APCAM_LENS2_TYPE == APCAM_LENS_TYPE_THERMAL
+    if (thermal) { width = APCAM_LENS2_WIDTH; height = APCAM_LENS2_HEIGHT; }
+#else
     if (thermal) { width = APCAM_LENS3_WIDTH; height = APCAM_LENS3_HEIGHT; }
+#endif
 #endif
 #if APCAM_TARGET == APCAM_TARGET_C11
     const float ratio = ca_media_zoom(server->media);

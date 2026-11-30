@@ -311,7 +311,7 @@ static void usage(const char *program)
     ca_log("Usage: %s [--backend " APCAM_NAME "] [--uart DEVICE|udp://IPv4:PORT|tcp://IPv4:PORT] [--port PORT] "
            "[--config PATH]", program);
 #else
-    ca_log("Usage: %s [--backend mt11|a8|zr10|zt30|z1mini|c11] [--uart DEVICE|udp://IPv4:PORT] [--port PORT] "
+    ca_log("Usage: %s [--backend mt11|a8|zr10|zt30|z1mini|c11|c13] [--uart DEVICE|udp://IPv4:PORT] [--port PORT] "
            "[--config PATH]", program);
 #endif
 }
@@ -428,9 +428,9 @@ int APC_CameraApp::run(int argc, char **argv)
     if (ca_xfrobot_server_open(&_xfrobot, port, app_config.orientation == CA_MOUNT_INVERTED) < 0) return result;
 #endif
     const char *record_root = environment_string("CAMERA_APP_RECORD_ROOT",
-                                                 "/mnt/DCIM/record");
+                                                 APCAM_MEDIA_ROOT "/DCIM/record");
     const char *capture_root = environment_string("CAMERA_APP_CAPTURE_ROOT",
-                                                  "/mnt/DCIM/capture");
+                                                  APCAM_MEDIA_ROOT "/DCIM/capture");
     const char *log_root = environment_string("CAMERA_APP_LOG_ROOT", APCAM_LOG_ROOT);
 #ifdef CAMERA_APP_SITL
     /* Keep isolated tests/portable installs off the host /mnt filesystem. */
@@ -547,7 +547,7 @@ int APC_CameraApp::run(int argc, char **argv)
         ca_log("cannot open backend %s: %s", backend_name, strerror(errno));
         return result;
     }
-#ifdef CAMERA_APP_ZT30_DEV
+#if defined(CAMERA_APP_ZT30_DEV) || APCAM_TARGET == APCAM_TARGET_C13
     // One-shot photos can wait for hardware/storage. Stop the sole UART
     // owner first, so no nonzero rate depends on a blocked main-loop timer.
     ca_media_set_photo_prepare(_media,[](void *opaque) {
@@ -728,6 +728,9 @@ APC_CameraApp::~APC_CameraApp()
     ca_media_tracking_stop(_media);
 #if APCAM_HAVE_SIYI
     ca_unigcs_close(_unigcs);
+#endif
+#if APCAM_TARGET == APCAM_TARGET_C13
+    ca_media_set_photo_prepare(_media, nullptr, nullptr);
 #endif
     ca_backend_close(_backend);
     ca_media_close(_media);

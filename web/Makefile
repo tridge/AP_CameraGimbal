@@ -172,7 +172,7 @@ test: zt30-parameters-test tests/test_zt30_process $(HOST_TEST) $(A8_HOST_CHECK)
 	node tests/test_recording.js webroot/recording.js
 
 clean:
-	rm -f tests/test_zt30_process tests/test_string_buffer tests/test_webroot mt11-web a8-web zr10-web z1mini-web c11-web rpi_libcam_caddx-web zt30-web zt30-dev-web $(HOST_TEST) $(A8_HOST_CHECK) $(RPI_HOST_CHECK)
+	rm -f tests/test_zt30_process tests/test_string_buffer tests/test_webroot mt11-web a8-web zr10-web z1mini-web c11-web c13-web rpi_libcam_caddx-web zt30-web zt30-dev-web $(HOST_TEST) $(A8_HOST_CHECK) $(RPI_HOST_CHECK)
 	rm -rf tests/runtime tests/rpi-runtime build
 
 ZR10_CROSS_COMPILE ?= $(abspath ../build/zr10-deps/armv7-eabihf--uclibc--stable-2018.11-1/bin/arm-linux-)
@@ -234,6 +234,10 @@ c11-web: mt11-web.cpp ../include/apcam/c11_bundle.h gcu_manifest.h z1mini_mavlin
 	$(call progress,Linking $@)
 	$(C11_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -Wno-unused-function -DAPCAM_TARGET=APCAM_TARGET_C11 -D_FILE_OFFSET_BITS=64 -I$(C11_MAVLINK) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter %.cpp,$^) -lm
 
+.PHONY: c13-sensors-test
+c13-sensors-test:
+	python3 c13/test_sensors.py
+
 C11_TEST_ROOT := $(CURDIR)/build/c11-test
 .PHONY: c11-capture-test
 c11-capture-test: build/c11-web-host
@@ -274,3 +278,7 @@ rpi-web-test: $(RPI_HOST_CHECK)
 	python3 tests/test_rpi_parameters.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	node tests/test_video_uri.js webroot/parameters.js
 	node tests/test_upload_service_ui.js webroot/parameters.js
+
+# C13 uses the factory uClibc runtime and the shared webroot.
+c13-web: mt11-web.cpp c13/upgrade.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) z1mini_mavlink.h ../camera_app/build/mavlink/all/include/all/mavlink.h Makefile
+	$(CXX) $(WEB_CXXFLAGS) -Os -DAPCAM_TARGET=APCAM_TARGET_C13 -I../include -isystem ../camera_app/build/mavlink/all/include -s -o $@ $< -lm

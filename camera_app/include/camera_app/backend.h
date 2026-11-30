@@ -30,8 +30,8 @@ typedef int (*ca_thermal_palette_set_fn)(void *opaque, uint8_t palette);
 typedef int (*ca_inverted_set_fn)(void *opaque, bool inverted);
 
 struct ca_backend;
-#ifdef CAMERA_APP_ZT30_DEV
-// Stop both lens and gimbal on the UART before a synchronous photo operation.
+#if defined(CAMERA_APP_ZT30_DEV) || APCAM_TARGET == APCAM_TARGET_C13
+// Stop motion on the UART before a synchronous photo operation.
 int ca_backend_prepare_photo(struct ca_backend *backend);
 #endif
 struct ca_private_frame;

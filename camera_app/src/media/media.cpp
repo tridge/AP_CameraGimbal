@@ -499,6 +499,12 @@ int APC_Media::set_recording(bool active)
     _autorecord_pending=false;
     REQUIRE_IMPL;
     bool previous=_backend->recording();
+#if APCAM_TARGET == APCAM_TARGET_C13
+    // Finalizing both MP4 files can block the loop that expires gimbal rates.
+    // A gimbal link fault must not keep the files open.
+    if (previous && !active && _photo_prepare && _photo_prepare(_photo_opaque) < 0)
+        ca_log("gimbal stop before recording stop failed: %s", strerror(errno));
+#endif
     struct ca_log_vid r={.time_us=ca_binlog_time_us(),.active=active};
     const char *path=_backend->recording_path();
     if (path) snprintf(r.path,sizeof(r.path),"%s",path);

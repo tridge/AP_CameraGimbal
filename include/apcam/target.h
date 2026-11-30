@@ -6,6 +6,8 @@
 #endif
 #if APCAM_TARGET == APCAM_TARGET_MT11
 #include "target_mt11.h"
+#elif APCAM_TARGET == APCAM_TARGET_C13
+#include "target_c13.h"
 #elif APCAM_TARGET == APCAM_TARGET_ZT30
 #include "target_zt30.h"
 #elif APCAM_TARGET == APCAM_TARGET_A8
@@ -89,6 +91,9 @@
 /* Targets whose gimbal link can be set in the configuration (RPi only) set this to 1. */
 #ifndef APCAM_HAVE_UART_DEVICE_OVERRIDE
 #define APCAM_HAVE_UART_DEVICE_OVERRIDE 0
+#endif
+#ifndef APCAM_MEDIA_ROOT
+#define APCAM_MEDIA_ROOT "/mnt"
 #endif
 #ifndef APCAM_LOG_ROOT
 #define APCAM_LOG_ROOT "/mnt/logs"
