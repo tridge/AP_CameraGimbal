@@ -33,8 +33,8 @@ int ca_mp4_close(struct ca_mp4 *writer);
  * invoked synchronously and must consume the complete buffer before returning.
  */
 int ca_fmp4_open(struct ca_fmp4 **writer, unsigned width, unsigned height,
-                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque);
-int ca_fmp4_write_h264(struct ca_fmp4 *writer, const uint8_t *annex_b,
+                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque, bool hevc = false);
+int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
                        size_t length, uint64_t pts, bool key_frame, float hfov_deg);
 int ca_fmp4_close(struct ca_fmp4 *writer);
 
