@@ -21,12 +21,13 @@
       String(Math.floor(seconds / 60) % 60).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
   };
   function message(text) { status.textContent = text || ''; }
-  function failure(error, text = root.dataset.error) {
+  function failure(error, unsupported = false) {
     if (closed) return;
     console.error('Recording playback:', error);
     generation++; lookup?.abort(); pendingTime = null; pendingPlay = false; seeking = false;
-    destroy(); playButton.disabled = true; seek.disabled = true;
-    message(text);
+    destroy(); playButton.disabled = true;
+    if (unsupported) seek.disabled = true;
+    message(unsupported ? root.dataset.hevcUnavailable : root.dataset.error);
   }
   function startPlayback() {
     const owner = player;
@@ -247,7 +248,7 @@
         if (player !== next) return;
         const unsupported = file.hevc && (detail === mpegts.ErrorDetails.MEDIA_CODEC_UNSUPPORTED ||
           (detail === mpegts.ErrorDetails.MEDIA_MSE_ERROR && info?.code === DOMException.NOT_SUPPORTED_ERR));
-        failure(new Error(`${type}: ${detail}: ${JSON.stringify(info)}`), unsupported ? root.dataset.hevcUnavailable : undefined);
+        failure(new Error(`${type}: ${detail}: ${JSON.stringify(info)}`), unsupported);
       });
       next.attachMediaElement(video); next.load();
       playButton.disabled = false;
@@ -296,7 +297,7 @@
     const seconds = Math.min(file.duration - 0.01, Number(seek.value)), resume = seeking ? pendingPlay : !video.paused;
     drag = false;
     const local = seconds - windowStart;
-    for (let i = 0; !seeking && i < video.buffered.length; i++) {
+    for (let i = 0; player && !seeking && i < video.buffered.length; i++) {
       if (local >= video.buffered.start(i) && local < video.buffered.end(i)) { video.currentTime = local; message(''); update(); return; }
     }
     load(seconds, resume);

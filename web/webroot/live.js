@@ -21,6 +21,13 @@
   const attitudeStatus = document.getElementById('attitude-status');
   if (!script || !video || !stream || !status || !enable || !controlStatus || !rate || !rateValue || !zoom || !zoomValue || !attitudeDial || !attitudeWorld || !attitudeHeading || !attitudeRoll || !attitudePitch || !attitudeYaw || !attitudeRollRate || !attitudePitchRate || !attitudeYawRate || !attitudeStatus) return;
   let retry = null;
+  let paused = false;
+  // Source replacements must preserve a pause made with the native controls.
+  video.autoplay = false;
+  video.addEventListener('pause', () => {
+    if (video.paused && !video.ended && !video.error) paused = true;
+  });
+  video.addEventListener('play', () => { if (!video.paused) paused = false; });
   let startedAt = 0;
   let worker, capture;
   // fetched once per page: the server sends every asset with no-store
@@ -43,6 +50,7 @@
     const failed = (detail, native) => {
       if (worker !== current) return;
       const shown = native ? nativeDetail : detail;
+      if (capture && video.paused) paused = true;
       stopSoftware();
       reconnect(L.liveUnavailable + shown);
     };
@@ -59,7 +67,7 @@
       if (!capture) {
         capture = canvas.captureStream();
         video.srcObject = capture;
-        video.play().catch(() => {});
+        if (!paused) video.play().catch(() => {});
       }
       current.postMessage('displayed');
     };
@@ -82,7 +90,8 @@
     const rtsp = document.getElementById('live-rtsp');
     rtsp.textContent = 'rtsp://' + location.hostname + ':' + rtsp.dataset.port + path;
     video.src = '/live' + path + '.mp4?start=' + Date.now();
-    video.load(); video.play().catch(() => {});
+    video.load();
+    if (!paused) video.play().catch(() => {});
   };
   const reconnect = message => {
     status.textContent = message + L.retrying;
