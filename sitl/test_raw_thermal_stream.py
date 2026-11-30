@@ -158,7 +158,7 @@ def main():
     print('Artifacts:', root, flush=True)
     gp, mp, rp, raw = port(socket.SOCK_DGRAM), port(), port(), port()
     config = root/'camera.ini'
-    config.write_text('[mavlink]\nsystem_id=0\n[recording]\nautorecord=false\n')
+    config.write_text('[mavlink]\nsystem_id=0\n[stream.main]\ncodec=h264\n[recording]\nautorecord=false\n')
     env = dict(os.environ, CAMERA_APP_BACKEND='mt11', CAMERA_APP_UART=f'udp://127.0.0.1:{gp}',
         CAMERA_APP_PORT=str(port()), CAMERA_APP_RTSP_PORT=str(rp),
         CAMERA_APP_RAW_THERMAL_PORT=str(raw),

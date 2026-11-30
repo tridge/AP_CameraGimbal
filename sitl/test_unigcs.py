@@ -381,6 +381,7 @@ def main():
                     pass
                 for cmd in (0xa0,0xb4,0xc2):
                     assert c.request(cmd,dest=0x2e,link=0x11)
+                assert c.request(0x83,b'\x00')[0:2] == bytes((0, 2 if args.backend == 'mt11' else 1))
                 assert c.request(0x83,b'\x01')[0:2] == bytes((1, 2 if args.video_codec == 'h265' else 1))
                 assert c.request(0xd5,b'\x03') == b'\x03\x00\x00\x00'
                 assert c.request(0xc6,b'\x01') == b'\x01'
@@ -446,6 +447,8 @@ def main():
                 if thermal:
                     assert c.request(0x93,b'\x02\x00') == b'\x02\x00'
                     assert c.request(0x92) == b'\x02\x00'
+                    assert c.request(0x83,b'\x01')[1] == (2 if args.video_codec == 'h265' else 1)
+                    assert c.request(0x83,b'\x02')[1] == 1
                     assert public_request(public,3,0x10) == b'\x02\x00'
                 assert c.request(0x81,b'\x01') == b'\x01\x01'
                 assert c.request(0x80)[0] == 1

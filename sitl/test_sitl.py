@@ -2,6 +2,7 @@
 """End-to-end smoke test for an AP_CameraGimbal SITL camera and web UI."""
 
 import argparse
+import configparser
 import base64
 import json
 import os
@@ -311,10 +312,13 @@ def main():
                 raise AssertionError(f"camera-app exited {camera.returncode}")
             time.sleep(0.02)
         assert ready.exists(), "camera-app did not become ready"
-        verify_rtsp_video(rtsp_port, "video1", expected_sizes[0])
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(runtime / "app/camera.ini")
+        main_codec = config.get("stream.main", "codec", fallback="h265" if args.backend == "mt11" else "h264")
+        verify_rtsp_video(rtsp_port, "video1", expected_sizes[0], main_codec)
         verify_rtsp_video(rtsp_port, "video2", expected_sizes[1])
         # the default [stream.main] alias serves the vendor path too
-        verify_rtsp_video(rtsp_port, "main.264", expected_sizes[0])
+        verify_rtsp_video(rtsp_port, "main.264", expected_sizes[0], main_codec)
 
         client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         client.connect(("127.0.0.1", camera_port))

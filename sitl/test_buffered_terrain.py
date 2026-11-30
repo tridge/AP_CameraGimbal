@@ -43,7 +43,7 @@ def main():
         renderer = root / 'renderer.py'
         renderer.write_text(RENDERER)
         config = root / 'camera.ini'
-        config.write_text('[mavlink]\nsystem_id=42\n')
+        config.write_text('[mavlink]\nsystem_id=42\n[stream.main]\ncodec=h264\n')
         camera_ready = root / 'camera.ready'
         rtsp_port = port()
         gimbal_port = port(socket.SOCK_DGRAM)

@@ -390,7 +390,7 @@ def run(backend, directory, codec, mavproxy=None):
             assert len(recordings) == int(SITL_TARGETS[backend]['num_recording_channels']), recordings
             assert not list((directory/'record').rglob('*.mp4'))
             for path in recordings:
-                check_file(path)
+                check_file(path, "hevc" if backend == "mt11" else "h264")
                 if mavproxy:
                     check_mavvidplay(path)
             # Saving a new format leaves the running mode and its endpoints
