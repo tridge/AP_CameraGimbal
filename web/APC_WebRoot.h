@@ -40,7 +40,7 @@ public:
     }
     static uint64_t asset_limit(const char *name)
     {
-        return strcmp(name, "mpegts.js") == 0 ? 512U * 1024U : 256U * 1024U;
+        return (!strcmp(name, "mpegts.js") || !strcmp(name, "hevc-codec.wasm.gz")) ? 512U * 1024U : 256U * 1024U;
     }
     bool available() const
     {
@@ -49,7 +49,7 @@ public:
         if (directory < 0) return false;
         bool ok = true;
         for (const char *name : apcam_web_assets) {
-            int fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+            int fd = openat(directory, storage_name(name), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
             struct stat st {};
             ok = fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
                  st.st_size > 0 && uint64_t(st.st_size) <= asset_limit(name);
@@ -59,13 +59,22 @@ public:
         close(directory);
         return ok;
     }
+    static const char *storage_name(const char *name)
+    {
+#if defined(APCAM_TARGET_ZT30) && APCAM_TARGET == APCAM_TARGET_ZT30 && !defined(MT11_WEB_SITL)
+        for (const auto &alias : apcam_zt30_web_aliases) {
+            if (alias.name && !strcmp(alias.name, name)) return alias.storage;
+        }
+#endif
+        return name;
+    }
     void set_path(const char *path) { _path = path; }
     bool append(APC_StringBuffer &output, const char *name) const
     {
         if (!known_asset(name) || !_path) { output.invalidate(); return false; }
         int directory = open(_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
         if (directory < 0) { output.invalidate(); return false; }
-        int fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        int fd = openat(directory, storage_name(name), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
         close(directory);
         if (fd < 0) { output.invalidate(); return false; }
         struct stat st {};

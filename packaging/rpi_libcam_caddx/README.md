@@ -72,6 +72,7 @@ The binaries are `camera_app/build/rpi_libcam_caddx/camera-app` and
 sudo install -m 755 camera_app/build/rpi_libcam_caddx/camera-app /usr/local/bin/ap-camera-app
 sudo install -m 755 web/rpi_libcam_caddx-web /usr/local/bin/ap-camera-web
 sudo install -D -m 644 -t /usr/local/share/ap_cameragimbal/webroot web/webroot/*.*
+sudo cp -R web/webroot/licenses /usr/local/share/ap_cameragimbal/webroot/
 sudo install -D -m 644 packaging/rpi_libcam_caddx/camera.ini /etc/ap_cameragimbal/camera.ini
 sudo install -m 644 packaging/rpi_libcam_caddx/ap-cameragimbal.service \
     packaging/rpi_libcam_caddx/ap-cameragimbal-web.service /etc/systemd/system/

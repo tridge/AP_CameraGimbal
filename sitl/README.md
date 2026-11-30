@@ -637,7 +637,11 @@ configuration in `build/h265-view/runtime` uses H.265 on the main stream and
 H.264 on the secondary. Later launches preserve edits made in the web UI.
 
 Open <http://127.0.0.1:18081/live> (admin / ardupilot). Compare both streams
-using the selector. The main stream exercises the browser's native HEVC decoder.
+using the selector. The main stream exercises native HEVC or the automatic HEVC WASM fallback.
 Expand **View outside the browser** below the video to get the selected stream’s
 RTSP address for VLC. Run `python3 sitl/test_h265_view.py` in a second
 terminal to check decoded frames on both HTTP streams and the main RTSP stream.
+
+With the viewer’s Playwright dependencies installed, run
+`node web/tests/test_live_hevc.cjs` to verify the fallback and switching back
+to native H.264 playback. Set `CHROME` to choose a Chromium executable.

@@ -80,7 +80,7 @@ AP = {'camera-app': b'#!/bin/sh\necho new camera\n', 'z1mini-web': b'#!/bin/sh\n
 # Tiny stand-ins keep extraction-budget fault tests bounded while covering
 # installation of every asset required to leave recovery mode.
 for asset in (WEB / 'webroot').iterdir():
-    if asset.is_file():
+    if asset.is_file() and not asset.name.startswith('hevc-'):
         AP.setdefault('webroot/' + asset.name, b'x')
 IPC = {'run.sh': b'#!/bin/sh\n./camera_gcu.sh &\n', 'camera_gcu.sh': b'#!/bin/sh\n'}
 
@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory(prefix='z1mini-upgrade-test-') as directory:
             assert request('/upgrade', b'x', headers | {'X-Firmware-Name': bad})[0] == 400, bad
         assert request('/upgrade', b'x', headers | {'X-CSRF-Token': 'no'})[0] == 403
         assert request('/upgrade', b'x', headers | {'Content-Type': 'text/plain'})[0] == 415
-        good = package(AP, IPC, manifest=json.dumps({
+        good = package(AP | {'webroot/new-widget.wasm.gz': b'future asset'}, IPC, manifest=json.dumps({
             'target': 'xfrobot-z1mini', 'vendor_isp_required': False,
             'metadata': {'vendor_isp_required': True, 'values': [None, -1.25e2, 'escaped " quote']},
         }, separators=(',', ':')).encode())
@@ -229,7 +229,8 @@ with tempfile.TemporaryDirectory(prefix='z1mini-upgrade-test-') as directory:
             'other target': package(AP, IPC, manifest=b'{"target": "xfrobot-other"}\n'),
             'needs vendor isp': package(AP, IPC, manifest=b'{"target": "xfrobot-z1mini", "vendor_isp_required": true}\n'),
             'unlisted extra file': package(AP | {'unlisted.bin': b'payload'}, IPC),
-            'unlisted web asset': package(AP | {'webroot/unknown.js': b'payload'}, IPC),
+            'nested web asset': package(AP | {'webroot/nested/script.js': b'payload'}, IPC),
+            'hidden web asset': package(AP | {'webroot/.config': b'payload'}, IPC),
             'dot path': raw_zip({'gcu/ap/..': b'x'}),
             'underdeclared extracted size exceeds remaining budget': lie_about_uncompressed_size(
                 package(AP | {'camera-app': b'a' * 1200, 'z1mini-web': b'b' * 1200}, IPC),
@@ -287,6 +288,9 @@ with tempfile.TemporaryDirectory(prefix='z1mini-upgrade-test-') as directory:
         assert ((gcu / 'ap').stat().st_mode & 0o777) == 0o755
         assert ((gcu / 'ipc').stat().st_mode & 0o777) == 0o755
         assert ((gcu / 'ap/README.md').stat().st_mode & 0o777) == 0o644
+        assert (gcu / 'ap/webroot/new-widget.wasm.gz').read_bytes() == b'future asset'
+        assert ((gcu / 'ap/webroot/new-widget.wasm.gz').stat().st_mode & 0o777) == 0o644
+        assert request('/new-widget.wasm.gz')[0] == 404
         assert (gcu / 'ap/webroot/head.html').read_bytes() == AP['webroot/head.html']
         assert (gcu / 'ap/webroot/style.css').read_bytes() == AP['webroot/style.css']
         assert ((gcu / 'ap/webroot/head.html').stat().st_mode & 0o777) == 0o644
