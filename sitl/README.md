@@ -455,10 +455,10 @@ directory; `sitl/test_video_telemetry.py --output PATH` chooses its location.
 SITL recording now writes real MP4 files from its video fixtures (both MT11
 streams; the main A8 stream). The first recorded frame is a keyframe.
 Recordings use the configured recording resolution and, on MT11, 1280x720 thermal.
-A separate H.264 encoder is enabled when the RGB stream resolution or codec
-differs from recording. H.265 fixtures and H.265 RGB streams can be recorded
-through this encoder as H.264, with the same current image adjustments.
-Hardware continues to use its dedicated H.264 recording channels.
+A separate encoder in the recording codec (`REC_CODEC`, H.265 by default on
+MT11) is enabled when the RGB stream resolution or codec differs from
+recording, with the same current image adjustments. Hardware uses its
+dedicated recording channels in the same codec.
 
 `make -f tools/dev.mk recording-recovery-test` runs the real MP4 writer and Files HTTP endpoint
 in an isolated runtime. It downloads before close, checks growing immutable
@@ -538,9 +538,10 @@ render queue contributes up to three frames of delay; the viewer adds its own.
 - Recording policy, recording resolution and stream resolutions/codecs use the
   existing live configuration path. Resolution/codec changes rebuild the media
   pipeline; clients reconnect, and changes remain rejected while recording.
-  Both software sources support H.264 and H.265 RGB streams, with H.264 recording.
-  Thermal stays H.264. Swapping RGB and thermal also reconnects RTSP clients
-  when the two sources use different codecs, so the advertised codec stays correct.
+  Both software sources support H.264 and H.265. RGB and thermal recordings use
+  the configured recording codec. On MT11, swapping RGB and thermal keeps RTSP
+  clients connected. Each URL keeps its encoder's codec, so thermal on
+  `/video1` uses the main codec.
 - Still captures use the current processed scene at stream resolution, including
   each requested MT11 lens and thermal palette. Photo scope selects thermal only
   or all lenses. Single-lens cameras produce one JPEG; Z1-Mini has no photo control.

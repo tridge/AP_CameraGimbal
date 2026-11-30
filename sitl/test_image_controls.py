@@ -233,7 +233,7 @@ def integration(backend):
                         '-t', '0.2', '-r', '20', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
                         str(root / 'source.mp4')], check=True)
         config = root / 'camera.ini'
-        config.write_text('[video]\ntelemetry=apcg\n[logging]\ndisarmed=true\n[mavlink]\nsystem_id=42\n[stream.main]\nresolution=' +
+        config.write_text('[video]\ntelemetry=apcg\n[logging]\ndisarmed=true\n[mavlink]\nsystem_id=42\n[stream.main]\ncodec=h264\nresolution=' +
                           ('1920x1080\n' if backend == 'z1mini' else '1280x720\n'))
         gp, tcp, rtsp = port(), port(), port()
         env = dict(os.environ, CAMERA_APP_CONFIG=str(config), CAMERA_APP_BACKEND=backend,
@@ -383,15 +383,13 @@ def integration(backend):
                     thermal.close()
                     thermal = None
                     write(link, definition, 'VIDEO_MAIN_CODEC', 1)
-                    # Explicit mixed codecs: thermal now honours its configured
-                    # codec, so requesting H.265 for both cannot test this swap.
+                    # Mixed codecs, so a swap that moved a codec with its source would show
                     write(link, definition, 'VIDEO_SUB_CODEC', 0)
                     for source in (0, 1, 0):
                         write(link, definition, 'CAM_SOURCE', source)
                         time.sleep(.4)
-                        # Thermal and secondary RGB both use the sub-stream
-                        # codec; only the primary RGB encoder uses main_codec.
-                        for index, codec in enumerate(('h264', 'h264') if source else ('hevc', 'h264')):
+                        # As on MT11, a swap changes each encoder's source, not its codec
+                        for index, codec in enumerate(('hevc', 'h264')):
                             with av.open(f'rtsp://127.0.0.1:{rtsp}/video{index+1}',
                                          options={'rtsp_transport': 'tcp'}, timeout=10) as stream:
                                 actual_codec = stream.streams.video[0].codec_context.name

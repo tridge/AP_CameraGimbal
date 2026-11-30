@@ -199,16 +199,16 @@ def decode(path):
     assert result.returncode == 0 and not result.stderr, result.stderr.decode()
 
 
-def check_mp4(path, thermal=False, visible_fov=88):
+def check_mp4(path, thermal=False, visible_fov=88, codec="h264"):
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-count_packets", "-show_streams", "-of", "json", str(path)]))
     assert len(probe["streams"]) == 1
     video = probe["streams"][0]
-    assert video["codec_name"] == "h264"
+    assert video["codec_name"] == codec
     assert (video['width'], video['height']) == ((1280, 720) if thermal else (1920, 1080))
     data = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy",
-                                    "-bsf:v", "h264_mp4toannexb", "-f", "h264", "pipe:1"])
+                                    "-bsf:v", codec + "_mp4toannexb", "-f", codec, "pipe:1"])
     import io
-    records = [r for n in nals(io.BytesIO(data)) for r in telemetry(n)]
+    records = [r for n in nals(io.BytesIO(data)) for r in telemetry(n, codec)]
     assert len(records) == int(video["nb_read_packets"])
     assert all(r["position"] is not None for r in records)
     assert all(0 < r["hfov_deg"] < 180 for r in records)
@@ -338,7 +338,7 @@ def main():
             feeder.start()
             assert link.recv_match(type="HEARTBEAT", blocking=True, timeout=3) is not None
             time.sleep(0.2)
-            if args.codec == "h264":
+            if args.backend == "mt11" or args.codec == "h264":
                 command(link, M.MAV_CMD_VIDEO_START_CAPTURE)
             for stream in ("video1", "video2"):
                 client = RTSP(rtsp_port, stream)
@@ -443,13 +443,13 @@ def main():
                 check_stream_fov(1, tele_fov, False)
                 check_stream_fov(2, 24.2, True)
                 print("PASS thermal/visible source swap and tele lens FOV", flush=True)
-            if args.codec == "h264":
+            if args.backend == "mt11" or args.codec == "h264":
                 command(link, M.MAV_CMD_VIDEO_STOP_CAPTURE)
                 recordings = list(record_root.glob("*.mp4"))
                 assert len(recordings) == (2 if args.backend == "mt11" else 1)
                 for path in recordings:
                     check_mp4(path, thermal=args.backend == "mt11" and path.name.startswith("SITL_1_"),
-                              visible_fov=wide_fov)
+                              visible_fov=wide_fov, codec="hevc" if args.backend == "mt11" else "h264")
             for message_id in (M.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, M.MAVLINK_MSG_ID_AUTOPILOT_STATE_FOR_GIMBAL_DEVICE):
                 requests = [(t, m) for t, m in interval_requests if int(m.param1) == message_id]
                 assert len(requests) >= 2, (message_id, interval_requests)

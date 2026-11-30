@@ -5,6 +5,7 @@ Requires pymavlink, MAVProxy and pexpect. All processes use isolated ports and
 files; the normal SITL runtime and any running simulator remain untouched.
 """
 import argparse
+import json
 import os
 import pathlib
 import re
@@ -18,6 +19,7 @@ import time
 os.environ.setdefault("MAVLINK20", "1")
 import pexpect
 from pymavlink import mavutil
+from test_video_telemetry import command
 
 
 def survey_status_path(config):
@@ -40,7 +42,7 @@ EXPECTED = {
     "PHOTO_SCOPE", "MOUNT_ORIENT", "UART_PROTOCOL", "THERMAL_PALETTE",
     "RAW_STREAM_FPS", "RAW_RECORD_FPS",
     "DET_ENABLE", "DET_GAP", "DET_ALLOW", "DET_RATE_HZ", "DET_CONFIRM_MS", "DET_LOST_MS", "DET_RADIUS_M", "DET_LOG",
-    "REC_AUTOSTART", "REC_RESOLUTION", "VIDEO_META_FMT", "VIDEO_MAIN_RES", "VIDEO_MAIN_CODEC",
+    "REC_AUTOSTART", "REC_CODEC", "REC_RESOLUTION", "VIDEO_META_FMT", "VIDEO_MAIN_RES", "VIDEO_MAIN_CODEC",
     "VIDEO_SUB_RES", "VIDEO_SUB_CODEC", "IMG_BRIGHTNESS", "IMG_SATURATION",
     "IMG_CONTRAST", "IMG_EXPOSURE", "IMG_ISO", "IMG_SHUTTER", "IMG_METERING",
     "IMG_WHITE_BAL", "MAV_POS_TARGET", "TRACK_METHOD", "MAV_TCP_PORT", "MAV_UDP_PORT", "MAV_SYSID", "MAV_CAM_COMP_ID",
@@ -111,6 +113,34 @@ def write(link, name, value, system=42, param_type=M.MAV_PARAM_TYPE_REAL32):
     assert response.get_srcSystem() == system
     assert response.get_srcComponent() == CAMERA
     return response.param_value
+
+
+def check_recording_codec(link, directory, rtsp_port):
+    directory.mkdir(exist_ok=True)
+    previous = set(directory.glob("*.ts"))
+    assert write(link, "REC_CODEC", 0) == 0
+    assert read(link, "VIDEO_MAIN_CODEC").param_value == 1
+
+    def codec(source, *options):
+        result = subprocess.check_output([
+            "ffprobe", "-v", "error", *options, "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name", "-of", "json", str(source)], timeout=20)
+        return json.loads(result)["streams"][0]["codec_name"]
+
+    command(link, M.MAV_CMD_VIDEO_START_CAPTURE)
+    try:
+        assert codec(f"rtsp://127.0.0.1:{rtsp_port}/video1", "-rtsp_transport", "tcp") == "hevc"
+        deadline = time.monotonic() + 15
+        while True:
+            recordings = set(directory.glob("*.ts")) - previous
+            if len(recordings) == 2 and all(path.stat().st_size for path in recordings):
+                break
+            assert time.monotonic() < deadline, "missing visible or thermal recording"
+            time.sleep(0.1)
+    finally:
+        command(link, M.MAV_CMD_VIDEO_STOP_CAPTURE)
+    for path in recordings:
+        assert codec(path) == "h264", path
 
 
 def check_identity(link, system, component=CAMERA):
@@ -195,7 +225,7 @@ def main():
     parser.add_argument("--output", type=pathlib.Path)
     args = parser.parse_args()
     if args.backend != "mt11":
-        EXPECTED.difference_update({"OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT"})
+        EXPECTED.difference_update({"REC_CODEC", "OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT"})
         EXPECTED.difference_update({name for name in EXPECTED if name.startswith("DET_")})
     repo = pathlib.Path(__file__).resolve().parents[1]
     build = (args.build or repo / "build" / ("sitl" if args.backend == "mt11" else "a8-sitl")).resolve()
@@ -266,7 +296,10 @@ def main():
             assert {m.param_index for m in values.values()} == set(range(len(EXPECTED)))
             for name, value in values.items():
                 assert read(link, "", index=value.param_index).param_id == name
-            assert read(link, "VIDEO_MAIN_CODEC").param_value == 0  # exactly 16 bytes
+            assert read(link, "VIDEO_MAIN_CODEC").param_value == (1 if args.backend == "mt11" else 0)  # exactly 16 bytes
+            if args.backend == "mt11":
+                assert read(link, "REC_CODEC").param_value == 1
+                check_recording_codec(link, directory / "record", env["CAMERA_APP_RTSP_PORT"])
             for system, component in ((43, CAMERA), (42, 1), (42, GIMBAL)):
                 drain(link)
                 link.mav.param_request_list_send(system, component)
