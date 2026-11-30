@@ -37,7 +37,9 @@ function sampleTime(data) {
 }
 
 async function play(path, wasmBinary) {
-  let core;
+  // Open the live stream once the decoder is ready so startup cannot queue old frames.
+  importScripts('/hevc-codec.js');
+  const core = await HevcDecoder({wasmBinary});
   const response = await fetch(path, {cache: 'no-store'});
   // native: the stream is not one this decoder handles, so the page shows its own error
   if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), {native: true});
@@ -71,8 +73,6 @@ async function play(path, wasmBinary) {
       let config;
       try { config = decoderConfig(data); } catch (error) { throw Object.assign(error, {native: true}); }
       if (initialized) throw new Error('Unexpected MP4 initialization');
-      importScripts('/hevc-codec.js');
-      core = await HevcDecoder({wasmBinary});
       const address = core._malloc(config.length);
       if (!address) throw new Error('Decoder memory exhausted');
       core.HEAPU8.set(config, address);

@@ -173,6 +173,11 @@ function harness(data) {
         'retained player errors are still handled after recovery');
     assert.equal(recover.elements.get('recording-status').textContent, 'ERROR');
     assert.equal(recover.players[0].destroyed, 1);
+    assert.equal(nearby.disabled, false, 'a read error leaves seek available');
+    recover.ctx.respond = null;
+    nearby.value = .5; nearby.onchange();
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(recover.players.length, 2, 'seek reopens the player after a read error');
     recover.api.close();
     assert.equal(recover.players[0].destroyed, 1, 'destroy remains idempotent');
 
