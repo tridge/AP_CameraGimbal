@@ -43,6 +43,7 @@ int main(int argc, char **argv)
     if(argc==6) ca_video_metadata_set_format(CA_VIDEO_TELEMETRY_MISB);
     filesystem = strtol(argv[3], NULL, 0);
     sparse = !strcmp(argv[4], "large") || !strcmp(argv[4], "no-idr");
+    const bool keep_headers = !strcmp(argv[4], "change");
     bool expected_failure = !strcmp(argv[4], "collision") || filesystem == -1;
     struct stat st; assert(stat(argv[1], &st) == 0 && st.st_size > 0);
     size_t size = (size_t)st.st_size;
@@ -70,7 +71,7 @@ int main(int argc, char **argv)
         uint8_t *au = (uint8_t*)(malloc(end - start + 4096)); assert(au);
         while (ca_annexb_next(data, end, &at, &nal, &n)) {
             unsigned type = hevc ? (data[nal] >> 1) & 63 : data[nal] & 31;
-            if (frame && (hevc ? type >= 32 && type <= 34 : type == 7 || type == 8)) continue;
+            if (frame && !keep_headers && (hevc ? type >= 32 && type <= 34 : type == 7 || type == 8)) continue;
             memcpy(au + used, "\0\0\0\1", 4); used += 4;
             memcpy(au + used, data + nal, n); used += n;
         }
