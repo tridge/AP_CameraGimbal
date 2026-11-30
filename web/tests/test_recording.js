@@ -21,10 +21,10 @@ function section(bytes) {
     }
     return [0, ...bytes, crc >>> 24, (crc >>> 16) & 255, (crc >>> 8) & 255, crc & 255];
 }
-function fixture(gop = 10) {
+function fixture(gop = 10, videoType = 0x1b) {
     const packets = [
         packet(0, section([0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0])),
-        packet(4096, section([2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 1, 0xf0, 0, 0x1b, 0xe1, 1, 0xf0, 0])),
+        packet(4096, section([2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 1, 0xf0, 0, videoType, 0xe1, 1, 0xf0, 0])),
     ];
     const keys = new Map();
     for (let i = 0; i < 6000; i++) {
@@ -52,10 +52,11 @@ function harness(data) {
     for (const id of ['recording-player', 'recording-play', 'recording-seek', 'recording-time',
                       'recording-status', 'recording-fullscreen', 'recording-controls']) {
         elements.set(id, {dataset:{url:'/file?path=test.ts', error:'ERROR', loading:'LOADING',
-            unavailable:'UNAVAILABLE', seekError:'SEEK ERROR', play:'Play', pause:'Pause'}, addEventListener() {}, value:0});
+            unavailable:'UNAVAILABLE', hevcUnavailable:'HEVC UNAVAILABLE', seekError:'SEEK ERROR', play:'Play', pause:'Pause'}, addEventListener() {}, value:0});
     }
     elements.set('recording-video', video);
     const mpegts = {BaseLoader:class {destroy() {}}, LoaderStatus:{kBuffering:1, kComplete:2, kError:3},
+        ErrorDetails:{MEDIA_CODEC_UNSUPPORTED:'CodecUnsupported', MEDIA_MSE_ERROR:'MediaMSEError'},
         LoaderErrors:{EXCEPTION:1}, Events:{ERROR:'error'}, isSupported:() => false,
         createPlayer:() => {
             const callbacks = new Map();
@@ -88,6 +89,13 @@ function harness(data) {
 
 (async () => {
     const f = fixture(), h = harness(f.data), {api, video, elements} = h;
+    const hevc = harness(fixture(10, 0x24).data);
+    await hevc.api.initialise(new AbortController().signal);
+    assert(hevc.api.file.hevc && hevc.api.file.duration > 0, 'HEVC reaches playback without a fixed level probe');
+    await hevc.api.load(0, false);
+    hevc.players[0].callbacks.get('error')('MediaError', 'MediaMSEError', {code:DOMException.NOT_SUPPORTED_ERR});
+    assert.equal(hevc.elements.get('recording-status').textContent, 'HEVC UNAVAILABLE');
+    assert.equal(hevc.elements.get('recording-seek').disabled, true);
     await api.initialise(new AbortController().signal);
     assert.equal(api.file.pid, 257);
     assert(Math.abs(api.file.duration - 600) < .001, 'PTS wrap preserves the complete timeline');

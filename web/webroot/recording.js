@@ -21,12 +21,12 @@
       String(Math.floor(seconds / 60) % 60).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
   };
   function message(text) { status.textContent = text || ''; }
-  function failure(error) {
+  function failure(error, text = root.dataset.error) {
     if (closed) return;
     console.error('Recording playback:', error);
     generation++; lookup?.abort(); pendingTime = null; pendingPlay = false; seeking = false;
-    destroy(); playButton.disabled = true;
-    message(root.dataset.error);
+    destroy(); playButton.disabled = true; seek.disabled = true;
+    message(text);
   }
   function startPlayback() {
     const owner = player;
@@ -76,6 +76,7 @@
           const size = (bytes[i + 3] & 15) * 256 + bytes[i + 4];
           if (i + 5 + size > end - 4) break;
           if ([0x1b, 0x24].includes(bytes[i])) {
+            file.hevc = bytes[i] === 0x24;
             file.pid = (bytes[i + 1] & 31) * 256 + bytes[i + 2];
             table = bytes.slice(at, at + PACKET);
             break;
@@ -242,7 +243,12 @@
           lazyLoad: false,
           autoCleanupSourceBuffer: true, autoCleanupMaxBackwardDuration: 20, autoCleanupMinBackwardDuration: 10 });
       player = next;
-      next.on(mpegts.Events.ERROR, (type, detail, info) => { if (player === next) failure(new Error(`${type}: ${detail}: ${JSON.stringify(info)}`)); });
+      next.on(mpegts.Events.ERROR, (type, detail, info) => {
+        if (player !== next) return;
+        const unsupported = file.hevc && (detail === mpegts.ErrorDetails.MEDIA_CODEC_UNSUPPORTED ||
+          (detail === mpegts.ErrorDetails.MEDIA_MSE_ERROR && info?.code === DOMException.NOT_SUPPORTED_ERR));
+        failure(new Error(`${type}: ${detail}: ${JSON.stringify(info)}`), unsupported ? root.dataset.hevcUnavailable : undefined);
+      });
       next.attachMediaElement(video); next.load();
       playButton.disabled = false;
     } catch (error) {

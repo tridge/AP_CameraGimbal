@@ -88,6 +88,20 @@ def main():
                     window.measure = {frames: [], seeks: 0};
                     const video = document.querySelector('video');
                     if (!video) throw Error('Live page has no video');
+                    window.measureLag = () => {
+                        if (video.readyState < 2) return null;
+                        if (!video.srcObject) return video.buffered.length
+                            ? video.buffered.end(video.buffered.length - 1) - video.currentTime : null;
+                        const canvas = document.createElement('canvas');
+                        canvas.width = 192; canvas.height = 1;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(video, 0, 4, 192, 1, 0, 0, 192, 1);
+                        const pixels = ctx.getImageData(0, 0, 192, 1).data;
+                        let millis = 0;
+                        for (let x = 2; x < 192; x += 4)
+                            millis = 2 * millis + (pixels[4 * x] > 127);
+                        return (Date.now() - millis) / 1000;
+                    };
                     video.addEventListener('seeking', () => measure.seeks++);
                     let callback;
                     const frame = (now, data) => {
@@ -109,19 +123,20 @@ def main():
                                        'v.pause();return v.currentTime;')
                 time.sleep(5)
                 paused = browser.js('const v=document.querySelector("video");'
-                                    'return {paused:v.paused,time:v.currentTime,'
-                                    'lag:v.buffered.end(v.buffered.length-1)-v.currentTime};')
+                                    'return {paused:v.paused,time:v.currentTime,live:!!v.srcObject,'
+                                    'lag:measureLag()};')
                 assert paused['paused'] and abs(paused['time'] - paused_at) < .1, paused
-                assert paused['lag'] > 3, paused
+                mode = 'HEVC WASM' if paused['live'] else 'native'
+                assert paused['lag'] is not None and paused['lag'] > 3, paused
                 browser.js('document.querySelector("video").play();')
                 deadline = time.monotonic() + 5
                 while True:
-                    lag = browser.js('const v=document.querySelector("video");'
-                                     'if (v.readyState < 2 || !v.buffered.length) return 99;'
-                                     'return v.buffered.end(v.buffered.length-1)-v.currentTime;')
-                    if lag < 1:
+                    lag = browser.js('return measureLag()')
+                    if lag is not None and 0 <= lag < 1:
                         break
-                    assert time.monotonic() < deadline, f'Playback remains {lag:.2f}s behind'
+                    assert time.monotonic() < deadline, (
+                        f'Playback lag {lag}s; HEVC fallback requires SITL with '
+                        'CAMERA_GIMBAL_SITL_FRAME_CLOCK=1')
                     time.sleep(.1)
                 browser.js('measure.frames=[];measure.seeks=0;')
                 time.sleep(8)
@@ -131,7 +146,7 @@ def main():
                 longest_gap = max((b[0] - a[0] for a, b in zip(frames, frames[1:])), default=0)
                 assert fps >= args.min_fps, f'Only {fps:.1f} displayed fps after catch-up'
                 assert result['seeks'] < 4, f'Repeated catch-up interrupts playback: {result["seeks"]}'
-                print(f'PASS pause held for 5s; resumed within {lag:.2f}s of live; '
+                print(f'PASS {mode} pause held for 5s; resumed within {lag:.2f}s of live; '
                       f'{fps:.1f} displayed fps; longest frame gap {longest_gap:.0f} ms; '
                       f'{result["seeks"]} further seeks')
             except Exception:
