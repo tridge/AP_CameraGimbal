@@ -156,7 +156,7 @@ int main(int argc, char **argv)
     assert(strcmp(ca_video_codec_name(config.main_codec), "h265") == 0);
     assert(strcmp(ca_thermal_palette_name(config.thermal_palette),
                   "ironbow") == 0);
-    assert(strcmp(config.main_alias, "main.264") == 0 && config.sub_alias[0] == '\0');
+    assert(strcmp(config.main_alias, "main.265") == 0 && config.sub_alias[0] == '\0');
 
     assert(ca_config_param_count() == 65U);
     const int recording_codec = ca_config_param_find("REC_CODEC");

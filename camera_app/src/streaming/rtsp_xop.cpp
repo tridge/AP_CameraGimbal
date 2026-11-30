@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <limits>
 #include <algorithm>
+#include <string>
 
 #include "EventLoop.h"
 #include "H264Source.h"
@@ -323,21 +324,45 @@ extern "C" int ca_rtsp_add_video(struct ca_rtsp *rtsp, const char *path,
     return 0;
 }
 
-extern "C" int ca_rtsp_add_alias(struct ca_rtsp *rtsp, unsigned stream_id,
-                                  const char *alias)
+static bool add_alias_path(ca_rtsp *rtsp, ca_rtsp::stream &stream, const std::string &path)
+{
+    auto *session = xop::MediaSession::CreateNew(path);
+    if (session == nullptr) return false;
+    session->AddSource(xop::channel_0, new AccessUnitSource(stream.codec, stream.frame_rate, stream.parameters));
+    xop::MediaSessionId session_id = rtsp->server->AddSession(session);
+    if (session_id == 0) {
+        delete session; // xop leaves duplicate suffixes owned by the caller.
+        return false;
+    }
+    stream.aliases.push_back(session_id);
+    return true;
+}
+
+static int add_alias(ca_rtsp *rtsp, unsigned stream_id, const char *alias,
+                     const char *other_alias = nullptr)
 {
     if (rtsp == nullptr || alias == nullptr) return -1;
     if (*alias == '\0') return 0;
     std::lock_guard<std::mutex> lock(rtsp->mutex);
     if (stream_id >= rtsp->streams.size()) return -1;
-    ca_rtsp::stream &stream = rtsp->streams[stream_id];
-    xop::MediaSession *session = xop::MediaSession::CreateNew(alias);
-    if (session == nullptr) return -1;
-    session->AddSource(xop::channel_0, new AccessUnitSource(stream.codec, stream.frame_rate, stream.parameters));
-    xop::MediaSessionId session_id = rtsp->server->AddSession(session);
-    if (session_id == 0) return -1;
-    stream.aliases.push_back(session_id);
+    auto &stream = rtsp->streams[stream_id];
+    std::string path(alias);
+    if (!add_alias_path(rtsp, stream, path)) return -1;
+
+    if (path.size() >= 4 && (path.compare(path.size() - 4, 4, ".264") == 0 ||
+                             path.compare(path.size() - 4, 4, ".265") == 0)) {
+        path.back() = path.back() == '4' ? '5' : '4';
+        // A configured alias on the other stream takes precedence.
+        if (!other_alias || rtsp->streams.size() == 1 || path != other_alias)
+            add_alias_path(rtsp, stream, path);
+    }
     return 0;
+}
+
+extern "C" int ca_rtsp_add_alias(struct ca_rtsp *rtsp, unsigned stream_id,
+                                  const char *alias)
+{
+    return add_alias(rtsp, stream_id, alias);
 }
 
 extern "C" void ca_rtsp_add_config_aliases(struct ca_rtsp *rtsp,
@@ -346,7 +371,7 @@ extern "C" void ca_rtsp_add_config_aliases(struct ca_rtsp *rtsp,
     if (rtsp == nullptr || settings == nullptr) return;
     const char *aliases[2] = {settings->main_alias, settings->sub_alias};
     for (unsigned i = 0; i < 2; i++) {
-        if (ca_rtsp_add_alias(rtsp, i, aliases[i]) < 0)
+        if (add_alias(rtsp, i, aliases[i], aliases[1 - i]) < 0)
             ca_log("cannot serve /video%u as /%s", i + 1U, aliases[i]);
     }
 }

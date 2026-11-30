@@ -112,6 +112,38 @@ static void tcp_socket_ownership_test(ca_rtsp *server)
     owner->Disconnect(); owner.reset(); close(peer); close(listener);
     puts("PASS interleaved RTP cleanup preserves the TCP owner's socket");
 }
+static void h265_alias_test()
+{
+    ca_rtsp *server = nullptr;
+    unsigned port = free_port(), sub;
+    assert(ca_rtsp_open(&server, port, "video1", CA_VIDEO_H265, 10) == 0);
+    assert(ca_rtsp_add_video(server, "video2", CA_VIDEO_H265, 10, &sub) == 0);
+    assert(ca_rtsp_add_alias(server, 0, "legacy.264") == 0);
+    ca_config settings{};
+    strcpy(settings.main_alias, "feed.264");
+    strcpy(settings.sub_alias, "feed.265");
+    ca_rtsp_add_config_aliases(server, &settings);
+    assert(ca_rtsp_add_alias(server, 0, "main.265") == 0);
+
+    const auto &main_aliases = server->streams[0].aliases;
+    const auto &sub_aliases = server->streams[sub].aliases;
+    assert(main_aliases.size() == 5 && sub_aliases.size() == 1);
+    auto check = [&](const char *path, xop::MediaSessionId expected) {
+        Client client(port, path);
+        client.play();
+        assert(server->server->HasPlayingClients(expected));
+        client.request("TEARDOWN");
+        wait_idle(server, expected);
+    };
+    check("legacy.264", main_aliases[0]);
+    check("legacy.265", main_aliases[1]);
+    check("feed.264", main_aliases[2]);
+    check("feed.265", sub_aliases[0]);
+    check("main.265", main_aliases[3]);
+    check("main.264", main_aliases[4]);
+    ca_rtsp_close(server);
+    puts("PASS H.265 aliases preserve vendor paths and distinct configured streams");
+}
 int main()
 {
     // A shutdown deadlock must fail here instead of consuming the CI job's
@@ -125,6 +157,7 @@ int main()
     alarm(30);
     setvbuf(stdout,nullptr,_IOLBF,0);
     ca_video_metadata_set_format(CA_VIDEO_TELEMETRY_MISB);
+    h265_alias_test();
     ca_rtsp *server=nullptr; unsigned port=free_port();
     assert(ca_rtsp_open(&server,port,"video1",CA_VIDEO_H264,10)==0);
     assert(ca_rtsp_add_alias(server,0,"legacy.264")==0);

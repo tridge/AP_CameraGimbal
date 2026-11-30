@@ -18,7 +18,8 @@ int ca_rtsp_add_video(struct ca_rtsp *server, const char *path,
                       enum ca_video_codec codec, unsigned frame_rate,
                       unsigned *stream_id);
 /* Serve an existing stream under an additional RTSP path such as the
- * vendor's main.264. An empty alias is ignored. */
+ * vendor's main.264. For .264/.265, also serve the other suffix if available.
+ * An empty alias is ignored. */
 int ca_rtsp_add_alias(struct ca_rtsp *server, unsigned stream_id, const char *alias);
 /* Add the configured [stream.main]/[stream.sub] aliases, logging failures. */
 void ca_rtsp_add_config_aliases(struct ca_rtsp *server, const struct ca_config *settings);
