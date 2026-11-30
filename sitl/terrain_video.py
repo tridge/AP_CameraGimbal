@@ -667,6 +667,7 @@ def main():
     sizes = [(args.width1, args.height1), (args.width2, args.height2),
              (args.width3, args.height3), (args.width4, args.height4), (args.width5, args.height5)]
     scene = Scene(sizes, downloads, radius) if terrain_mode else FixtureScene(sizes)
+    frame_clock = os.environ.get('CAMERA_GIMBAL_SITL_FRAME_CLOCK') == '1'
     encoders = [Encoder(size, args.fps, getattr(args, f'codec{i+1}')) for i, size in enumerate(sizes)]
     # packaged as sitl.terrain_video on Windows, run as a script elsewhere
     if __package__:
@@ -735,6 +736,12 @@ def main():
                                           (32, 128, 255) if box[0] == 2 else (255, 192, 32), 2)
                     if pixels is not None:
                         pixels = apply_overlay(pixels, record.get('overlays', [{}] * 5)[i])
+                        if frame_clock and i < 3:
+                            # Firefox latency test reads 48 bits of Unix milliseconds.
+                            millis = (time.time_ns() // 1_000_000).to_bytes(6, 'big')
+                            bits = np.unpackbits(np.frombuffer(millis, dtype=np.uint8))
+                            pixels = pixels.copy()
+                            pixels[:8, :192] = (bits.repeat(4) * 255)[:, None]
                     if i == 0:  # RGB sensor, before other streams/still captures
                         exposure = scene.controls.exposure_packet()
                     encoder = swap_thermal if i == 1 and record.get('swap') else encoders[i]
