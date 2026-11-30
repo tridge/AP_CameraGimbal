@@ -45,9 +45,11 @@ class ThermalReplay(Replay):
         self.container = av.open(path)
         self.stream = self.container.streams.video[0]
         self.start, self.speed, self.ground = start, speed, ground
+        self.first_pts = 0
         if start > 0:
+            self.first_pts = next((p.pts for p in self.container.demux(self.stream) if p.pts is not None), 0)
             # frames are coded independently, so playback can begin anywhere without decoding to it
-            self.container.seek(int(start / self.stream.time_base), stream=self.stream)
+            self.container.seek(self.first_pts + int(start / self.stream.time_base), stream=self.stream)
         self.frames = self._frames()
         self.pending = None
         self.began = None
@@ -80,9 +82,9 @@ class ThermalReplay(Replay):
             for frame in packet.decode():
                 meta = waiting.pop(frame.pts, None)
                 pixels = frame.to_ndarray()
-                if meta is None or pixels.shape != (512, 640):
-                    raise ValueError('recorded frame is not a 640x512 image with its metadata')
-                yield float(frame.pts * self.stream.time_base), pixels.astype('<u2', copy=False), meta
+                if meta is None or pixels.shape != (512, 640) or pixels.dtype.itemsize != 2:
+                    raise ValueError('recorded frame is not a 16 bit 640x512 image with its metadata')
+                yield float((frame.pts - self.first_pts) * self.stream.time_base), pixels.astype('<u2', copy=False), meta
 
     def _next(self):
         if self.pending is None:
@@ -126,7 +128,7 @@ class ThermalReplay(Replay):
             if head is None:
                 return None
             if self.origin is None:
-                if head[0] < self.start:
+                if self.start > 0 and head[0] < self.start:
                     self.pending = None
                     continue
                 self.origin, self.began = head[0], now
