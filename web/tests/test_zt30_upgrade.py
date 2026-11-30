@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests'))
 from test_zt30_bundle import Bundle,canonical,sha
+from web_assets import HEVC_ASSETS, zt30_storage_name
 import zt30_firmware as firmware
 from test_zt30_dev_package import payload as ubifs_fixture
 
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='zt30-http-upgrade-') as directory:
  from test_zt30_bundle import arm
  data={'camera-app':arm(),'encoder-sdk.so':arm(True),'zt30-web':arm()}
  for path in (ROOT/'web/webroot').rglob('*'):
-  if path.is_file():data['webroot/'+path.relative_to(ROOT/'web/webroot').as_posix()]=path.read_bytes()
+  if path.is_file() and path.name not in HEVC_ASSETS:data['webroot/'+path.relative_to(ROOT/'web/webroot').with_name(zt30_storage_name(path.name)).as_posix()]=path.read_bytes()
  old_manifest=canonical({'schema':'apcg.zt30.slot-development.v1','board':'SIYI_ZT30','label':'old'})
  old=sha(old_manifest);(app/'slots').mkdir(mode=0o755);old_dir=app/'slots'/old;old_dir.mkdir(mode=0o755)
  for name,payload in data.items():

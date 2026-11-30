@@ -5302,7 +5302,7 @@ static char *render_live_page(size_t *page_len)
     if (APCAM_NUM_STREAMS >= 2)
         snprintf(secondary, sizeof(secondary), "<option value=1>%s</option>", T(S_LIVE_SECONDARY));
     webroot.render(page, "live-video.html", {T(S_LIVE_STREAM), T(S_LIVE_MAIN), secondary, T(S_LIVE_STARTING), T(S_LIVE_HELP), T(S_LIVE_PTZ), T(S_LIVE_ENABLE_MANUAL), T(S_LIVE_MANUAL_NOTICE), T(S_LIVE_EXTERNAL), T(S_LIVE_EXTERNAL_HELP), APC_TemplateValue("%u", port_from_env("CAMERA_APP_RTSP_PORT", 8554))});
-    webroot.render(page, "live-controls.html", {T(S_LIVE_CENTRE), T(S_LIVE_RATE), T(S_LIVE_ZOOM), APC_TemplateValue("%g", (double)APC_Camera::get_singleton().zoom_control_max()), T(S_LIVE_NO_COMMANDS), T(S_LIVE_ATTITUDE), T(S_LIVE_ATTITUDE_UNAVAILABLE), T(S_LIVE_YAW), T(S_LIVE_ROLL), T(S_LIVE_PITCH), T(S_LIVE_YAW), T(S_LIVE_ROLL_RATE), T(S_LIVE_PITCH_RATE), T(S_LIVE_YAW_RATE), T(S_LIVE_WAITING_GIMBAL), csrf_token, APCAM_TARGET == APCAM_TARGET_ZT30 ? "1" : "0"});
+    webroot.render(page, "live-controls.html", {T(S_LIVE_CENTRE), T(S_LIVE_RATE), T(S_LIVE_ZOOM), APC_TemplateValue("%g", (double)APC_Camera::get_singleton().zoom_control_max()), T(S_LIVE_NO_COMMANDS), T(S_LIVE_ATTITUDE), T(S_LIVE_ATTITUDE_UNAVAILABLE), T(S_LIVE_YAW), T(S_LIVE_ROLL), T(S_LIVE_PITCH), T(S_LIVE_YAW), T(S_LIVE_ROLL_RATE), T(S_LIVE_PITCH_RATE), T(S_LIVE_YAW_RATE), T(S_LIVE_WAITING_GIMBAL), csrf_token, APCAM_TARGET == APCAM_TARGET_ZT30 ? "1" : "0", APC_WebRoot::known_asset("hevc-worker.js") ? "1" : "0"});
 #if !APCAM_HAVE_ZOOM
     page.append("<style>.zoom-row:has(#live-zoom){display:none}</style>");
 #endif
@@ -6278,14 +6278,15 @@ struct js_string {
     const char *text;
 };
 
-static void send_asset(int fd, const char *name, const char *mime)
+static void send_asset(int fd, const char *name, const char *mime, const char *headers = nullptr)
 {
     APC_StringBuffer body;
     if (!webroot.append(body, name)) {
         send_text_error(fd, 503, "Service Unavailable", "Web asset unavailable\n", NULL);
         return;
     }
-    send_response(fd, 200, "OK", mime, body.data(), body.size(), NULL);
+    APC_HTTPResponse(fd, SERVER_NAME).send(200, "OK", mime, body.data(), body.size(), headers,
+                                          !strcmp(name, "hevc-worker.js"));
 }
 
 static void send_script(int fd, const struct js_string *items, size_t count,
@@ -6618,12 +6619,16 @@ static bool gcu_entry_name_ok(const char *name, size_t length)
 
     static const char prefix[] = "gcu/ap/webroot/";
     if (length > sizeof(prefix) - 1 && memcmp(name, prefix, sizeof(prefix) - 1) == 0) {
-        char asset[128];
+        const char *asset = name + sizeof(prefix) - 1;
         const size_t count = length - (sizeof(prefix) - 1);
-        if (count >= sizeof(asset)) return false;
-        memcpy(asset, name + sizeof(prefix) - 1, count);
-        asset[count] = 0;
-        return APC_WebRoot::known_asset(asset);
+        if (count > 80 || asset[0] == '.' || asset[0] == '-' || asset[0] == '_') return false;
+        for (size_t i = 0; i < count; i++) {
+            const char c = asset[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_') continue;
+            if (c != '.' || i + 1 == count || asset[i + 1] == '.') return false;
+        }
+        return true;
     }
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
         if (strlen(allowed[i]) == length && memcmp(name, allowed[i], length) == 0) {
@@ -6732,6 +6737,10 @@ static const char *check_gcu_package(int fd, size_t size, uint64_t *extracted,
         }
         if (!gcu_entry_name_ok(name, name_length)) {
             problem = "unexpected file in archive";
+            goto fail;
+        }
+        if ((mode & 0111) && name_length >= 15 && !memcmp(name, "gcu/ap/webroot/", 15)) {
+            problem = "executable web asset";
             goto fail;
         }
         uint32_t local_offset=zip_le32(header+42);
@@ -7734,6 +7743,11 @@ static void handle_request(int fd, const char *peer)
         send_users_page(fd, NULL, false);
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/live") == 0) {
         send_live_page(fd);
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/hevc-codec.wasm")) {
+        send_asset(fd, "hevc-codec.wasm.gz", "application/wasm", "Content-Encoding: gzip\r\n");
+    } else if (!strcmp(request.method, "GET") &&
+               (!strcmp(request.path, "/hevc-worker.js") || !strcmp(request.path, "/hevc-codec.js"))) {
+        send_asset(fd, request.path + 1, "application/javascript; charset=utf-8");
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/live.js") == 0) {
         send_live_script(fd);
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/live/attitude.json") == 0) {

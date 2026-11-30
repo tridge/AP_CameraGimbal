@@ -134,3 +134,15 @@ and ABI checks in `packaging/vpn`. Build scripts pin the upstream source
 archives and installed binary hashes. License texts, component notices and
 exact source/build pointers ship in `web/webroot/licenses/vpn` with both camera
 packages and ZT30 application bundles; see its `SOURCES.txt`.
+
+
+## Camera Live HEVC decoder
+
+The optional browser worker uses an HEVC-only build of FFmpeg 8.0.1 under
+LGPL-2.1-or-later. The compressed WebAssembly module and Emscripten 3.1.69
+loader are served by the camera. The wrapper and rebuild script are in
+[web/hevc](web/hevc); the source is the
+[FFmpeg source archive](https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz). The
+[license text](web/webroot/licenses/ffmpeg/LICENSE-LGPL-2.1.txt) and source pointers
+ship with the camera web packages in `web/webroot/licenses/ffmpeg`; see its
+`SOURCES.txt`.

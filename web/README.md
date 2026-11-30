@@ -120,7 +120,12 @@ initialization segment. A viewer waits for an IDR before decoding, so initial
 display can take up to the configured one-second GOP.
 
 H.265 uses an `hvc1` sample entry with VPS/SPS/PPS in the initialization
-segment. Playback depends on the device's native HEVC decoder. See the
+segment. If native playback reports an unsupported format or decoder error, the
+page starts a same-origin worker and downloads the HEVC-only FFmpeg WASM build.
+The worker reads the selected fMP4 feed at the next keyframe and sends decoded
+pictures to the player. Its status includes `HEVC WASM`. This works over plain
+HTTP and keeps the camera encoder and concurrent RTSP clients on H.265.
+Rebuild the bundled decoder with `sh web/hevc/build.sh`. See the
 [MT11 HEVC live test](../sitl/README.md#hevc-live-view) to compare it with
 H.264 and open the same HEVC stream over RTSP.
 

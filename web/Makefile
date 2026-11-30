@@ -78,7 +78,7 @@ $(VERSION_HEADER): FORCE ../tools/write_build_version.py
 $(ICON_HEADER): ../tools/build_icons.py ../assets/camera-gimbal.svg ../assets/favicon.ico
 	python3 ../tools/build_icons.py --output $@
 
-$(WEBROOT_HEADER): ../tools/build_webroot.py $(WEBROOT_FILES) FORCE
+$(WEBROOT_HEADER): ../tools/web_assets.py ../tools/build_webroot.py $(WEBROOT_FILES) FORCE
 	python3 ../tools/build_webroot.py webroot $@
 
 $(VPN_HEADER): ../tools/build_vpn_resources.py $(wildcard ../packaging/vpn/*/*.xz ../packaging/vpn/*/manifest.json)

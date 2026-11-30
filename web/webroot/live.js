@@ -22,7 +22,50 @@
   if (!script || !video || !stream || !status || !enable || !controlStatus || !rate || !rateValue || !zoom || !zoomValue || !attitudeDial || !attitudeWorld || !attitudeHeading || !attitudeRoll || !attitudePitch || !attitudeYaw || !attitudeRollRate || !attitudePitchRate || !attitudeYawRate || !attitudeStatus) return;
   let retry = null;
   let startedAt = 0;
+  let worker, capture;
+  const stopSoftware = () => {
+    if (worker) worker.terminate();
+    worker = null;
+    if (capture) capture.getTracks().forEach(track => track.stop());
+    capture = null;
+    if (video.srcObject) video.srcObject = null;
+  };
+  const software = () => {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('bitmaprenderer');
+    if (!context || !canvas.captureStream || !window.Worker) return false;
+    const current = new Worker('/hevc-worker.js');
+    worker = current;
+    video.removeAttribute('src');
+    video.load();
+    const failed = detail => {
+      if (worker !== current) return;
+      stopSoftware();
+      reconnect(L.liveUnavailable + detail);
+    };
+    current.onerror = event => failed(event.message || L.errorDecode);
+    current.onmessage = ({data}) => {
+      if (worker !== current) { data.frame?.close(); return; }
+      if (data.error) { failed(data.error); return; }
+      const frame = data.frame;
+      if (canvas.width !== frame.width || canvas.height !== frame.height) {
+        canvas.width = frame.width;
+        canvas.height = frame.height;
+      }
+      context.transferFromImageBitmap(frame);
+      if (!capture) {
+        capture = canvas.captureStream();
+        video.srcObject = capture;
+        video.play().catch(() => {});
+      }
+      current.postMessage('displayed');
+    };
+    status.textContent = L.connecting + ' (HEVC WASM)';
+    current.postMessage('/live/video' + (Number(stream.value) + 1) + '.mp4');
+    return true;
+  };
   const start = () => {
+    stopSoftware();
     if (retry !== null) { window.clearTimeout(retry); retry = null; }
     startedAt = performance.now();
     status.textContent = L.connecting;
@@ -36,10 +79,15 @@
     status.textContent = message + L.retrying;
     if (retry === null) retry = window.setTimeout(start, 1500);
   };
-  video.addEventListener('loadedmetadata', () => { status.textContent = L.livePrefix + video.videoWidth + '×' + video.videoHeight; });
-  video.addEventListener('playing', () => { status.textContent = L.livePrefix + video.videoWidth + '×' + video.videoHeight; });
-  video.addEventListener('ended', () => reconnect(L.streamEnded));
+  const describeVideo = () => {
+    status.textContent = L.livePrefix + video.videoWidth + '×' + video.videoHeight + (capture ? ' (HEVC WASM)' : '');
+  };
+  video.addEventListener('loadedmetadata', describeVideo);
+  video.addEventListener('playing', describeVideo);
+  video.addEventListener('ended', () => { if (!worker && video.ended) reconnect(L.streamEnded); });
   video.addEventListener('error', () => {
+    if (worker) return;
+    if (script.dataset.hevc === '1' && (video.error?.code === 3 || video.error?.code === 4) && software()) return;
     const names = ['', L.errorAborted, L.errorNetwork, L.errorDecode, L.errorUnsupported];
     const detail = video.error ? (names[video.error.code] || (L.errorCode + video.error.code)) + (video.error.message ? ': ' + video.error.message : '') : L.unknownError;
     reconnect(L.liveUnavailable + detail);
@@ -48,7 +96,7 @@
   // Reopen at a fresh IDR: seeking a growing HTTP MP4 can fail or decode
   // the old backlog again. Leave an intentional pause alone.
   const catchUp = () => {
-    if (video.paused || video.seeking || video.readyState < 2 || !video.buffered.length) return;
+    if (worker || video.paused || video.seeking || video.readyState < 2 || !video.buffered.length) return;
     if (performance.now() - startedAt < 5000) return; // let a new decoder settle
     const last = video.buffered.length - 1;
     const end = video.buffered.end(last);
@@ -121,8 +169,8 @@
     catch (error) { if (lease === previous) { dropControl(); controlStatus.textContent = L.controlFailed + error.message; } }
     finally { renewing = false; }
   }, 1000);
-  window.addEventListener('pagehide', () => { leaving = true; dropControl(); });
-  window.addEventListener('pageshow', () => { leaving = false; });
+  window.addEventListener('pagehide', () => { leaving = true; stopSoftware(); dropControl(); });
+  window.addEventListener('pageshow', event => { leaving = false; if (event.persisted) start(); });
   const sendControl = async (action, value) => {
     if (!lease) { controlStatus.textContent = L.enableFirst; return false; }
     const previous = lease;

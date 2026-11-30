@@ -395,12 +395,18 @@ def test_login_and_languages(csrf):
         assert status == 404, private_asset
 
     for route, name, mime in (("/mpegts.js", "mpegts.js", "application/javascript"),
+                              ("/hevc-worker.js", "hevc-worker.js", "application/javascript"),
+                              ("/hevc-codec.js", "hevc-codec.js", "application/javascript"),
+                              ("/hevc-codec.wasm", "hevc-codec.wasm.gz", "application/wasm"),
                               ("/recording.js", "recording.js", "application/javascript"),
                               ("/mpegts-license", "mpegts-license.html", "text/html")):
         assert raw_request("GET", route)[0] == 401, route
         status, body, headers = request("GET", route, "initial-password")
         assert status == 200 and headers["Content-Type"].startswith(mime), route
         assert body == (root / "webroot" / name).read_bytes()
+        assert ("'wasm-unsafe-eval'" in headers["Content-Security-Policy"]) == (name == "hevc-worker.js")
+        if name.endswith(".gz"):
+            assert headers["Content-Encoding"] == "gzip"
         assert "media-src 'self' blob:" in headers["Content-Security-Policy"]
         assert "script-src 'self'" in headers["Content-Security-Policy"]
     assert hashlib.sha256((root / "webroot/mpegts.js").read_bytes()).hexdigest() == "e998f7a6cec5fcab56ac14e8c22d61a42565c1ebf7174b3fda078343eda6cab0"
@@ -788,6 +794,9 @@ try:
         "network_primary_address": "",
         "network_secondary_address": "",
         "network_gateway": "",
+        "network_video1_uri": "",
+        "network_video2_uri": "",
+        "network_video3_uri": "",
         "action": "save",
     }
     status, body, _ = form(
@@ -1034,8 +1043,8 @@ try:
     assert b'"lidar_m":null' in body and b'"lidar_enabled":false' in body
 
     status, body, _ = request("GET", "/live", "initial-password")
-    assert status == 200 and b"Native H.264 preview" in body
-    assert b"running ArduPilot camera app" in body
+    assert status == 200 and b"id=live-video" in body
+    assert b"software decoder" in body and b"id=live-rtsp" in body
     assert b"Enable manual gimbal control" in body and b"bounded 180 ms pulses" in body
     assert b"Gimbal attitude" in body and b"id=attitude-dial" in body
     assert b"id=live-rate type=range min=5 max=60 step=1 value=30" in body
@@ -1044,7 +1053,7 @@ try:
     assert b"id=attitude-yaw-rate" in body
     assert b">Live</a>" in body
     status, body, headers = request("GET", "/live.js", "initial-password")
-    assert status == 200 and b"video.src = '/live/video'" in body
+    assert status == 200 and b"new Worker('/hevc-worker.js')" in body
     assert b"fetch('/live/attitude.json'" in body
     assert b"setInterval(refreshAttitude, 250)" in body
     assert b"sendControl(direction, Number(rate.value).toFixed(0))" in body

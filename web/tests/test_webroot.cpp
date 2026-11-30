@@ -44,7 +44,7 @@ int main()
     body.reset();
     unlink(path.c_str());
     assert(!root.append(body, "head.html"));
-    // Only the pinned TS player vendor asset may exceed the normal limit.
+    // Bundled decoder assets have their own bounded size allowance.
     const std::string vendor = std::string(directory) + "/mpegts.js";
     fd = open(vendor.c_str(), O_CREAT | O_WRONLY, 0600);
     assert(fd >= 0 && ftruncate(fd, 300U * 1024U) == 0);
