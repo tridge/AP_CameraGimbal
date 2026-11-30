@@ -150,3 +150,13 @@ loader are served by the camera. The wrapper and rebuild script are in
 [license text](web/webroot/licenses/ffmpeg/LICENSE-LGPL-2.1.txt) and source pointers
 ship with the camera web packages in `web/webroot/licenses/ffmpeg`; see its
 `SOURCES.txt`.
+
+
+## C13 Rockit build interface
+
+The C13 camera application is compiled against the Rockchip Rockit MPI headers
+and linked against `librockit.so` from the
+[luckfox-pico SDK](https://github.com/LuckfoxTECH/luckfox-pico) at commit
+`824b817f889c2cbff1d48fcdb18ab494a68f69d1`. `tools/bootstrap_c13_rockit.py`
+fetches them at build time and checks each file's SHA-256. They are not
+redistributed: the application uses the `librockit.so` installed on the camera.

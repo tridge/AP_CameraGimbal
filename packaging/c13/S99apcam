@@ -1,0 +1,61 @@
+#!/bin/sh
+# On a stock-rootfs overlay /run/apcam contains the unpacked application.
+set -eu
+app=/run/apcam
+settings=/oem/apcam-settings
+sshbin=/oem/apcam-update
+case "$1" in
+    start)
+        sh "$0" ssh </dev/null >/dev/null 2>&1 &
+        sh "$0" services
+        ;;
+    thermal)
+        # Factory HW1.0 sequence: select GPIO1_A4, make it an output, drive it high.
+        io -4 0xff538004 0x00070000
+        usleep 30000
+        io -4 0xff530008 0x00100010
+        usleep 30000
+        io -4 0xff530000 0x00100010
+        sleep 1
+        "$2/c13-temperatures" --start-video
+        ;;
+    services)
+        app=$(readlink -f "$app")
+        /sbin/ifconfig lo 127.0.0.1 up
+        umask 077
+        mkdir -p "$settings"
+        if [ ! -e "$settings/web.pass" ]; then
+            (set -C; printf '%s\n' ardupilot > "$settings/web.pass")
+        fi
+        /sbin/start-stop-daemon -S -o -q -b -x "$app/c13-sensor-web" -- 127.0.0.1 8081 127.0.0.1 \
+            "$app/c13-thermal-frame" "$app/c13-temperatures"
+        /sbin/start-stop-daemon -S -o -q -b -x "$app/c13-web"
+        ;;
+    ssh)
+        umask 077
+        mkdir -p "$settings" /dev/dropbear-auth
+        chmod 0700 /dev/dropbear-auth
+        cd /dev/dropbear-auth
+        if [ -f "$settings/authorized_keys" ]; then
+            cp "$settings/authorized_keys" authorized_keys.new.$$
+            mv authorized_keys.new.$$ authorized_keys
+        fi
+        hostkey=$settings/dropbear_ed25519_host_key
+        if [ ! -s "$hostkey" ]; then
+            temp=$hostkey.new.$$
+            trap 'rm -f "$temp"' EXIT
+            "$sshbin/dropbearkey" -t ed25519 -f "$temp"
+            ln "$temp" "$hostkey" || test -s "$hostkey"
+            rm -f "$temp"
+            trap - EXIT
+        fi
+        exec "$sshbin/dropbear" -F -j -k -G root -p 22 -D . -P /run/dropbear.pid -r "$hostkey"
+        ;;
+    stop)
+        app=$(readlink -f "$app")
+        /sbin/start-stop-daemon -K -o -q -x "$sshbin/dropbear"
+        /sbin/start-stop-daemon -K -o -q -x "$app/c13-web"
+        /sbin/start-stop-daemon -K -o -q -x "$app/c13-sensor-web"
+        ;;
+    *) exit 2 ;;
+esac

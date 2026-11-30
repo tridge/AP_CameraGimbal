@@ -68,7 +68,9 @@
 #ifdef CAMERA_APP_ZT30_DEV
 #include "../include/apcam/APC_ZT30_Config.h"
 #endif
+#if !APCAM_WEB_CONTROL_MAVLINK
 #include "../include/apcam/gimbal_transform.h"
+#endif
 #include "../include/apcam/manual_control.h"
 #include "../include/apcam/APC_Resource.h"
 #include "../include/apcam/survey_runtime.h"
@@ -1114,11 +1116,11 @@ static void send_response(int fd, int status, const char *reason,
     APC_HTTPResponse(fd, SERVER_NAME).send(status, reason, content_type, body, body_len, extra_headers);
 }
 
-#if APCAM_TARGET == APCAM_TARGET_ZR10
+#if APCAM_TARGET == APCAM_TARGET_ZR10 || APCAM_TARGET == APCAM_TARGET_C13
 #if !defined(__CYGWIN__) && !defined(__APPLE__)
 #include <sys/syscall.h>
 
-/* The installed uClibc predates renameat2, but the 4.9 kernel supports it. */
+/* These cameras provide renameat2 in the kernel but lack the libc wrapper. */
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE 1
 static int renameat2(int olddir, const char *oldname, int newdir,
@@ -2881,6 +2883,10 @@ static bool sync_time_from_browser(const APC_HTTPRequest *request,
         .tv_sec = (time_t)(milliseconds / 1000U),
         .tv_nsec = (long)(milliseconds % 1000U) * 1000000L,
     };
+    if ((uint64_t)requested.tv_sec != milliseconds / 1000U) {
+        snprintf(error, error_size, "%s", T(S_E_BROWSER_TIME));
+        goto done;
+    }
     if (clock_settime(CLOCK_REALTIME, &requested) < 0) {
         snprintf(error, error_size, T(S_E_SET_TIME), strerror(errno));
         goto done;
@@ -3385,6 +3391,13 @@ static enum camera_kind pid_camera_kind(pid_t pid)
     if (realpath(REPLACEMENT_CAMERA_PATH, resolved) != NULL &&
         strcmp(executable, resolved) == 0) return CAMERA_REPLACEMENT;
 #endif
+#if APCAM_TARGET == APCAM_TARGET_C13 && !defined(__APPLE__)
+    // The RAM test UI and camera-app can see the same executable through different roots.
+    struct stat app_stat{}, proc_stat{};
+    if (stat(REPLACEMENT_CAMERA_PATH, &app_stat) == 0 && stat(proc_path, &proc_stat) == 0 &&
+        app_stat.st_dev == proc_stat.st_dev && app_stat.st_ino == proc_stat.st_ino)
+        return CAMERA_REPLACEMENT;
+#endif
     if (strcmp(executable, REPLACEMENT_CAMERA_PATH) == 0) return CAMERA_REPLACEMENT;
 #ifdef ZT30_WEB_NATIVE
     // An atomically installed inode may retain its original staging dentry.
@@ -3475,7 +3488,7 @@ static uint16_t siyi_crc16(const uint8_t *data, size_t length)
     return crc;
 }
 
-static bool vendor_siyi_send(int fd, uint16_t sequence, uint8_t opcode,
+[[maybe_unused]] static bool vendor_siyi_send(int fd, uint16_t sequence, uint8_t opcode,
                              const uint8_t *payload, uint16_t payload_length)
 {
     uint8_t packet[32];
@@ -3531,7 +3544,7 @@ static bool parse_siyi_reply(const uint8_t *response, size_t response_size,
     return false;
 }
 
-static bool vendor_siyi_receive(int fd, uint8_t opcode, uint8_t *reply,
+[[maybe_unused]] static bool vendor_siyi_receive(int fd, uint8_t opcode, uint8_t *reply,
                                 size_t reply_size, size_t *reply_length)
 {
     uint8_t response[2048];
@@ -3598,7 +3611,7 @@ static unsigned camera_api_port(void)
     return CAMERA_API_PORT;
 }
 
-static int open_camera_api_socket(const struct timeval *timeout)
+[[maybe_unused]] static int open_camera_api_socket(const struct timeval *timeout)
 {
     struct sockaddr_in camera = {
         .sin_family = AF_INET,
@@ -3634,7 +3647,7 @@ static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_p
     struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(port),.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) }};
     // MT11 optical zoom and focus moves are synchronous and can exceed one
     // second. Renewals can queue behind them on the camera's control loop.
-    const struct timeval timeout={.tv_sec=5};
+    const struct timeval timeout = packet.action == APCAM_GET_LIVE_STATUS ? timeval{0, 300000} : timeval{5, 0};
     APC_FileDescriptor socket_fd(socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0));
     int fd=socket_fd.get();
     if (fd<0 || setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0 ||
@@ -3695,7 +3708,7 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
             packet.token[i]=(uint8_t)strtoul(hex,NULL,16);
         }
     }
-    struct apcam_manual_packet reply;
+    apcam_manual_packet reply{};
     if (!send_local_command(packet, reply, error, error_size)) goto done;
     if (reply.result) {
         snprintf(error,error_size,"%s",reply.result==-EBUSY ? "Manual gimbal control is in use by another live view." :
@@ -3755,7 +3768,7 @@ struct camera_attitude_values {
     int16_t roll_rate_tenths;
 };
 
-static void read_camera_attitude(struct camera_attitude_values *values)
+[[maybe_unused]] static void read_camera_attitude(struct camera_attitude_values *values)
 {
 #if APCAM_WEB_CONTROL_MAVLINK
     memset(values, 0, sizeof(*values));
@@ -3939,13 +3952,18 @@ static bool set_lidar_enabled(bool enabled, char *error, size_t error_size)
 }
 #endif
 
-#if APCAM_TARGET == APCAM_TARGET_C11
+#if APCAM_TARGET == APCAM_TARGET_C11 || APCAM_TARGET == APCAM_TARGET_C13
 static bool local_capture(unsigned action, char *error, size_t error_size)
 {
     apcam_manual_packet packet{.magic=APCAM_MANUAL_MAGIC, .action=action}, reply{};
     if (!send_local_command(packet, reply, error, error_size)) return false;
     if (!reply.result) return true;
+#if APCAM_TARGET == APCAM_TARGET_C13
+    if (reply.result == -ENODEV) snprintf(error, error_size, T(S_E_FW_MICROSD), strerror(ENODEV));
+    else snprintf(error, error_size, "%s", strerror(-reply.result));
+#else
     snprintf(error, error_size, "%s", T(S_E_CAPTURE_FAILED));
+#endif
     return false;
 }
 static bool trigger_camera_photo(char *error, size_t size)
@@ -5248,6 +5266,13 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
         page.appendf("<form id=application-rollback method=post action=/upgrade/rollback><input type=hidden name=csrf value=\"%s\"><button>%s</button></form>", csrf_token, T(S_APP_ROLLBACK));
 #endif
 #if WEB_HAVE_FIRMWARE_UPLOAD
+#if APCAM_TARGET == APCAM_TARGET_C13
+    if (!access("/run/apcam-trial", F_OK)) {
+        page.appendf("<form method=post action=/upgrade/confirm><input type=hidden name=csrf value=\"%s\">"
+                     "<button>Keep this C13 update</button></form>"
+                     "<p>Reboot before confirming to return to the previous application.</p>", csrf_token);
+    } else if (!access("/run/apcam-overlay", F_OK)) {
+#endif
     page.appendf("<form id=firmware-upload method=post action=/upgrade>"
                       "<input id=firmware type=file accept=" FIRMWARE_ACCEPT " hidden>"
                       "<button id=select-firmware type=button>%s</button>"
@@ -5260,6 +5285,8 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
     // Actual pending trials are shown by append_zt30_bundle_status().
 #elif APCAM_TARGET == APCAM_TARGET_C11
     page.append(T(S_STATUS_UPGRADE_VERIFY_C11));
+#elif APCAM_TARGET == APCAM_TARGET_C13
+    page.append(" The verified application runs on the next boot.");
 #elif WEB_INSTALLS_FIRMWARE
     page.append(T(S_STATUS_UPGRADE_INSTALL_Z1));
 #elif APCAM_TARGET == APCAM_TARGET_MT11
@@ -5268,6 +5295,9 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
     page.appendf(T(S_STATUS_UPGRADE_SYNC_A8), FIRMWARE_INSTALL_NAME);
 #endif
     page.append("</p>");
+#if APCAM_TARGET == APCAM_TARGET_C13
+    }
+#endif
 #endif
     webroot.render(page, "status-reboot.html", {csrf_token, T(S_STATUS_REBOOT_CONFIRM), T(S_STATUS_REBOOT_BUTTON)});
     page.appendf(T(S_STATUS_AUTH_NOTE), PASSWORD_PATH);
@@ -5351,10 +5381,30 @@ static char *render_sensors_page(const char *message, bool message_is_error,
     append_head(&page, title, page_style, NULL);
     page.appendf("<header id=top><h1>%s</h1><div class=muted>%s</div></header>",
                T(S_NAV_SENSORS),
-               T(TARGET_TEXT(S_SENSORS_SUBTITLE_MT11, S_SENSORS_SUBTITLE_A8)));
+               T(APCAM_TARGET == APCAM_TARGET_C13 ? S_SENSORS_SUBTITLE_MT11 :
+                 TARGET_TEXT(S_SENSORS_SUBTITLE_MT11, S_SENSORS_SUBTITLE_A8)));
     append_nav(&page, "/sensors", NULL);
     append_notice(&page, message, message_is_error);
     page.append("<div class=grid>");
+#if APCAM_TARGET == APCAM_TARGET_C13
+    if (current_camera_kind() == CAMERA_REPLACEMENT) {
+        webroot.render(page, "sensors-capture.html", {T(S_SENSORS_SHUTTER), T(S_SENSORS_SHUTTER_TEXT), csrf_token, T(S_SENSORS_CAPTURE)});
+        page.appendf("<form method=post><input type=hidden name=csrf value=\"%s\">"
+                     "<button formaction=/sensors/record/start>%s</button> "
+                     "<button formaction=/sensors/record/stop>%s</button></form></section>"
+                     "<section class=card><h2>Thermal camera</h2>"
+                     "<a href=/live>Live video</a> <button id=readTemps>Read temperatures</button>"
+                     "<p role=status id=temps></p></section></div>"
+                     "<script src=/sensors.js data-csrf=\"%s\" defer></script></body></html>",
+                     csrf_token, T(S_SENSORS_RECORD_START), T(S_SENSORS_RECORD_STOP), csrf_token);
+        *page_len = page.size();
+        return page.release();
+    }
+    webroot.render(page, "c13-sensors.html", {});
+    page.appendf("</div><script src=/sensors.js data-csrf=\"%s\" defer></script></body></html>", csrf_token);
+    *page_len = page.size();
+    return page.release();
+#endif
 #if WEB_HAVE_THERMAL
     webroot.render(page, "sensors-values.html", {T(S_SENSORS_LIVE), T(S_SENSORS_LIDAR), T(S_LOADING), T(S_ENABLE), T(S_SENSORS_MIN), T(S_LOADING), T(S_SENSORS_MAX), T(S_LOADING), T(S_SENSORS_CPU), T(S_LOADING), T(S_SENSORS_UPDATING), T(S_SENSORS_LASER_NOTICE)});
 #endif
@@ -5424,6 +5474,16 @@ static char *render_live_page(size_t *page_len)
     page.appendf("<header id=top><h1>%s</h1><div class=muted>%s</div></header>",
                T(S_LIVE_HEADING), T(S_LIVE_SUBTITLE));
     append_nav(&page, "/live", NULL);
+#if APCAM_TARGET == APCAM_TARGET_C13
+    if (current_camera_kind() != CAMERA_REPLACEMENT) {
+        page.append("<section class=card><p>Open the stock HEVC streams in an RTSP player on the camera LAN.</p>"
+                    "<p>RGB: <code>rtsp://&lt;camera-ip&gt;:554/stream=1</code><br>"
+                    "Thermal: <code>rtsp://&lt;camera-ip&gt;:555/stream=2</code></p>"
+                    "<p>Start the C13 camera app to use browser video and manual gimbal control.</p></section></body></html>");
+        *page_len = page.size();
+        return page.release();
+    }
+#endif
     /* The second stream is only offered when the target has one. */
     char secondary[160] = "";
     if (APCAM_NUM_STREAMS >= 2)
@@ -6384,7 +6444,7 @@ static void send_live_attitude_json(int fd)
     }
 #endif
 
-#if APCAM_TARGET == APCAM_TARGET_C11
+#if APCAM_TARGET == APCAM_TARGET_C11 || APCAM_TARGET == APCAM_TARGET_C13
     const apcam_manual_packet query{.magic=APCAM_MANUAL_MAGIC, .action=APCAM_GET_LIVE_STATUS};
     apcam_manual_packet reply{};
     char error[128];
@@ -6399,11 +6459,12 @@ static void send_live_attitude_json(int fd)
             attitude.yaw_tenths = lround(reply.attitude.yaw * tenths_per_rad);
         }
     }
+#else
+    read_camera_attitude(&attitude);
 #endif
-    if (APCAM_TARGET != APCAM_TARGET_C11) read_camera_attitude(&attitude);
     json.reset();
     if (attitude.have_attitude) {
-#if APCAM_TARGET == APCAM_TARGET_Z1_MINI || APCAM_TARGET == APCAM_TARGET_C11
+#if !APCAM_HAVE_GIMBAL_RATES
         json.appendf("{\"yaw_deg\":%.1f,\"pitch_deg\":%.1f,\"roll_deg\":%.1f,"
                    "\"yaw_rate_dps\":null,\"pitch_rate_dps\":null,\"roll_rate_dps\":null",
                    attitude.yaw_tenths / 10.0, attitude.pitch_tenths / 10.0,
@@ -6597,6 +6658,10 @@ static const char *upgrade_script = "upgrade.js";
 #define UPGRADE_CONFIRM_STRING S_JS_FW_CONFIRM_APP
 #define UPGRADE_UPLOADED_STRING S_APP_UPDATE_PENDING
 #define UPGRADE_WRITE_ROOT RUNTIME_DIR
+#elif APCAM_TARGET == APCAM_TARGET_C13
+#define UPGRADE_CONFIRM_STRING S_JS_FW_STAGE_C13
+#define UPGRADE_UPLOADED_STRING S_APP_UPDATE_PENDING
+#define UPGRADE_WRITE_ROOT "/oem/apcam-update"
 #elif WEB_INSTALLS_FIRMWARE
 #define UPGRADE_CONFIRM_STRING S_JS_FW_CONFIRM_Z1
 #define UPGRADE_UPLOADED_STRING S_JS_FW_INSTALLED
@@ -6628,6 +6693,8 @@ static void send_upgrade_script(int fd)
 #ifdef ZT30_WEB_NATIVE
         {"applicationUpdate", "true"}, {"maxSize", max_size}, {"appFailed", T(S_APP_UPDATE_FAILED)},
         {"confirmRollback", T(S_APP_ROLLBACK)},
+#elif APCAM_TARGET == APCAM_TARGET_C13
+        {"maxSize", "1048576"},
 #endif
         {"mediaRoot", UPGRADE_WRITE_ROOT}, {"reboots", WEB_UPGRADE_REBOOTS_JS},
         {"prefix", FIRMWARE_PREFIX}, {"suffix", FIRMWARE_SUFFIX},
@@ -7339,11 +7406,18 @@ done:
 #include "zt30-upgrade.h"
 #endif
 
+#if APCAM_TARGET == APCAM_TARGET_C13
+#include "c13/upgrade.h"
+#endif
+
 static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
                                    const char *peer)
 {
 #ifdef ZT30_WEB_NATIVE
     handle_zt30_upgrade(fd, request, peer);
+#elif APCAM_TARGET == APCAM_TARGET_C13
+    (void)peer;
+    handle_c13_upgrade(fd, request);
 #elif WEB_INSTALLS_FIRMWARE
     handle_firmware_install(fd, request, peer);
 #else
@@ -7907,6 +7981,50 @@ static void finish_request(int fd)
     }
 }
 
+#if APCAM_TARGET == APCAM_TARGET_C13
+// Only fixed sensor operations reach loopback. Keep login headers and cookies local.
+static bool c13_sensor_request(int client, const APC_HTTPRequest &req)
+{
+    bool range = !strcmp(req.method, "POST") && !strcmp(req.path, "/range");
+    if (!range && (strcmp(req.method, "GET") ||
+        (strcmp(req.path, "/sensors.js") && strcmp(req.path, "/thermal.png") &&
+         strcmp(req.path, "/temperatures")))) return false;
+    if (!strcmp(req.path, "/thermal.png") && current_camera_kind() == CAMERA_REPLACEMENT) {
+        send_text_error(client, 409, "Conflict", "The thermal camera is streaming on /live.", nullptr);
+        return true;
+    }
+    if (range && !valid_csrf_header(&req)) {
+        send_text_error(client, 403, "Forbidden", "Invalid request token", nullptr);
+        return true;
+    }
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    local.sin_port = htons(8081);
+    int sensor = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const timeval timeout = {15, 0};
+    char buffer[8192];
+    int len = snprintf(buffer, sizeof(buffer), "%s %s HTTP/1.0\r\n%s\r\n",
+                       req.method, req.path, range ? "X-C13-Measure: 1\r\nContent-Length: 0\r\n" : "");
+    bool started = false;
+    if (sensor >= 0 &&
+        !setsockopt(sensor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+        !connect(sensor, reinterpret_cast<sockaddr *>(&local), sizeof(local)) &&
+        send_all(sensor, buffer, len)) {
+        for (;;) {
+            ssize_t bytes = recv(sensor, buffer, sizeof(buffer), 0);
+            if (bytes < 0 && errno == EINTR) continue;
+            if (bytes <= 0) break;
+            started = true;
+            if (!send_all(client, buffer, bytes)) break;
+        }
+    }
+    if (sensor >= 0) close(sensor);
+    if (!started) send_text_error(client, 503, "Service Unavailable", "C13 sensor service unavailable", nullptr);
+    return true;
+}
+#endif
+
 static void handle_request(int fd, const char *peer)
 {
     APC_HTTPRequest request = {};
@@ -7990,13 +8108,31 @@ static void handle_request(int fd, const char *peer)
         }
         goto done;
     }
-#ifdef ZT30_WEB_DEV
-    /* Calibration and login settings use the boot-volatile development root. */
+#if APCAM_TARGET == APCAM_TARGET_C13
+    if (strcmp(request.method, "GET") && strcmp(request.method, "POST")) {
+        send_text_error(fd, 405, "Method Not Allowed", "Unsupported HTTP method", nullptr);
+        goto done;
+    }
+    if (c13_sensor_request(fd, request)) goto done;
+#endif
+#if defined(ZT30_WEB_DEV) || APCAM_TARGET == APCAM_TARGET_C13
+    /* Camera changes need a running replacement camera process. */
     if (strcmp(request.method, "POST") == 0 && !login_route &&
         strcmp(request.path, "/logout") != 0 && strcmp(request.path, "/language") != 0 &&
-        strcmp(request.path, "/users/password") != 0 && strcmp(request.path, "/parameters") != 0) {
+#if APCAM_TARGET == APCAM_TARGET_C13
+        !(!strcmp(request.path, "/reboot") && !access("/run/apcam-overlay", F_OK)) &&
+        strcmp(request.path, "/upgrade") != 0 && strcmp(request.path, "/upgrade/confirm") != 0 &&
+        strcmp(request.path, "/users/keys/add") != 0 && strcmp(request.path, "/users/keys/remove") != 0 &&
+        strcmp(request.path, "/time/sync") != 0 &&
+        !(current_camera_kind() == CAMERA_REPLACEMENT &&
+          (!strcmp(request.path, "/live/control") || !strcmp(request.path, "/sensors/capture") ||
+           !strcmp(request.path, "/sensors/record/start") || !strcmp(request.path, "/sensors/record/stop"))) &&
+#else
+        strcmp(request.path, "/parameters") != 0 &&
+#endif
+        strcmp(request.path, "/users/password") != 0) {
         send_text_error(fd, 503, "Service Unavailable",
-                        "Camera changes are unavailable in the initial ZT30 development load.", NULL);
+                        "Camera changes are unavailable in this development build.", NULL);
         goto done;
     }
 #endif
@@ -8248,7 +8384,11 @@ static void handle_request(int fd, const char *peer)
             }
             free(action);
 #endif
-#if APCAM_TARGET == APCAM_TARGET_C11
+#if APCAM_TARGET == APCAM_TARGET_C11 || APCAM_TARGET == APCAM_TARGET_C13
+#if APCAM_TARGET == APCAM_TARGET_C13
+        } else if (!strcmp(request.path, "/upgrade/confirm")) {
+            confirm_c13_upgrade(fd);
+#endif
         } else if (strcmp(request.path, "/sensors/record/start") == 0 ||
                    strcmp(request.path, "/sensors/record/stop") == 0) {
             bool start = strcmp(request.path, "/sensors/record/start") == 0;

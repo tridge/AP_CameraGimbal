@@ -63,9 +63,9 @@ static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
         return isfinite(p->value) ? 0 : -EIO;
     }
     if (p->action == APCAM_CAPTURE_PHOTO)
-        return ca_media_capture_photo(c->media, CA_PHOTO_SCOPE_ALL) == 0 ? 0 : -EIO;
+        return ca_media_capture_photo(c->media, ca_media_settings(c->media)->photo_scope) == 0 ? 0 : -(errno ? errno : EIO);
     if (p->action == APCAM_RECORD_START || p->action == APCAM_RECORD_STOP)
-        return ca_media_set_recording(c->media, p->action == APCAM_RECORD_START) == 0 ? 0 : -EIO;
+        return ca_media_set_recording(c->media, p->action == APCAM_RECORD_START) == 0 ? 0 : -(errno ? errno : EIO);
     if (ca_mavlink_server_survey_owns_gimbal(c->mavlink) &&
         (p->action == APCAM_MANUAL_ACQUIRE || p->action == APCAM_MANUAL_CENTER ||
          (p->action >= APCAM_MANUAL_LEFT && p->action <= APCAM_MANUAL_DOWN))) return -EBUSY;

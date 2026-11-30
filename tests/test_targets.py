@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from sitl.target_properties import TARGETS, transform
 from windows.test_package import check_video_size
 
-assert set(TARGETS) == {'mt11', 'a8', 'zr10', 'z1mini', 'rpi_libcam_caddx', 'zt30', 'c11'}
+assert set(TARGETS) == {'mt11', 'a8', 'zr10', 'z1mini', 'rpi_libcam_caddx', 'zt30', 'c11', 'c13'}
 recording_defaults = {
     'mt11': '3840x2160',
     'c11': '1280x720',
@@ -33,11 +33,15 @@ with tempfile.TemporaryDirectory(prefix='apcam-target-test-') as temp:
                         str(ROOT/'tests/test_targets.cpp'), str(ROOT/'camera_app/src/config.cpp'), '-lm', '-o', binary], check=True)
         subprocess.run([binary], check=True)
         for role in ('main', 'sub', 'recording'):
-            assert target[role + '_resolutions'] & (1 << target['default_' + role + '_resolution'])
+            mask = target[role + '_resolutions']
+            # C13 fixes the thermal stream and recording sizes: nothing to select
+            assert (name == 'c13' and not mask) or mask & (1 << target['default_' + role + '_resolution'])
         # Fresh firmware installs and SITL use these INI templates; missing
         # settings use the compiled defaults exported into TARGETS instead.
         templates = [ROOT / ('camera_app/camera.ini' if name == 'mt11'
                              else f'packaging/{name}/camera.ini')]
+        if name == 'c13':
+            templates = []  # no INI template: the overlay starts from compiled defaults
         # ZR10 uses a separate template in the Linux and Windows simulators.
         if name == 'zr10':
             templates.append(ROOT / 'sitl/zr10.ini')
@@ -61,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix='apcam-target-test-') as temp:
             assert config['recording']['resolution'] == recording_defaults[name], template
         for lens in range(1, int(target['num_lenses']) + 1):
             fov = target[f'lens{lens}_fov_h']
-            assert 0 < fov < 180 or (name == 'zt30' and lens == 3 and fov == 0)
+            assert 0 < fov < 180 or ((name, lens) in (('zt30', 3), ('c13', 2)) and fov == 0)
         for channel in ('feedback', 'private_feedback', 'angle_command', 'rate_command'):
             for inverted in (False, True):
                 prefix = 'gimbal_' + channel + ('_inverted' if inverted else '_upright')

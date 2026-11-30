@@ -14,7 +14,7 @@ static const struct ca_config_option autofocus[] = {{"Idle", 0}, {"Autofocus", 1
 #if APCAM_HAVE_ZOOM_LENS
 static const struct ca_config_option lenses[] = {{"Wide RGB", 0}, {"Zoom RGB", 1}};
 #endif
-#if APCAM_HAVE_THERMAL_VIDEO
+#if APCAM_HAVE_THERMAL_VIDEO && APCAM_TARGET != APCAM_TARGET_C13
 static const struct ca_config_option sources[] = {{"RGB", 0}, {"Thermal", 1}};
 #endif
 #if APCAM_HAVE_THERMAL
@@ -53,7 +53,7 @@ static const struct ca_camera_parameter parameters[] = {
 #if APCAM_HAVE_ZOOM_LENS
     OPTIONS("CAM_LENS", "RGB lens", CA_CAMERA_LENS, 0, lenses),
 #endif
-#if APCAM_HAVE_THERMAL_VIDEO
+#if APCAM_HAVE_THERMAL_VIDEO && APCAM_TARGET != APCAM_TARGET_C13 // C13 streams both sensors
     OPTIONS("CAM_SOURCE", "Main video source", CA_CAMERA_SOURCE, 0, sources),
 #endif
 #if APCAM_HAVE_THERMAL

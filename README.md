@@ -96,6 +96,42 @@ configuration, protocol support and deployment, and [`web/README.md`](web/README
 for the administration interface. Pinned external source and license details
 are recorded in [`THIRD_PARTY.md`](THIRD_PARTY.md).
 
+## SkyDroid C13 application overlay (HW 1.0.0)
+
+Install the host libpng development headers. The build sets up the shared
+ARMv7 uClibc cross compiler on first use.
+From the repository root run:
+
+```sh
+make -j4 c13
+```
+
+The build produces `build/c13/C13-hw1.0.0-app.c13` for the web UI.
+The first install also needs a boot hook and recovery utilities. Prepare the files
+on the workstation using a copy of the target camera's original launcher:
+
+```sh
+python3 tools/build_c13_overlay.py --output build/c13/C13-hw1.0.0-app.c13 \
+    --launcher /path/to/DVP-RkLunch.sh --install-dir build/c13/first-install
+```
+
+The output contains the proposed `/oem/apcam-update` directory and the replacement
+for `/oem/usr/bin/DVP-RkLunch.sh`. The launcher starts stock networking and telnet
+before handing off to the overlay. On port 22 Dropbear accepts the Linux root
+password (the factory credential on stock units) or a public key. An existing
+RAM setup needs its `authorized_keys` and Ed25519 host key migrated into
+`/oem/apcam-settings/` when provisioning. The web UI defaults to **admin / ardupilot** on first install.
+
+The Status page stages an update alongside the active package. Reboot to try it,
+test the camera, then select **Keep this C13 update**. Rebooting an unconfirmed
+trial restores the previous application. If web startup fails, use SSH or telnet
+to reboot. Application updates preserve settings, host identity and recovery
+services. The flash must fit both application packages, the independent tools
+and space for settings. On a HW 1.0.0 unit running stock 0.3.0, the installed
+overlay delivered RGB and thermal video after reboot, accepted a web update,
+restored the active version after an unconfirmed trial, and kept a confirmed
+update. Stock telnet and both SSH login methods worked after installation.
+
 ## Release packages
 
 Build the hardware installation packages with:

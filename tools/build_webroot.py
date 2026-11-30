@@ -15,6 +15,7 @@ text = "#pragma once\nstatic const char *const apcam_web_assets[] = {\n"
 for name in names:
     if name in HEVC_ASSETS:
         text += ("#if (!defined(APCAM_TARGET_Z1_MINI) || APCAM_TARGET != APCAM_TARGET_Z1_MINI) && "
+                 "(!defined(APCAM_TARGET_C13) || APCAM_TARGET != APCAM_TARGET_C13) && "
                  "(!defined(APCAM_TARGET_ZT30) || APCAM_TARGET != APCAM_TARGET_ZT30 || defined(MT11_WEB_SITL))\n")
     text += "    " + json.dumps(name) + ",\n"
     if name in HEVC_ASSETS:

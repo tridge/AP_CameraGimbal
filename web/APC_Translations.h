@@ -715,6 +715,7 @@ enum string_id {
     S_E_MALFORMED,
     S_E_LIVE_UNAVAILABLE,
     S_JS_FW_CONFIRM_APP,
+    S_JS_FW_STAGE_C13,
     S_APP_UPDATE_PENDING,
     S_APP_UPDATE_FAILED,
     S_APP_ROLLBACK,
@@ -803,7 +804,7 @@ static constexpr Translations translations = [] {
     result[S_NAV_USERS] = {"Users", "用户", "ユーザー"};
     result[S_NAV_FILES] = {"Files", "文件", "ファイル"};
     result[S_NAV_LIVE] = {"Live", "实时画面", "ライブ"};
-#if WEB_HAVE_THERMAL
+#if WEB_HAVE_THERMAL || APCAM_TARGET == APCAM_TARGET_C13
     result[S_NAV_SENSORS] = {"Sensors", "传感器", "センサー"};
     result[S_TITLE_SENSORS] = {"%s sensors", "%s 传感器", "%s センサー"};
 #else
@@ -905,7 +906,11 @@ static constexpr Translations translations = [] {
     result[S_P_TIMEZONE] = {"Timezone", "时区", "タイムゾーン"};
     result[S_H_TIMEZONE] = {"Built-in IANA timezone name. GMT (UTC+0) is the default; daylight saving is automatic.", "内置 IANA 时区名称。默认为 GMT（UTC+0），自动应用夏令时。", "内蔵 IANA タイムゾーン名。デフォルトは GMT（UTC+0）で、夏時間は自動適用されます。"};
     result[S_P_PHOTO_SCOPE] = {"Photo capture scope", "拍照范围", "静止画の撮影範囲"};
+#if APCAM_TARGET == APCAM_TARGET_C13
+    result[S_H_PHOTO_SCOPE] = {"Thermal saves a thermal-display JPEG. All also saves an RGB JPEG.", "“仅热成像”保存一张热成像显示图像（JPEG）。“全部镜头”还会保存一张 RGB 图像（JPEG）。", "「サーマルのみ」はサーマル表示画像を JPEG で保存します。「すべてのレンズ」は RGB 画像も JPEG で保存します。"};
+#else
     result[S_H_PHOTO_SCOPE] = {"Thermal saves the radiometric plane only. All saves both visible lenses, the thermal display and the radiometric plane.", "“仅热成像”只保存辐射测温数据；“全部镜头”保存两个可见光镜头的图像、热成像显示图像和辐射测温数据。", "「サーマルのみ」は放射温度データのみを保存します。「すべてのレンズ」は 2 つの可視光レンズの画像、サーマル表示画像、放射温度データをすべて保存します。"};
+#endif
 /* A target whose backend has its own bitrate rule sets the minimum to 0 for automatic. */
 #if APCAM_MAIN_BITRATE_MIN_KBPS == 0
 #define MAIN_BITRATE_AUTO_EN " 0 selects the camera's own automatic bitrate."
@@ -1546,6 +1551,7 @@ static constexpr Translations translations = [] {
     result[S_ZT30_THERMAL_HFOV_HELP] = {"Default 2420 assumes the MT11 horizontal FOV of 24.2 degrees. Replace it with a measured ZT30 value when available. 0 disables thermal FOV geometry.", "默认2420假设与MT11相同，即24.2度。可替换为ZT30实测值；0表示禁用热成像视场几何。", "既定値2420はMT11と同じ24.2度と仮定します。ZT30の実測値が得られたら置き換えてください。0は熱画像の画角計算を無効にします。"};
     result[S_ZT30_NATIVE_PARAMETERS] = {"Image controls apply to both RGB lenses without restarting. Overlays and survey settings also apply without restarting. Video formats and network addresses apply after restarting the application.", "图像控制无需重启即可应用于两个 RGB 镜头。叠加和测绘设置也无需重启。视频格式和网络地址在重启应用程序后生效。", "画像調整は再起動せずに両方の RGB レンズへ適用されます。オーバーレイと測量設定も再起動せずに適用されます。映像形式とネットワークアドレスはアプリの再起動後に適用されます。"};
     result[S_ZT30_FIXED_VIDEO] = {"Browser preview: RGB %u × %u H264; thermal %u × %u H264. The RGB RTSP format is configured below.", "浏览器预览：RGB %u × %u H264；热成像 %u × %u H264。RGB RTSP 格式可在下方设置。", "ブラウザープレビュー: RGB %u × %u H264、熱画像 %u × %u H264。RGB RTSP 形式は以下で設定できます。"};
+    result[S_JS_FW_STAGE_C13] = {"Stage %s for the next boot?", "准备在下次启动时试用 %s？", "次回起動時に %s を試しますか？"};
     result[S_JS_FW_CONFIRM_APP] = {"Install %s? The camera application and web interface will restart.", "安装 %s？相机应用程序和网页界面将重启。", "%s をインストールしますか？カメラアプリとウェブ画面が再起動します。"};
     result[S_APP_UPDATE_PENDING] = {"Checking the new application and web interface…", "正在检查新的应用程序和网页界面…", "新しいアプリとウェブ画面を確認しています…"};
     result[S_APP_UPDATE_FAILED] = {"The application update was rolled back. Check camera status.", "应用程序更新已回滚。请检查相机状态。", "アプリの更新を元に戻しました。カメラの状態を確認してください。"};

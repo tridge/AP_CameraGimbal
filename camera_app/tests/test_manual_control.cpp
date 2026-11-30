@@ -44,12 +44,15 @@ void ca_mavlink_server_suspend_gimbal(struct ca_mavlink_server *s)
 }
 void ca_log(const char *format, ...) { (void)format; }
 
-static bool saved_photo, recording;
+static ca_config settings{};
+static ca_photo_scope saved_scope;
+static bool recording;
+const ca_config *ca_media_settings(const ca_media *) { return &settings; }
 float ca_media_zoom(const ca_media *) { return 1; }
 int ca_media_capture_photo(ca_media *, ca_photo_scope scope)
 {
-    saved_photo = scope == CA_PHOTO_SCOPE_ALL;
-    return saved_photo ? 0 : -1;
+    saved_scope = scope;
+    return 0;
 }
 int ca_media_set_recording(ca_media *, bool on)
 {
@@ -79,7 +82,10 @@ int main(void)
     struct apcam_manual_packet p = {.magic = APCAM_MANUAL_MAGIC, .action = APCAM_MANUAL_ACQUIRE};
     // Local capture works before a flight controller connects or a gimbal lease is acquired.
     p.action = APCAM_CAPTURE_PHOTO;
-    assert(exchange(&c, fd, p).result == 0 && saved_photo);
+    settings.photo_scope = CA_PHOTO_SCOPE_ALL;
+    assert(exchange(&c, fd, p).result == 0 && saved_scope == CA_PHOTO_SCOPE_ALL);
+    settings.photo_scope = CA_PHOTO_SCOPE_THERMAL;
+    assert(exchange(&c, fd, p).result == 0 && saved_scope == CA_PHOTO_SCOPE_THERMAL);
     p.action = APCAM_RECORD_START;
     assert(exchange(&c, fd, p).result == 0 && recording);
     p.action = APCAM_RECORD_STOP;

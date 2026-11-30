@@ -3,7 +3,7 @@ include ../tools/build.mk
 
 CAMERA_BACKEND ?= mt11
 include ../include/apcam/targets.mk
-SUPPORTED_BACKENDS := c11 mt11 a8 zr10 zt30 z1mini rpi_libcam_caddx
+SUPPORTED_BACKENDS := c11 c13 mt11 a8 zr10 zt30 z1mini rpi_libcam_caddx
 ifeq ($(filter $(CAMERA_BACKEND),$(SUPPORTED_BACKENDS)),)
 $(error Unsupported CAMERA_BACKEND '$(CAMERA_BACKEND)'; supported backends: $(SUPPORTED_BACKENDS))
 endif
@@ -29,7 +29,7 @@ LIBCAMERA_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libcamera)
 LIBCAMERA_LIBS ?= $(shell $(PKG_CONFIG) --libs libcamera)
 # Stills are encoded with libjpeg(-turbo): Raspberry Pi OS libjpeg-dev.
 LIBJPEG_LIBS ?= -ljpeg
-else ifneq ($(filter $(CAMERA_BACKEND),c11 a8 zr10 zt30 z1mini),)
+else ifneq ($(filter $(CAMERA_BACKEND),c11 c13 a8 zr10 zt30 z1mini),)
 # ARMv7 targets: A8/Z1-Mini glibc and ZR10 uClibc.
 # Per-backend object directories keep incompatible SDKs and libcs separate.
 CROSS_COMPILE ?= arm-linux-
@@ -111,6 +111,13 @@ ifeq ($(CAMERA_BACKEND),c11)
 CFLAGS += -D_FILE_OFFSET_BITS=64 -DCAMERA_APP_USE_POLL -Wno-address-of-packed-member
 C11_LIBDIR ?= $(abspath ../build/c11/rootfs/usr/lib)
 TARGET_LINK_FLAGS := -L$(C11_LIBDIR) -Wl,--allow-shlib-undefined -lhdal -lvendor_isp
+endif
+ifeq ($(CAMERA_BACKEND),c13)
+CFLAGS += -D_FILE_OFFSET_BITS=64
+C13_ROCKIT_INCLUDE ?= $(abspath ../build/c13/rockit/mpi/sdk/include)
+C13_OEM_LIBDIR ?= $(abspath ../build/c13/rockit/lib/lib32)
+TARGET_LINK_FLAGS := -L$(C13_OEM_LIBDIR) -Wl,--allow-shlib-undefined -lrockit
+build/c13/c/src/backends/c13/pipeline.o: CPPFLAGS += -I$(C13_ROCKIT_INCLUDE)
 endif
 # header dependency tracking, so struct layout changes rebuild every user
 DEPFLAGS := -MMD -MP
@@ -355,7 +362,7 @@ endif
 
 ifeq ($(CAMERA_BACKEND):$(filter 1,$(ZT30_RAM_BUILD) $(ZT30_DEV_BUILD)),zt30:1)
 include ../tools/zt30_app.mk
-else ifneq ($(filter $(CAMERA_BACKEND),c11 a8 zr10 z1mini rpi_libcam_caddx),)
+else ifneq ($(filter $(CAMERA_BACKEND),c11 c13 a8 zr10 z1mini rpi_libcam_caddx),)
 A8_XOP_OBJECTS := $(patsubst $(RTSP_ROOT)/%.cpp,build/$(CAMERA_BACKEND)/xop/%.o,\
 	$(XOP_HOST_SOURCES)) build/$(CAMERA_BACKEND)/xop/xop/RtspConnection.o \
 	build/$(CAMERA_BACKEND)/xop/xop/RtpConnection.o
