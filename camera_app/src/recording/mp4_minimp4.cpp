@@ -64,6 +64,7 @@ struct ca_mp4_file {
     uint32_t movie_timescale, media_timescale;
     struct ca_mp4_keyframe *keyframes;
     size_t keyframe_count, keyframe_capacity;
+    bool config_changed;   /* wait for random access before opening the next part */
     bool pending_key;
     bool index_failed;
 };
@@ -368,12 +369,15 @@ static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
             result = MP4E_set_vps(track->mux, track->mux_track_id, annex_b + nal, (int)nal_length);
             track->need_vps = 0;
         } else if (type == (track->is_hevc ? 33U : 7U)) {
-            if (track->is_hevc) {
-                auto *tracks = reinterpret_cast<track_t *>(track->mux->tracks.data);
-                if (!ca_hevc_config(annex_b + nal, nal_length, tracks[track->mux_track_id].hvcc)) {
-                    errno = EINVAL;
-                    return -1;
-                }
+            auto &video = reinterpret_cast<track_t *>(track->mux->tracks.data)[track->mux_track_id];
+            unsigned width, height;
+            if (ca_video_sps_config(codec, annex_b + nal, nal_length, width, height,
+                                    track->is_hevc ? video.hvcc : nullptr)) {
+                video.info.u.v.width = width;
+                video.info.u.v.height = height;
+            } else if (track->is_hevc) {
+                errno = EINVAL;
+                return -1;
             }
             result = MP4E_set_sps(track->mux, track->mux_track_id, annex_b + nal, (int)nal_length);
             track->need_sps = 0;
@@ -593,8 +597,9 @@ static int cache_headers(struct ca_mp4 *writer, const uint8_t *data, size_t leng
         unsigned kind = recording_nal(writer->file->codec, data[nal]);
         if (kind & RandomAccess) *idr = true;
         if (!(kind & ParameterSet)) continue;
-        if (ca_video_cache_parameter_set(writer->headers, writer->file->codec, data + nal, n) < 0)
-            return -1;
+        int changed = ca_video_cache_parameter_set(writer->headers, writer->file->codec, data + nal, n);
+        if (changed < 0) return -1;
+        if (changed && writer->file->index_at) writer->file->config_changed = true;
     }
     return 0;
 }
@@ -708,15 +713,19 @@ int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
     if (writer->error) { errno = writer->error; return -1; }
     int retired = reap_file(writer, false);
     if (retired < 0) goto fail;
-    if (writer->roll_bytes) {
+    if (writer->roll_bytes || writer->file->mux) {
         bool idr;
         if (cache_headers(writer, annex_b, length, &idr) < 0) goto fail;
         /* a failed file ends the recording here; a stalled card defers the
          * new file, whose creation would wait for the card in this thread */
         if ((errno = writer->file->out->error()) != 0) goto fail;
-        if (idr && writer->file->bytes >= writer->roll_bytes && retired == 0 &&
+        bool size_limit = writer->roll_bytes && writer->file->bytes >= writer->roll_bytes;
+        if (idr && (writer->file->config_changed || size_limit) && retired == 0 &&
             !writer->file->out->stalled()) {
             if (roll_file(writer) < 0) goto fail;
+        } else if (writer->file->config_changed) {
+            /* This part's decoder configuration is already on disk. */
+            return 0;
         }
     }
     /* Refuse an access unit before writing any of it if even the conservative

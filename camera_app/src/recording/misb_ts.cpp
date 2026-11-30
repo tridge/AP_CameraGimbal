@@ -70,9 +70,12 @@ int parameter_set_id(ca_video_codec codec,const uint8_t *nal,size_t n)
     return b.valid && id<limit ? int(id) : -1;
 }
 
-void dimensions(ca_misb_ts &mux,ca_video_codec codec,const uint8_t *nal,size_t n, uint8_t *hvcc=nullptr)
+}
+
+bool ca_video_sps_config(ca_video_codec codec, const uint8_t *nal, size_t n,
+                         unsigned &width, unsigned &height, uint8_t *hvcc)
 {
-    if(n<4 || n>4096) return;
+    if(n<4 || n>4096) return false;
     Bits b(nal+(codec==CA_VIDEO_H265 ? 2 : 1),n-(codec==CA_VIDEO_H265 ? 2 : 1));
     uint64_t w,h,left=0,right=0,top=0,bottom=0;
     unsigned chroma=1,separate=0,sx=2,sy=2;
@@ -88,7 +91,8 @@ void dimensions(ca_misb_ts &mux,ca_video_codec codec,const uint8_t *nal,size_t n
         if(b.get(1)) { left=b.ue(); right=b.ue(); top=b.ue(); bottom=b.ue(); }
         if (hvcc) {
             unsigned luma=b.ue(), color=b.ue();
-            if (!b.valid || layers>6 || chroma>3 || luma>7 || color>7) return;
+            if (!b.valid || layers>6 || chroma>3 || luma>7 || color>7) return false;
+            memset(hvcc, 0, 22);
             hvcc[0]=1;
             memcpy(hvcc+1,b.bytes.data()+1,12); // profile, tier, compatibility, constraints, level
             hvcc[13]=0xf0;
@@ -121,9 +125,9 @@ void dimensions(ca_misb_ts &mux,ca_video_codec codec,const uint8_t *nal,size_t n
         if(order==0) b.ue();
         else if(order==1) {
             b.get(1); b.se(); b.se(); unsigned count=b.ue();
-            if(count>256) return;
+            if(count>256) return false;
             while(count--) b.se();
-        } else if(order>2) return;
+        } else if(order>2) return false;
         b.ue(); b.get(1); w=(uint64_t(b.ue())+1)*16; h=uint64_t(b.ue())+1;
         unsigned frame=b.get(1); h*=16*(2-frame);
         if(!frame) b.get(1);
@@ -133,12 +137,14 @@ void dimensions(ca_misb_ts &mux,ca_video_codec codec,const uint8_t *nal,size_t n
         sx=array==1 || array==2 ? 2 : 1;
         sy=(array==1 ? 2 : 1)*(2-frame);
     }
-    if(!b.valid || chroma>3 || w<=sx*(left+right) || h<=sy*(top+bottom)) return;
+    if(!b.valid || chroma>3 || w<=sx*(left+right) || h<=sy*(top+bottom)) return false;
     w-=sx*(left+right); h-=sy*(top+bottom);
-    if(w>16384 || h>16384) return;
-    mux.width=w; mux.height=h;
+    if(w>16384 || h>16384) return false;
+    width=w; height=h;
+    return true;
 }
 
+namespace {
 uint32_t crc(const uint8_t *p,size_t n)
 {
     uint32_t value=0xffffffff;
@@ -200,14 +206,6 @@ int pes(ca_misb_ts &mux,unsigned pid,unsigned counter,uint8_t id,
 }
 }
 
-bool ca_hevc_config(const uint8_t *sps, size_t length, uint8_t header[22])
-{
-    ca_misb_ts parsed;
-    memset(header, 0, 22);
-    dimensions(parsed, CA_VIDEO_H265, sps, length, header);
-    return parsed.width && parsed.height;
-}
-
 int ca_video_cache_parameter_set(std::vector<uint8_t> &headers,ca_video_codec codec,
                                   const uint8_t *nal,size_t length)
 {
@@ -238,7 +236,8 @@ int ca_misb_ts_cache_nal(ca_misb_ts *mux,ca_video_codec codec,
     mux->headers_pending|=changed>0;
     if(nal && length) {
         const unsigned type=codec==CA_VIDEO_H265 ? (nal[0]>>1)&63 : nal[0]&31;
-        if(type==unsigned(codec==CA_VIDEO_H265 ? 33 : 7)) dimensions(*mux,codec,nal,length);
+        if(type==unsigned(codec==CA_VIDEO_H265 ? 33 : 7))
+            ca_video_sps_config(codec,nal,length,mux->width,mux->height);
     }
     return changed;
 }

@@ -1,13 +1,74 @@
 #!/usr/bin/env python3
-"""Shared recorder: FAT-only IDR rollover, telemetry continuity and large offsets."""
+"""Shared recorder: configuration and FAT size rollover, telemetry continuity and large offsets."""
 from pathlib import Path
-import json, os, subprocess, tempfile
+import json, os, re, subprocess, tempfile
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT/'camera_app/tests/test_mp4_rollover'
 def run(*args, **kw):
     return subprocess.run(list(map(str,args)),check=True,capture_output=True,text=True,**kw)
+
+
+def check_config_rollover(root, hevc):
+    codec = 'hevc' if hevc else 'h264'
+    folder = root / codec
+    folder.mkdir()
+    chunks = []
+    expected_headers = []
+    for width in (320, 352):
+        source = folder / f'{width}.{codec}'
+        encoder = 'x265' if hevc else 'x264'
+        params = 'aud=1:bframes=0:keyint=5:min-keyint=5:scenecut=0:repeat-headers=1'
+        if hevc:
+            params += ':open-gop=0:pools=2:log-level=error'
+        run('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=size={width}x240:rate=10',
+            '-frames:v', '10', '-c:v', 'lib'+encoder, '-'+encoder+'-params', params, source)
+        units = re.split(rb'\x00{2,}\x01', source.read_bytes())[1:]
+        headers = {}
+        aud_count = 0
+        for unit in units:
+            kind = (unit[0] >> 1) & 63 if hevc else unit[0] & 31
+            if kind == (35 if hevc else 9):
+                aud_count += 1
+            if kind in ((32, 33, 34) if hevc else (7, 8)):
+                headers[kind] = unit
+                if width == 352 and aud_count > 1:
+                    continue
+            # Send the new headers separately, then four P pictures before the next IDR.
+            if width == 352 and kind in ((19, 20) if hevc else (5,)) and aud_count == 1:
+                continue
+            chunks.append(b'\x00\x00\x00\x01' + unit)
+        expected_headers.append(headers)
+    stream = folder / f'change.{codec}'
+    stream.write_bytes(b''.join(chunks))
+    first = folder / 'video.mp4'
+    second = folder / 'video_part0002.mp4'
+    run(BINARY, stream, first, 0xef53, 'change')
+    assert sorted(folder.glob('*.mp4')) == [first, second], f'{codec} configuration rollover'
+    for part, width, count, headers in zip((first, second), (320, 352), (10, 5), expected_headers):
+        probe = json.loads(run('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_frames',
+            '-show_entries', 'frame=key_frame,width,height:stream=codec_tag_string', '-of', 'json', part).stdout)
+        assert probe['streams'][0]['codec_tag_string'] == ('hvc1' if hevc else 'avc1')
+        frames = probe['frames']
+        assert len(frames) == count and frames[0]['key_frame'] == 1
+        assert all((f['width'], f['height']) == (width, 240) for f in frames)
+        data = part.read_bytes()
+        entry = data.index(b'hvc1' if hevc else b'avc1', data.index(b'stsd'))
+        assert int.from_bytes(data[entry+28:entry+30], 'big') == width
+        pos = data.index(b'hvcC' if hevc else b'avcC')
+        config = data[pos+4:pos-4+int.from_bytes(data[pos-4:pos], 'big')]
+        for unit in headers.values():
+            assert len(unit).to_bytes(2, 'big') + unit in config
+        other_headers = expected_headers[1 if part == first else 0]
+        for kind, unit in other_headers.items():
+            if unit != headers[kind]:
+                assert len(unit).to_bytes(2, 'big') + unit not in config
+        assert not run('ffmpeg', '-v', 'error', '-xerror', '-i', part, '-f', 'null', '-').stderr
+    print(f'PASS {codec} configuration rollover at next IDR')
+
 with tempfile.TemporaryDirectory(prefix='mp4-rollover-') as temp:
     root=Path(temp); fixture=root/'input.h264'
+    for hevc_codec in (True, False):
+        check_config_rollover(root, hevc_codec)
     run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=320x240:rate=10','-t','12',
         '-c:v','libx264','-x264-params','aud=1:bframes=0:slices=4:keyint=10:min-keyint=10:scenecut=0',
         '-pix_fmt','yuv420p','-f','h264',fixture)
