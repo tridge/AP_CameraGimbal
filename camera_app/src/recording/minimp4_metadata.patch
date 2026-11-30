@@ -159,3 +159,63 @@
              {
                  eof_flag = 1;
              } else
+--- minimp4.h
++++ minimp4.h
+@@ -703,6 +703,7 @@
+
+     minimp4_vector_t vsps;  // or dsi for audio
+     minimp4_vector_t vpps;  // not used for audio
++    unsigned char hvcc[22];
+     minimp4_vector_t vvps;  // used for HEVC
+
+ } track_t;
+@@ -1569,23 +1570,9 @@
+                                 }
+                             } else
+                             {
+-                                int numOfVPS  = items_count(&tr->vpps);
++                                int numOfVPS  = items_count(&tr->vvps);
+                                 ATOM(BOX_hvcC);
+-                                // TODO: read actual params from stream
+-                                WRITE_1(1);    // configurationVersion
+-                                WRITE_1(1);    // Profile Space (2), Tier (1), Profile (5)
+-                                WRITE_4(0x60000000); // Profile Compatibility
+-                                WRITE_2(0);    // progressive, interlaced, non packed constraint, frame only constraint flags
+-                                WRITE_4(0);    // constraint indicator flags
+-                                WRITE_1(0);    // level_idc
+-                                WRITE_2(0xf000); // Min Spatial Segmentation
+-                                WRITE_1(0xfc); // Parallelism Type
+-                                WRITE_1(0xfc); // Chroma Format
+-                                WRITE_1(0xf8); // Luma Depth
+-                                WRITE_1(0xf8); // Chroma Depth
+-                                WRITE_2(0);    // Avg Frame Rate
+-                                WRITE_1(3);    // ConstantFrameRate (2), NumTemporalLayers (3), TemporalIdNested (1), LengthSizeMinusOne (2)
+-
++                                for (i = 0; i < 22; i++) WRITE_1(tr->hvcc[i]);
+                                 WRITE_1(3);    // Num Of Arrays
+                                 WRITE_1((1 << 7) | (HEVC_NAL_VPS & 0x3f)); // Array Completeness + NAL Unit Type
+                                 WRITE_2(numOfVPS);
+--- minimp4.h
++++ minimp4.h
+@@ -1227,6 +1227,7 @@
+         index_bytes += tr->smpl.bytes * (sizeof(sample_t) + 4 + 4) / sizeof(sample_t);
+         index_bytes += tr->vsps.bytes;
+         index_bytes += tr->vpps.bytes;
++        index_bytes += tr->vvps.bytes;
+ 
+         ERR(write_pending_data(mux, tr));
+     }
+@@ -1770,6 +1771,7 @@
+         track_t *tr = ((track_t*)mux->tracks.data) + ntr;
+         minimp4_vector_reset(&tr->vsps);
+         minimp4_vector_reset(&tr->vpps);
++        minimp4_vector_reset(&tr->vvps);
+         minimp4_vector_reset(&tr->smpl);
+         minimp4_vector_reset(&tr->pending_sample);
+     }
+@@ -2266,3 +2266,5 @@
+     tr.u.v.height = height;
+     h->mux_track_id = MP4E_add_track(mux, &tr);
++    if (h->mux_track_id < 0)
++        return h->mux_track_id;
+     h->mux = mux;

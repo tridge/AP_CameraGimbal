@@ -97,6 +97,7 @@ static void *client_thread(void *opaque)
     uint8_t selection;
     const uint8_t success = 0U;
     bool started = false;
+    bool hevc;
     struct timeval timeout = {.tv_sec = 3, .tv_usec = 0};
     int no_delay = 1;
 
@@ -111,14 +112,14 @@ static void *client_thread(void *opaque)
         selection >= LIVE_STREAMS) goto done;
 
     pthread_mutex_lock(&server->lock);
-    if (!server->streams[selection].configured ||
-        !server->streams[selection].h264) {
+    if (!server->streams[selection].configured) {
         pthread_mutex_unlock(&server->lock);
         selection = 1U;
         (void)send(client->fd, &selection, 1U, MSG_NOSIGNAL);
         goto done;
     }
     config_generation = server->streams[selection].config_generation;
+    hevc = !server->streams[selection].h264;
     width = server->streams[selection].width;
     height = server->streams[selection].height;
     frame_rate = server->streams[selection].frame_rate;
@@ -127,7 +128,7 @@ static void *client_thread(void *opaque)
     if (send(client->fd, &success, 1U, MSG_NOSIGNAL) != 1) goto done;
 
     if (ca_fmp4_open(&writer, width, height, frame_rate, socket_write,
-                      client) < 0) goto done;
+                      client, hevc) < 0) goto done;
     while (!atomic_load(&server->stop)) {
         uint8_t *frame;
         size_t length;
@@ -148,6 +149,7 @@ static void *client_thread(void *opaque)
             pthread_mutex_unlock(&server->lock);
             break;
         }
+        if (server->streams[selection].generation != generation + 1U) started = false;
         generation = server->streams[selection].generation;
         length = server->streams[selection].length;
         pts = server->streams[selection].pts;
@@ -158,11 +160,10 @@ static void *client_thread(void *opaque)
                                   length);
         pthread_mutex_unlock(&server->lock);
         if (frame == NULL) break;
-        /* minimp4 needs SPS/PPS from an IDR access unit before it can emit the
-         * initialization segment.  Never begin a viewer on a P-frame. */
+        /* Start on a random access picture carrying the codec parameter sets. */
         if (key_frame) started = true;
         if (writer != NULL && started) {
-            if (ca_fmp4_write_h264(writer, frame, length, pts,
+            if (ca_fmp4_write_video(writer, frame, length, pts,
                                     key_frame, hfov_deg) < 0) {
                 free(frame);
                 break;
@@ -317,6 +318,7 @@ int ca_live_video_server_publish(struct ca_live_video_server *server,
 {
     struct live_stream *state;
     uint8_t *copy;
+    uint64_t config_generation;
 
     if (server == NULL || stream >= LIVE_STREAMS || annex_b == NULL ||
         length == 0U) {
@@ -324,18 +326,18 @@ int ca_live_video_server_publish(struct ca_live_video_server *server,
         return -1;
     }
     pthread_mutex_lock(&server->lock);
-    if (server->clients == 0U || !server->streams[stream].configured ||
-        !server->streams[stream].h264) {
+    if (server->clients == 0U || !server->streams[stream].configured) {
         pthread_mutex_unlock(&server->lock);
         return 0;
     }
+    config_generation = server->streams[stream].config_generation;
     pthread_mutex_unlock(&server->lock);
     copy = (uint8_t*)(malloc(length));
     if (copy == NULL) return -1;
     memcpy(copy, annex_b, length);
     pthread_mutex_lock(&server->lock);
     state = &server->streams[stream];
-    if (!state->configured || !state->h264) {
+    if (state->config_generation != config_generation) {
         pthread_mutex_unlock(&server->lock);
         free(copy);
         return 0;

@@ -29,6 +29,9 @@ int ca_misb_ts_write(ca_misb_ts *mux, ca_video_codec codec,
                       bool key_frame, const ca_metadata *metadata, const timespec *utc,
                       ca_misb_write_fn write, void *opaque);
 
+/* Fixed HEVCDecoderConfigurationRecord fields from one SPS NAL. */
+bool ca_hevc_config(const uint8_t *sps, size_t length, uint8_t header[22]);
+
 /* Cache only the current version of each H.264/H.265 parameter-set ID.
  * Returns 1 on replacement/insertion, 0 for unchanged or unusable NALs,
  * or -1 if the set of active headers exceeds the bounded cache. */

@@ -344,10 +344,11 @@ static int file_open(struct ca_mp4_file **result, const char *path,
 /* Each call is one complete encoder access unit, including all slices and
  * SEI. Use MP4E_put_sample once: treating each NAL as a picture breaks SEI
  * association and fragmented MP4 with multi-slice encoders. */
-static int write_h264(mp4_h26x_writer_t *h264, unsigned frame_duration,
+static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
                       const uint8_t *annex_b, size_t length, uint64_t pts90k,
                       char *json, size_t *json_length, float hfov_deg)
 {
+    const auto codec = track->is_hevc ? CA_VIDEO_H265 : CA_VIDEO_H264;
     size_t offset = 0U, nal, nal_length, used = 0U;
     bool picture = false, key = false;
     uint8_t sei[CA_VIDEO_METADATA_SEI_MAX];
@@ -359,28 +360,38 @@ static int write_h264(mp4_h26x_writer_t *h264, unsigned frame_duration,
     }
     while (ca_annexb_next(annex_b, length, &offset, &nal, &nal_length)) {
         if (nal_length == 0U) continue;
-        unsigned type = annex_b[nal] & 31U;
+        unsigned type = track->is_hevc ? (annex_b[nal] >> 1) & 63U : annex_b[nal] & 31U;
         int result = MP4E_STATUS_OK;
-        if (type == 7U) {
-            result = MP4E_set_sps(h264->mux, h264->mux_track_id, annex_b + nal, (int)nal_length);
-            h264->need_sps = 0;
-        } else if (type == 8U) {
-            result = MP4E_set_pps(h264->mux, h264->mux_track_id, annex_b + nal, (int)nal_length);
-            h264->need_pps = 0;
-        } else if (ca_video_nal_is_vcl(CA_VIDEO_H264, annex_b[nal])) {
+        if (track->is_hevc && type == 32U) {
+            result = MP4E_set_vps(track->mux, track->mux_track_id, annex_b + nal, (int)nal_length);
+            track->need_vps = 0;
+        } else if (type == (track->is_hevc ? 33U : 7U)) {
+            if (track->is_hevc) {
+                auto *tracks = reinterpret_cast<track_t *>(track->mux->tracks.data);
+                if (!ca_hevc_config(annex_b + nal, nal_length, tracks[track->mux_track_id].hvcc)) {
+                    errno = EINVAL;
+                    return -1;
+                }
+            }
+            result = MP4E_set_sps(track->mux, track->mux_track_id, annex_b + nal, (int)nal_length);
+            track->need_sps = 0;
+        } else if (type == (track->is_hevc ? 34U : 8U)) {
+            result = MP4E_set_pps(track->mux, track->mux_track_id, annex_b + nal, (int)nal_length);
+            track->need_pps = 0;
+        } else if (ca_video_nal_is_vcl(codec, annex_b[nal])) {
             picture = true;
-            if (type == 5U) key = true;
+            if (track->is_hevc ? type >= 16U && type <= 21U : type == 5U) key = true;
         }
         if (result != MP4E_STATUS_OK) { errno = EIO; return -1; }
     }
     if (!picture) return 0;
-    if (h264->need_sps || h264->need_pps || (h264->need_idr && !key)) return 0;
+    if ((track->is_hevc && track->need_vps) || track->need_sps || track->need_pps || (track->need_idr && !key)) return 0;
     ca_metadata_snapshot(&metadata);
     metadata.hfov_deg = hfov_deg;
     if (clock_gettime(CLOCK_REALTIME, &utc) < 0) return -1;
     *json_length = ca_video_metadata_json(&metadata, &utc, pts90k,
                                          json, CA_VIDEO_METADATA_JSON_MAX);
-    size_t sei_length = ca_video_metadata_sei(CA_VIDEO_H264, json, *json_length,
+    size_t sei_length = ca_video_metadata_sei(codec, json, *json_length,
                                               sei, sizeof(sei));
     if (sei_length == 0U) { errno = EOVERFLOW; return -1; }
     /* Three-byte Annex-B start codes expand by one byte in MP4. */
@@ -397,21 +408,21 @@ static int write_h264(mp4_h26x_writer_t *h264, unsigned frame_duration,
     offset = 0U;
     while (ca_annexb_next(annex_b, length, &offset, &nal, &nal_length)) {
         if (nal_length == 0U) continue;
-        unsigned type = annex_b[nal] & 31U;
-        bool vcl = ca_video_nal_is_vcl(CA_VIDEO_H264, annex_b[nal]);
+        unsigned type = track->is_hevc ? (annex_b[nal] >> 1) & 63U : annex_b[nal] & 31U;
+        bool vcl = ca_video_nal_is_vcl(codec, annex_b[nal]);
         if (vcl && !inserted) {
             APPEND_NAL(sei + 4U, sei_length - 4U);
             inserted = true;
         }
-        if (vcl || type == 6U) APPEND_NAL(annex_b + nal, nal_length);
+        if (vcl || (track->is_hevc ? type == 39U || type == 40U : type == 6U)) APPEND_NAL(annex_b + nal, nal_length);
     }
 #undef APPEND_NAL
-    int result = MP4E_put_sample(h264->mux, h264->mux_track_id,
+    int result = MP4E_put_sample(track->mux, track->mux_track_id,
                                  sample, (int)used, (int)frame_duration,
                                  key ? MP4E_SAMPLE_RANDOM_ACCESS : MP4E_SAMPLE_DEFAULT);
     free(sample);
     if (result != MP4E_STATUS_OK) { errno = EIO; return -1; }
-    h264->need_idr = 0;
+    track->need_idr = 0;
     return 1;
 }
 
@@ -459,7 +470,7 @@ static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *anne
     while (ca_annexb_next(annex_b, length, &offset, &nal, &nal_length)) {
         if (nal_length != 0U && (annex_b[nal] & 31U) == 5U) writer->pending_key = true;
     }
-    int result = write_h264(&writer->h264, writer->frame_duration, annex_b, length,
+    int result = write_video_sample(&writer->h264, writer->frame_duration, annex_b, length,
                             writer->next_pts90k, json, &json_length, hfov_deg);
     if (result <= 0) return result;
     writer->next_pts90k += writer->frame_duration;
@@ -747,7 +758,7 @@ static int stream_write_at(int64_t offset, const void *buffer, size_t size,
 }
 
 int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
-                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque)
+                 unsigned frame_rate, ca_fmp4_write_fn write, void *opaque, bool hevc)
 {
     struct ca_fmp4 *writer;
 
@@ -764,7 +775,7 @@ int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
     writer->mux = MP4E_open(1, 1, writer, stream_write_at);
     if (writer->mux == NULL || writer->failed ||
         mp4_h26x_write_init(&writer->h264, writer->mux,
-                            (int)width, (int)height, 0) != MP4E_STATUS_OK) {
+                            (int)width, (int)height, hevc) != MP4E_STATUS_OK) {
         int saved_errno = errno != 0 ? errno : EIO;
         if (writer->mux != NULL) (void)MP4E_close(writer->mux);
         delete writer;
@@ -775,7 +786,7 @@ int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
     return 0;
 }
 
-int ca_fmp4_write_h264(struct ca_fmp4 *writer, const uint8_t *annex_b,
+int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
                        size_t length, uint64_t pts, bool key_frame, float hfov_deg)
 {
     (void)pts;
@@ -786,7 +797,7 @@ int ca_fmp4_write_h264(struct ca_fmp4 *writer, const uint8_t *annex_b,
     }
     char json[CA_VIDEO_METADATA_JSON_MAX];
     size_t json_length;
-    int result = write_h264(&writer->h264, writer->frame_duration, annex_b, length,
+    int result = write_video_sample(&writer->h264, writer->frame_duration, annex_b, length,
                             writer->next_pts90k, json, &json_length, hfov_deg);
     if (result > 0) writer->next_pts90k += writer->frame_duration;
     return result < 0 ? -1 : 0;
