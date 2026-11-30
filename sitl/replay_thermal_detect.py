@@ -37,10 +37,20 @@ def decode(message):
     return report
 
 
-def port(kind=socket.SOCK_STREAM):
-    with socket.socket(socket.AF_INET, kind) as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+def port(kind=None):
+    """a port free for the given kind of socket, or for both when not given"""
+    while True:
+        with socket.socket(socket.AF_INET, kind or socket.SOCK_STREAM) as s:
+            s.bind(('127.0.0.1', 0))
+            number = s.getsockname()[1]
+            if kind:
+                return number
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                    u.bind(('127.0.0.1', number))
+                return number
+            except OSError:
+                continue
 
 
 def ready(path, process, timeout=30):
@@ -147,6 +157,7 @@ def main():
                     link.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS,
                                             mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
                 message = link.recv_match(type='DATA96', blocking=True, timeout=.2)
+                now = time.monotonic()
                 report = decode(message) if message else None
                 if report:
                     report['received_s'] = round(now - began, 3)
