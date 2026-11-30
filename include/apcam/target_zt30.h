@@ -35,7 +35,7 @@
 #ifndef SOC_TEMPERATURE_PATH
 #define SOC_TEMPERATURE_PATH "/sys/devices/virtual/mstar/msys/TEMP_R"
 #endif
-#define SOC_TEMPERATURE_LABELLED_CELSIUS 1
+#define SOC_TEMPERATURE_FORMAT SocTemperatureFormat::LabelledCelsius
 #define APCAM_VENDOR_PORT 37260
 #define APCAM_WEB_PORT 80
 #define APCAM_LENS1_TYPE APCAM_LENS_TYPE_RGB

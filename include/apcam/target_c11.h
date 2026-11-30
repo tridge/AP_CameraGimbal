@@ -33,6 +33,7 @@
 #define APCAM_HAVE_EXTERNAL_UART 0
 #define APCAM_HAVE_SSH_KEYS 0
 #define APCAM_HAVE_SOC_TEMPERATURE 1
+#define SOC_TEMPERATURE_FORMAT SocTemperatureFormat::Celsius
 #ifndef SOC_TEMPERATURE_PATH
 #define SOC_TEMPERATURE_PATH "/sys/class/thermal/thermal_zone0/temp"
 #endif
