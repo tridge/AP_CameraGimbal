@@ -628,3 +628,16 @@ the SITL pattern, capture-time position metadata, and recovery after restarting
 the proxy alongside the two existing display streams. The camera runs without
 its local raw HTTP listener, so stream 3 start/stop commands are also checked
 with SupportProxy as the only transport.
+
+### HEVC live view
+
+Run `python3 sitl/run_h265_view.py` from the project root. It builds an MT11
+simulator with a moving test pattern and keeps running until Ctrl-C. The fresh
+configuration in `build/h265-view/runtime` uses H.265 on the main stream and
+H.264 on the secondary. Later launches preserve edits made in the web UI.
+
+Open <http://127.0.0.1:18081/live> (admin / ardupilot). Compare both streams
+using the selector. The main stream exercises the browser's native HEVC decoder.
+For an independent viewer, open `rtsp://127.0.0.1:18554/video1` in VLC while
+the browser is connected. Run `python3 sitl/test_h265_view.py` in a second
+terminal to check decoded frames on both HTTP streams and the main RTSP stream.
