@@ -4980,12 +4980,7 @@ static bool read_soc_temperature(int *millidegrees)
 {
 /* Kernel thermal zone where available; otherwise the SS928 sensor registers. */
 #ifdef SOC_TEMPERATURE_PATH
-#ifdef SOC_TEMPERATURE_LABELLED_CELSIUS
-    constexpr bool labelled=true;
-#else
-    constexpr bool labelled=false;
-#endif
-    return apcam_read_soc_temperature(SOC_TEMPERATURE_PATH,labelled,millidegrees);
+    return apcam_read_soc_temperature(SOC_TEMPERATURE_PATH,SOC_TEMPERATURE_FORMAT,millidegrees);
 #else
     int fd = -1;
     void *mapping = MAP_FAILED;
@@ -5156,14 +5151,8 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
 #if WEB_HAVE_SOC_TEMPERATURE
     page.appendf("<tr><th>%s</th><td>", T(S_STATUS_SOC_TEMPERATURE));
     if (have_soc_temperature) {
-        int absolute = soc_temperature < 0 ? -soc_temperature : soc_temperature;
-#ifdef SOC_TEMPERATURE_LABELLED_CELSIUS
-        page.appendf(T(S_STATUS_SOC_AVERAGE),soc_temperature < 0 ? "-" : "",absolute / 1000);
-#else
-        page.appendf(T(S_STATUS_SOC_AVERAGE),
-                   soc_temperature < 0 ? "-" : "", absolute / 1000,
-                   (absolute % 1000) / 100);
-#endif
+        constexpr int precision = SOC_TEMPERATURE_FORMAT == SocTemperatureFormat::Millidegrees ? 1 : 0;
+        page.appendf(T(S_STATUS_SOC_VALUE), precision, soc_temperature / 1000.0);
     } else {
         page.append(T(S_UNAVAILABLE));
     }

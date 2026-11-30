@@ -459,7 +459,7 @@ enum string_id {
     S_STATUS_CPU_BUSY,
     S_STATUS_LOAD,
     S_STATUS_SOC_TEMPERATURE,
-    S_STATUS_SOC_AVERAGE,
+    S_STATUS_SOC_VALUE,
     S_STATUS_MEMORY,
     S_STATUS_MEMORY_VALUE,
     S_STATUS_IPV4,
@@ -1209,12 +1209,10 @@ static constexpr Translations translations = [] {
     result[S_STATUS_CPU_BUSY] = {"%u%% busy across %u cores (load average %.*s is inflated by the media driver's kernel threads)", "占用 %u%%，共 %u 个核心（负载平均值 %.*s 因媒体驱动的内核线程而偏高）", "使用率 %u%%、%u コア（ロードアベレージ %.*s はメディアドライバーのカーネルスレッドにより高めに出ます）"};
     result[S_STATUS_LOAD] = {"Load", "负载", "負荷"};
     result[S_STATUS_SOC_TEMPERATURE] = {"SoC temperature", "SoC 温度", "SoC 温度"};
-#if APCAM_TARGET == APCAM_TARGET_ZT30
-    result[S_STATUS_SOC_AVERAGE] = {"%s%d &deg;C", "%s%d &deg;C", "%s%d &deg;C"};
-#elif APCAM_TARGET == APCAM_TARGET_Z1_MINI
-    result[S_STATUS_SOC_AVERAGE] = {"%s%d.%d &deg;C", "%s%d.%d &deg;C", "%s%d.%d &deg;C"};
+#if APCAM_TARGET == APCAM_TARGET_MT11
+    result[S_STATUS_SOC_VALUE] = {"%.*f &deg;C (three-sensor average)", "%.*f &deg;C（三个传感器的平均值）", "%.*f &deg;C（3 センサーの平均）"};
 #else
-    result[S_STATUS_SOC_AVERAGE] = {"%s%d.%d &deg;C (three-sensor average)", "%s%d.%d &deg;C（三个传感器的平均值）", "%s%d.%d &deg;C（3 センサーの平均）"};
+    result[S_STATUS_SOC_VALUE] = {"%.*f &deg;C", "%.*f &deg;C", "%.*f &deg;C"};
 #endif
     result[S_STATUS_MEMORY] = {"Memory", "内存", "メモリ"};
     result[S_STATUS_MEMORY_VALUE] = {"%ld MiB available / %ld MiB", "可用 %ld MiB / 共 %ld MiB", "空き %ld MiB / 合計 %ld MiB"};
