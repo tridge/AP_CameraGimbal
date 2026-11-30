@@ -92,9 +92,14 @@ ca_project_status ca_project_pixel(const ca_metadata &m, float hfov, unsigned wi
 
 void ca_detection_tracker::configure(const ca_tracker_config &c)
 {
+    const bool enabling_confirmation = !config.confirm_ms && c.confirm_ms;
     config = c;
     // with confirmation off nothing may stay tentative
-    if (!c.confirm_ms) for (auto &o : objects) if (o.used) o.confirmed = true;
+    for (auto &o : objects) {
+        if (!o.used) continue;
+        if (!c.confirm_ms) o.confirmed = true;
+        else if (enabling_confirmation && (!o.reported || o.lost)) o.confirmed = o.again = false;
+    }
 }
 
 // A reported object goes out of view: one LOST report, and it is kept for its ID.
@@ -106,8 +111,9 @@ void ca_detection_tracker::lose(object &o)
     }
     lost.push_back(report_for(o, CA_DETECTION_LOST));
     o.lost = true;
-    // seeing it again must be confirmed again
+    // seeing it again must be confirmed again, by two sightings after this
     o.confirmed = config.confirm_ms == 0;
+    o.again = false;
 }
 
 void ca_detection_tracker::retire(uint32_t slot)
@@ -173,7 +179,7 @@ void ca_detection_tracker::add(const ca_detection &d)
     if (best) {
         auto &o = *best;
         if (d.image_ms <= o.last.image_ms) return;
-        const bool timely = d.image_ms-o.last.image_ms <= config.confirm_ms;
+        const bool timely = (!o.lost || o.again) && d.image_ms-o.last.image_ms <= config.confirm_ms;
         // too late to confirm a new object: the wait starts again from this sighting alone
         if (!o.confirmed && !o.reported && !timely) o.count = 0;
         // a bounded mean: steady for a fixed source, yet able to follow one that drifts
@@ -184,6 +190,7 @@ void ca_detection_tracker::add(const ca_detection &d)
         o.alt += (d.alt_m-o.alt)/o.count;
         if (!o.confirmed && timely) o.confirmed = true;
         o.last = d;
+        o.again = o.lost;
         if (o.lost && o.confirmed) {
             // back in view under the ID it had
             o.lost = false;

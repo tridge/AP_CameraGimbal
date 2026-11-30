@@ -129,7 +129,7 @@ static void update_detection(struct ca_mavlink_server *s, uint64_t now)
         const auto n=ca_detector_counters();
         CA_BINLOG(CA_LOG_TDST,ca_log_tdst,.accepted=n.accepted,.busy=n.busy_drops,.rate=n.rate_drops,
             .completed=n.completed,.bad=n.bad_frames,.result_drops=n.result_drops+d.stale,.no_pose=d.no_pose,
-            .no_terrain=d.no_terrain,.sent=d.sent,.objects=uint8_t(std::min(d.tracker.active(),255U)),
+            .no_terrain=d.no_terrain,.sent=d.sent,.objects=uint16_t(d.tracker.active()),
             .lost_drops=d.tracker.dropped());
     }
 }

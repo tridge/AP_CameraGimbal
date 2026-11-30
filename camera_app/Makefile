@@ -1194,7 +1194,9 @@ thermal-worker-test: build/tests/test_thermal_worker
 
 test: thermal-worker-test
 
-build/tests/test_detection: tests/test_detection.cpp src/protocol/detection.cpp src/protocol/survey.cpp src/protocol/targeting.cpp src/config.cpp include/camera_app/detection.h
+build/tests/test_detection: tests/test_detection.cpp src/protocol/detection.cpp src/protocol/survey.cpp src/protocol/targeting.cpp src/config.cpp \
+        include/camera_app/detection.h include/camera_app/survey.h include/camera_app/targeting.h \
+        include/camera_app/metadata.h include/camera_app/terrain.h include/camera_app/config.h $(APCAM_HEADERS)
 	@mkdir -p $(@D)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) $(filter %.cpp,$^) -pthread -o $@
 
