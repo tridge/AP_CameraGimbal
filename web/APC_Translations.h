@@ -510,6 +510,8 @@ enum string_id {
     S_LIVE_SECONDARY,
     S_LIVE_STARTING,
     S_LIVE_HELP,
+    S_LIVE_EXTERNAL,
+    S_LIVE_EXTERNAL_HELP,
     S_LIVE_PTZ,
     S_LIVE_ENABLE_MANUAL,
     S_LIVE_MANUAL_NOTICE,
@@ -1233,6 +1235,8 @@ static constexpr Translations translations = [] {
     result[S_LIVE_SECONDARY] = {"Secondary / video2", "子码流 / video2", "サブ / video2"};
     result[S_LIVE_STARTING] = {"Starting live stream&hellip;", "正在启动实时视频流&hellip;", "ライブストリームを開始しています&hellip;"};
     result[S_LIVE_HELP] = {"H.265 playback requires HEVC support on this device. You can select the other stream above.", "播放 H.265 需要此设备支持 HEVC。您可以在上方选择另一路视频流。", "H.265 の再生には端末の HEVC 対応が必要です。上のメニューから別のストリームを選択できます。"};
+    result[S_LIVE_EXTERNAL] = {"View outside the browser", "在浏览器外观看", "ブラウザー以外で再生"};
+    result[S_LIVE_EXTERNAL_HELP] = {"In VLC, choose Open Network Stream and paste this address.", "在 VLC 中选择“打开网络串流”，然后粘贴此地址。", "VLC の「ネットワークストリームを開く」にこのアドレスを貼り付けてください。"};
     result[S_LIVE_PTZ] = {"Pan, tilt and zoom", "水平转动、俯仰与变焦", "パン・チルト・ズーム"};
     result[S_LIVE_ENABLE_MANUAL] = {"Enable manual gimbal control", "启用手动云台控制", "ジンバルの手動操作を有効にする"};
     result[S_LIVE_MANUAL_NOTICE] = {"Manual control temporarily blocks other gimbal commands and pauses ROI tracking. It clears on camera app restart or reboot, and expires if this page disconnects. Direction buttons send bounded 180 ms pulses and always issue a stop.", "手动控制会暂时阻止其他云台命令并暂停 ROI 跟踪。重启相机应用或相机后将清除，页面断开连接后会过期。方向按钮发送限定为 180 ms 的脉冲，并且始终会随后发送停止命令。", "手動操作中は他のジンバルコマンドと ROI 追跡を一時停止します。アプリやカメラの再起動、ページの切断で解除されます。方向ボタンは 180 ms に制限したパルスを送り、必ず停止コマンドを送信します。"};

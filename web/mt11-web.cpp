@@ -1075,34 +1075,27 @@ static int renameat2(int olddir, const char *oldname, int newdir,
 }
 #endif /* !WEB_INSTALLS_FIRMWARE */
 
+static unsigned port_from_env(const char *name, unsigned fallback)
+{
+    const char *text = getenv(name);
+    if (!text || !*text) return fallback;
+    char *end;
+    errno = 0;
+    unsigned long port = strtoul(text, &end, 10);
+    return !errno && !*end && port > 0 && port <= 65535 ? (unsigned)port : fallback;
+}
+
 static unsigned live_video_port(void)
 {
-#ifdef MT11_WEB_TEST
-    const char *text = getenv("MT11_WEB_LIVE_PORT");
-    char *end;
-    unsigned long value;
-
-    if (text != NULL && *text != '\0') {
-        errno = 0;
-        value = strtoul(text, &end, 10);
-        if (errno == 0 && *end == '\0' && value > 0U && value <= 65535U) {
-            return (unsigned)value;
-        }
-    }
-#endif
+    unsigned port = LIVE_VIDEO_PORT;
 #if APCAM_TARGET == APCAM_TARGET_Z1_MINI
-    /* Z1 camera-app derives the private preview socket from its RTSP port. */
-    const char *rtsp = getenv("CAMERA_APP_RTSP_PORT");
-    if (rtsp != NULL && *rtsp != '\0') {
-        char *last;
-        errno = 0;
-        unsigned long port = strtoul(rtsp, &last, 10);
-        if (errno == 0 && *last == '\0' && port > 0 && port < 65535) {
-            return (unsigned)port + 1U;
-        }
-    }
+    unsigned rtsp = port_from_env("CAMERA_APP_RTSP_PORT", 8554);
+    if (rtsp < 65535) port = rtsp + 1;
 #endif
-    return LIVE_VIDEO_PORT;
+#ifdef MT11_WEB_TEST
+    port = port_from_env("MT11_WEB_LIVE_PORT", port);
+#endif
+    return port;
 }
 
 static void relay_live_video(int fd, unsigned stream)
@@ -5308,7 +5301,7 @@ static char *render_live_page(size_t *page_len)
     char secondary[160] = "";
     if (APCAM_NUM_STREAMS >= 2)
         snprintf(secondary, sizeof(secondary), "<option value=1>%s</option>", T(S_LIVE_SECONDARY));
-    webroot.render(page, "live-video.html", {T(S_LIVE_STREAM), T(S_LIVE_MAIN), secondary, T(S_LIVE_STARTING), T(S_LIVE_HELP), T(S_LIVE_PTZ), T(S_LIVE_ENABLE_MANUAL), T(S_LIVE_MANUAL_NOTICE)});
+    webroot.render(page, "live-video.html", {T(S_LIVE_STREAM), T(S_LIVE_MAIN), secondary, T(S_LIVE_STARTING), T(S_LIVE_HELP), T(S_LIVE_PTZ), T(S_LIVE_ENABLE_MANUAL), T(S_LIVE_MANUAL_NOTICE), T(S_LIVE_EXTERNAL), T(S_LIVE_EXTERNAL_HELP), APC_TemplateValue("%u", port_from_env("CAMERA_APP_RTSP_PORT", 8554))});
     webroot.render(page, "live-controls.html", {T(S_LIVE_CENTRE), T(S_LIVE_RATE), T(S_LIVE_ZOOM), APC_TemplateValue("%g", (double)APC_Camera::get_singleton().zoom_control_max()), T(S_LIVE_NO_COMMANDS), T(S_LIVE_ATTITUDE), T(S_LIVE_ATTITUDE_UNAVAILABLE), T(S_LIVE_YAW), T(S_LIVE_ROLL), T(S_LIVE_PITCH), T(S_LIVE_YAW), T(S_LIVE_ROLL_RATE), T(S_LIVE_PITCH_RATE), T(S_LIVE_YAW_RATE), T(S_LIVE_WAITING_GIMBAL), csrf_token, APCAM_TARGET == APCAM_TARGET_ZT30 ? "1" : "0"});
 #if !APCAM_HAVE_ZOOM
     page.append("<style>.zoom-row:has(#live-zoom){display:none}</style>");

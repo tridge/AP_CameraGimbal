@@ -128,10 +128,12 @@ def main():
                 result = browser.js('return measure;')
                 frames = result['frames']
                 fps = (len(frames) - 1) * 1000 / (frames[-1][0] - frames[0][0]) if len(frames) > 1 else 0
+                longest_gap = max((b[0] - a[0] for a, b in zip(frames, frames[1:])), default=0)
                 assert fps >= args.min_fps, f'Only {fps:.1f} displayed fps after catch-up'
                 assert result['seeks'] < 4, f'Repeated catch-up interrupts playback: {result["seeks"]}'
                 print(f'PASS pause held for 5s; resumed within {lag:.2f}s of live; '
-                      f'{fps:.1f} displayed fps; {result["seeks"]} further seeks')
+                      f'{fps:.1f} displayed fps; longest frame gap {longest_gap:.0f} ms; '
+                      f'{result["seeks"]} further seeks')
             except Exception:
                 print((root / 'firefox.log').read_text())
                 raise

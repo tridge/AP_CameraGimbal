@@ -26,7 +26,10 @@
     if (retry !== null) { window.clearTimeout(retry); retry = null; }
     startedAt = performance.now();
     status.textContent = L.connecting;
-    video.src = '/live/video' + (Number(stream.value) + 1) + '.mp4?start=' + Date.now();
+    const path = '/video' + (Number(stream.value) + 1);
+    const rtsp = document.getElementById('live-rtsp');
+    rtsp.textContent = 'rtsp://' + location.hostname + ':' + rtsp.dataset.port + path;
+    video.src = '/live' + path + '.mp4?start=' + Date.now();
     video.load(); video.play().catch(() => {});
   };
   const reconnect = message => {
