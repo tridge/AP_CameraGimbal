@@ -37,6 +37,12 @@ Older AP builds from before the external webroot reject the new asset files
 in the web update archive. Use the XFRobot `.gcu` updater once when moving
 from one of those builds; later updates work through the AP web UI.
 
+For cameras already running the original external webroot, the H.265 live-view
+release can be installed directly through the web UI. It uses the existing
+asset names and installs an updater that accepts new flat webroot filenames.
+If a later release adds assets and the original updater rejects it, install
+the H.265 live-view release first, then upload the later release.
+
 If a web server with recovery support is installed without its webroot files,
 open the camera's main URL. Its built-in firmware recovery page lets you log in
 with the existing password and upload the complete `.gcu` package. Missing or

@@ -329,6 +329,7 @@ int statvfs(const char *path, struct statvfs *st) {
         inputs=self.base/'inputs';inputs.mkdir();assets=inputs/'webroot';assets.mkdir()
         for name,data in self.payload.items():
             path=inputs/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+        (assets/'new-widget.wasm.gz').write_bytes(b'future asset')
         args=argparse.Namespace(camera_app=inputs/'camera-app',web_app=inputs/'zt30-web',sdk=inputs/'encoder-sdk.so',
                                 webroot=assets,runtime_root=self.runtime,readelf='readelf',version='test-1',output=self.base/'builder.apbundle')
         def checked(path,*args,**kwargs):
@@ -338,6 +339,7 @@ int statvfs(const char *path, struct statvfs *st) {
             self.assertEqual(first,second);self.assertEqual(args.output.read_bytes(),data)
             self.assertEqual(checker.call_count,6)
             self.assertEqual(self.call('stage',args.output),first['slot'])
+            self.assertEqual((self.root/'slots'/first['slot']/'webroot/new-widget.wasm.gz.txt').read_bytes(), b'future asset')
         with patch.object(builder,'check',side_effect=ValueError('ABI incompatible')):
             with self.assertRaisesRegex(ValueError,'ABI incompatible'):builder.build(args)
         self.assertEqual(args.output.read_bytes(),data) # rejected build cannot damage previous output

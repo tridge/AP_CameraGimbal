@@ -13,6 +13,7 @@ import re
 import struct
 import tempfile
 from check_zt30_elf import check
+from web_assets import HEVC_ASSETS, zt30_storage_name
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 32 * 1024 * 1024
@@ -66,6 +67,13 @@ def build(args):
             if len(name.split('/')) > 4 or not all(token(p, 80) for p in name.split('/')[1:]):
                 raise ValueError('invalid asset directory')
             continue
+        if not token(path.name, 80):
+            raise ValueError('invalid asset input: ' + name)
+        if path.name in HEVC_ASSETS:
+            continue
+        name = str(Path(name).with_name(zt30_storage_name(path.name)))
+        if name in sources:
+            raise ValueError('duplicate asset storage name: ' + name)
         if not path.is_file() or not asset(name):
             raise ValueError('invalid asset input: ' + name)
         sources[name] = path

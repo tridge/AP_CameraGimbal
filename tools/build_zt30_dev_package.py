@@ -7,6 +7,7 @@ cannot discover it as SIYI_ZT30_UpgradeSD.bin accidentally.
 """
 import argparse, hashlib, json, os, shutil, struct, subprocess, tempfile, zlib, tarfile
 from pathlib import Path
+from web_assets import HEVC_ASSETS, zt30_storage_name
 ROOT=Path(__file__).resolve().parents[1]
 SCRIPT_BYTES=0x4000
 MIN_IO=2048
@@ -116,9 +117,13 @@ def build(args):
         assets=app/'webroot'
         if assets.is_symlink():raise ValueError('webroot directory is a symlink')
         assets.mkdir(exist_ok=True)
+        destinations = set()
         for source in sorted((ROOT/'web/webroot').rglob('*')):
-            if source.is_file():
-                dest=assets/source.relative_to(ROOT/'web/webroot')
+            if source.is_file() and source.name not in HEVC_ASSETS:
+                dest=(assets/source.relative_to(ROOT/'web/webroot')).with_name(zt30_storage_name(source.name))
+                if dest in destinations:
+                    raise ValueError(f"webroot storage name collision: {dest.name}")
+                destinations.add(dest)
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 install_file(source,dest,0o644)
         for directory in [assets] + [p for p in assets.rglob('*') if p.is_dir()]:

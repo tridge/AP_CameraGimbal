@@ -151,6 +151,11 @@ retrying or assuming rollback. Initial SD-card flash packaging is separate.
 * SHA256 is64 lowercase hexadecimal digits. manifest.json is stored byte-for-
   byte in the slot and hashes to its directory name.
 
+The builder gives web assets with other extensions a compatible on-disk name
+ending in `.txt`. The web server maps the public filename to that name and
+serves the original bytes with the headers for the public route. This lets
+existing slot installers accept assets such as the compressed WebAssembly decoder.
+
 These are unsigned bundles: SHA256 detects corruption, not malicious
 substitution. Install only trusted builds through authenticated SSH or the later
 CSRF-protected web upload. No package-controlled installer commands run.

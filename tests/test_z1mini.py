@@ -3,7 +3,7 @@
 import base64
 import ast
 import hashlib
-import importlib.util
+import sys
 import http.client
 import json
 import os
@@ -24,6 +24,8 @@ from urllib.parse import urlencode
 from pymavlink.dialects.v20 import ardupilotmega as mav
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'tools'))
+import build_z1mini_package as package_builder
 
 
 def run(*args, **kwargs):
@@ -180,7 +182,7 @@ def main():
     accepted = set(re.findall(r'"(gcu/[^" ]+)"', allowlist.group(1)))
     web_assets = {
         'gcu/ap/webroot/' + path.relative_to(ROOT / 'web/webroot').as_posix(): path.read_bytes()
-        for path in (ROOT / 'web/webroot').rglob('*') if path.is_file()
+        for path in (ROOT / 'web/webroot').rglob('*') if path.is_file() and path.parent == ROOT/'web/webroot' and path.name not in package_builder.HEVC_ASSETS
     }
     assert web_assets, 'Web assets must be bundled in Z1-Mini updates'
     accepted.update(web_assets)
@@ -403,9 +405,6 @@ def main():
             # Always exercise the real builder, even before a cross build.
             # Only executable validation is substituted for these fixtures;
             # release packages below still use real validated ARM binaries.
-            spec = importlib.util.spec_from_file_location('z1_package', ROOT/'tools/build_z1mini_package.py')
-            package_builder = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(package_builder)
             packages = [root/'Z1Mini_AP_fixture.gcu', root/'Z1Mini_AP_native_fixture.gcu']
             with mock.patch.object(package_builder, 'arm_binary',
                                    side_effect=lambda path: b'ELF fixture: ' + path.name.encode()):
@@ -414,6 +413,8 @@ def main():
             for path in packages:
                 with zipfile.ZipFile(path) as z:
                     assert z.read('gcu/ap/camera.ini.default') == (ROOT/'packaging/z1mini/camera.ini').read_bytes()
+                    for notice in (ROOT/'web/webroot/licenses').rglob('*.txt'):
+                        assert notice.read_bytes() in z.read('gcu/ap/README.md'), notice
                     for name, content in web_assets.items():
                         assert z.read(name) == content, name
             packages += list((ROOT/'build').glob('Z1Mini_AP_*.gcu'))
