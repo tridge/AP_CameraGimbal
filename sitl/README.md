@@ -632,12 +632,12 @@ with SupportProxy as the only transport.
 ### HEVC live view
 
 Run `python3 sitl/run_h265_view.py` from the project root. It builds an MT11
-simulator with a moving test pattern and keeps running until Ctrl-C. The fresh
+simulator with a 20 fps moving test pattern and keeps running until Ctrl-C. The fresh
 configuration in `build/h265-view/runtime` uses H.265 on the main stream and
 H.264 on the secondary. Later launches preserve edits made in the web UI.
 
 Open <http://127.0.0.1:18081/live> (admin / ardupilot). Compare both streams
 using the selector. The main stream exercises the browser's native HEVC decoder.
-For an independent viewer, open `rtsp://127.0.0.1:18554/video1` in VLC while
-the browser is connected. Run `python3 sitl/test_h265_view.py` in a second
+Expand **View outside the browser** below the video to get the selected stream’s
+RTSP address for VLC. Run `python3 sitl/test_h265_view.py` in a second
 terminal to check decoded frames on both HTTP streams and the main RTSP stream.

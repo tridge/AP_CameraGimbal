@@ -177,20 +177,27 @@ _sitl-mt11: _generated $(SITL_BUILD)/rgb.h264 $(SITL_BUILD)/thermal.h264 \
 	python3 sitl/prepare_runtime.py $(SITL_BUILD)/runtime camera_app/camera.ini
 	@echo "MT11 SITL built. Run 'make sitl-run' to start it."
 
-$(SITL_BUILD)/rgb.h264: Makefile
+MT11_FIXTURE_FPS ?= 10
+
+.PHONY: force-fixture-fps
+$(SITL_BUILD)/fixture-fps: force-fixture-fps
+	@mkdir -p $(dir $@)
+	@test -f $@ && test "$$(cat $@)" = "$(MT11_FIXTURE_FPS)" || echo "$(MT11_FIXTURE_FPS)" > $@
+
+$(SITL_BUILD)/rgb.h264: Makefile $(SITL_BUILD)/fixture-fps
 	mkdir -p $(dir $@)
 	ffmpeg -hide_banner -loglevel error -f lavfi \
-		-i testsrc2=size=1920x1080:rate=10 -t 2 -an -c:v libx264 \
+		-i testsrc2=size=1920x1080:rate=$(MT11_FIXTURE_FPS) -t 2 -an -c:v libx264 \
 		-preset ultrafast -tune zerolatency -pix_fmt yuv420p \
-		-x264-params keyint=10:min-keyint=10:scenecut=0:repeat-headers=1:aud=1 \
+		-x264-params keyint=$(MT11_FIXTURE_FPS):min-keyint=$(MT11_FIXTURE_FPS):scenecut=0:repeat-headers=1:aud=1 \
 		-f h264 -y $@
 
-$(SITL_BUILD)/thermal.h264: Makefile
+$(SITL_BUILD)/thermal.h264: Makefile $(SITL_BUILD)/fixture-fps
 	mkdir -p $(dir $@)
 	ffmpeg -hide_banner -loglevel error -f lavfi \
-		-i testsrc=size=1280x720:rate=10 -vf format=gray -t 2 -an \
+		-i testsrc=size=1280x720:rate=$(MT11_FIXTURE_FPS) -vf format=gray -t 2 -an \
 		-c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
-		-x264-params keyint=10:min-keyint=10:scenecut=0:repeat-headers=1:aud=1 \
+		-x264-params keyint=$(MT11_FIXTURE_FPS):min-keyint=$(MT11_FIXTURE_FPS):scenecut=0:repeat-headers=1:aud=1 \
 		-f h264 -y $@
 
 $(SITL_BUILD)/photo.jpg:
