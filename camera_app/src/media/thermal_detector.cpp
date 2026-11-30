@@ -34,6 +34,8 @@ bool ca_detector_configure(const ca_detect_config &c)
     scan.enabled = c.enable;
     scan.rate_hz = c.rate_hz;
     scan.detector.gap_bins = c.gap;
+    static_assert(int(ca_detect_allowance::fixed) == CA_DETECT_FIXED &&
+                  int(ca_detect_allowance::proportional) == CA_DETECT_PROPORTIONAL, "allowance order");
     scan.detector.allowance = ca_detect_allowance(c.allow);
     scan.detector.log_otsu = c.log;
     if (!ca_thermal_worker_configure(*worker, scan)) return false;

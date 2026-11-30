@@ -447,18 +447,20 @@ static void thermal_frame(const uint8_t *display_yuyv,
     unsigned frame_number;
     td_s32 result;
     // before the stream publish, which can take a frame time under load
-    uint64_t received_us = ca_binlog_time_us();
+    const uint64_t received_us = ca_binlog_time_us();
     const uint64_t captured_us = uint64_t(captured_at->tv_sec)*1000000U + captured_at->tv_nsec/1000U;
     struct timespec wall;
     clock_gettime(CLOCK_REALTIME, &wall);
     const uint64_t wall_us = uint64_t(wall.tv_sec)*1000000U + wall.tv_nsec/1000U;
     // A frame can be handed over as late as the start of the next: take its pose at capture.
-    if (wall_us > captured_us && wall_us-captured_us < 500000U) received_us -= wall_us-captured_us;
+    const uint64_t late_us = wall_us >= captured_us ? wall_us-captured_us : UINT64_MAX;
     const bool rotated = !atomic_load(&media->inverted);
     ca_thermal_stream_publish(media->thermal_stream, radiometric_y16, captured_at,
                              atomic_load(&media->stream_gain), rotated);
-    ca_detector_submit(radiometric_y16, CA_MT11_THERMAL_WIDTH, CA_MT11_THERMAL_HEIGHT, received_us,
-                       captured_us, rotated, CA_THERMAL_HFOV_DEG);
+    // later than that it is too old to place, or the clock was stepped: not for the detector
+    if (late_us < 500000U)
+        ca_detector_submit(radiometric_y16, CA_MT11_THERMAL_WIDTH, CA_MT11_THERMAL_HEIGHT, received_us-late_us,
+                           captured_us, rotated, CA_THERMAL_HFOV_DEG);
     if (ca_mt11_thermal_range_from_y16(
             radiometric_y16, CA_MT11_THERMAL_WIDTH,
             CA_MT11_THERMAL_HEIGHT, &range)) {

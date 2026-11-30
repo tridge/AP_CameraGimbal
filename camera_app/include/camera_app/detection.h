@@ -70,8 +70,8 @@ public:
 
 private:
     struct object {
-        // lost: reported lost and out of view, kept for its ID
-        bool used, confirmed, reported, lost;
+        // lost: reported lost and out of view, kept for its ID; again: seen since it was lost
+        bool used, confirmed, reported, lost, again;
         uint32_t id, count;
         uint64_t report_ms, reported_image_ms;
         double lat, lon, alt;

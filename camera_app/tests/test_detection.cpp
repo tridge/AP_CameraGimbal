@@ -188,6 +188,29 @@ static void test_tracker()
         assert(!t.next(60000, r) && t.active() == 0);
         t.add(at(60200));
         assert(t.next(60200, r) && r.id == 1 && r.flags == 0 && t.active() == 1);
+        // the sighting before it was lost does not count towards that, however long the window
+        ca_detection_tracker w;
+        c.confirm_ms = 5000; c.lost_ms = 1000;
+        w.configure(c);
+        w.add(at(1000));
+        w.add(at(1200));
+        assert(w.next(1200, r) && r.flags == CA_DETECTION_FIRST_REPORT);
+        w.add(at(3200));
+        assert(w.next(3200, r) && r.flags == CA_DETECTION_LOST && !w.next(3200, r) && w.active() == 0);
+        w.add(at(3400));
+        assert(w.next(3400, r) && r.id == 1 && r.flags == 0);
+        // nor does an object lost before confirmation was turned on come back at one sighting
+        ca_detection_tracker late;
+        late.add(at(1000));
+        assert(late.next(1000, r));
+        late.tick(5000);
+        assert(late.next(5000, r) && r.flags == CA_DETECTION_LOST);
+        c.confirm_ms = 500; c.lost_ms = 3000;
+        late.configure(c);
+        late.add(at(9000));
+        assert(!late.next(9000, r));
+        late.add(at(9300));
+        assert(late.next(9300, r) && r.id == 1 && r.flags == 0);
     }
     {   // the mean of positions either side of the antimeridian stays there
         ca_detection_tracker t;
@@ -197,6 +220,16 @@ static void test_tracker()
         t.add(a); t.add(b);
         assert(t.active() == 1 && t.next(1100, r));
         assert(abs(abs(r.last.lon_e7)-1800000000) <= 1);
+    }
+    {   // enabling confirmation while a first report is pending
+        ca_detection_tracker t;
+        t.add(at(1000));
+        ca_tracker_config c; c.confirm_ms = 500;
+        t.configure(c);
+        assert(!t.next(1000, r));
+        t.add(at(1200));
+        t.configure(c);
+        assert(t.next(1200, r) && r.flags == CA_DETECTION_FIRST_REPORT);
     }
     {   // turning confirmation off releases what was waiting for it
         ca_detection_tracker t;
