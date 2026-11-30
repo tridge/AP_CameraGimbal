@@ -5,6 +5,7 @@
 #include "camera_app/live_video_server.h"
 
 #include "camera_app/log.h"
+#include "camera_app/misb.h"
 #include "camera_app/mp4.h"
 
 #include <arpa/inet.h>
@@ -22,6 +23,8 @@
 #define LIVE_STREAMS 2U
 
 struct live_stream {
+    std::vector<uint8_t> headers;
+    uint64_t header_generation;
     uint8_t *frame;
     size_t length;
     uint64_t pts;
@@ -97,6 +100,7 @@ static void *client_thread(void *opaque)
     uint8_t selection;
     const uint8_t success = 0U;
     bool started = false;
+    uint64_t header_generation = 0;
     enum ca_video_codec codec;
     struct timeval timeout = {.tv_sec = 3, .tv_usec = 0};
     int no_delay = 1;
@@ -149,18 +153,28 @@ static void *client_thread(void *opaque)
             pthread_mutex_unlock(&server->lock);
             break;
         }
-        if (server->streams[selection].generation != generation + 1U) started = false;
-        generation = server->streams[selection].generation;
-        length = server->streams[selection].length;
-        pts = server->streams[selection].pts;
-        hfov_deg = server->streams[selection].hfov_deg;
-        key_frame = server->streams[selection].key_frame;
-        frame = (uint8_t*)(malloc(length));
-        if (frame != NULL) memcpy(frame, server->streams[selection].frame,
-                                  length);
+        const auto &state = server->streams[selection];
+        // A running hvc1 client needs a new initialization segment.
+        if (header_generation && header_generation != state.header_generation) {
+            pthread_mutex_unlock(&server->lock);
+            break;
+        }
+        if (state.generation != generation + 1U) started = false;
+        generation = state.generation;
+        length = state.length;
+        pts = state.pts;
+        hfov_deg = state.hfov_deg;
+        key_frame = state.key_frame;
+        size_t prefix = key_frame && !started ? state.headers.size() : 0U;
+        if (key_frame) header_generation = state.header_generation;
+        frame = length <= SIZE_MAX - prefix ? (uint8_t*)malloc(prefix + length) : NULL;
+        if (frame != NULL) {
+            if (prefix) memcpy(frame, state.headers.data(), prefix);
+            memcpy(frame + prefix, state.frame, length);
+            length += prefix;
+        }
         pthread_mutex_unlock(&server->lock);
         if (frame == NULL) break;
-        /* Start on a random access picture carrying the codec parameter sets. */
         if (key_frame) started = true;
         if (writer != NULL && started) {
             if (ca_fmp4_write_video(writer, frame, length, pts,
@@ -305,6 +319,8 @@ int ca_live_video_server_configure(struct ca_live_video_server *server,
     state->h264 = h264;
     state->configured = true;
     state->config_generation++;
+    state->headers.clear();
+    state->header_generation = 0;
     state->generation = 0;
     state->length = 0;
     pthread_cond_broadcast(&server->changed);
@@ -318,7 +334,6 @@ int ca_live_video_server_publish(struct ca_live_video_server *server,
 {
     struct live_stream *state;
     uint8_t *copy;
-    uint64_t config_generation;
 
     if (server == NULL || stream >= LIVE_STREAMS || annex_b == NULL ||
         length == 0U) {
@@ -326,22 +341,29 @@ int ca_live_video_server_publish(struct ca_live_video_server *server,
         return -1;
     }
     pthread_mutex_lock(&server->lock);
-    if (server->clients == 0U || !server->streams[stream].configured) {
-        pthread_mutex_unlock(&server->lock);
-        return 0;
-    }
-    config_generation = server->streams[stream].config_generation;
-    pthread_mutex_unlock(&server->lock);
-    copy = (uint8_t*)(malloc(length));
-    if (copy == NULL) return -1;
-    memcpy(copy, annex_b, length);
-    pthread_mutex_lock(&server->lock);
     state = &server->streams[stream];
-    if (state->config_generation != config_generation) {
+    if (state->configured && !state->h264) {
+        size_t offset = 0, nal, size;
+        while (ca_annexb_next(annex_b, length, &offset, &nal, &size)) {
+            int changed = ca_video_cache_parameter_set(state->headers, CA_VIDEO_H265, annex_b + nal, size);
+            if (changed < 0) {
+                pthread_mutex_unlock(&server->lock);
+                return -1;
+            }
+            state->header_generation += changed;
+        }
+    }
+    if (server->clients == 0U || !state->configured) {
+        state->generation = 0; // Discard any picture from the previous viewing session.
         pthread_mutex_unlock(&server->lock);
-        free(copy);
         return 0;
     }
+    copy = (uint8_t*)(malloc(length));
+    if (copy == NULL) {
+        pthread_mutex_unlock(&server->lock);
+        return -1;
+    }
+    memcpy(copy, annex_b, length);
     free(state->frame);
     state->frame = copy;
     state->length = length;
