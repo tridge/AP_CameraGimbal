@@ -72,7 +72,6 @@ struct APC_Media_SITL_State {
     struct ca_rtsp *rtsp;
     unsigned rtsp_port;
     struct ca_support_config support;
-    char main_alias[64], sub_alias[64];
     unsigned secondary_rtsp_stream;
     unsigned sitl_frame_rate;
     struct sitl_video videos[CA_SITL_STREAMS];
@@ -497,7 +496,6 @@ static void *video_thread(void *opaque)
         return NULL;
     }
     bool previous_source = false;
-    enum ca_video_codec rtsp_codecs[2] = {media->videos[0].codec, media->videos[1].codec};
     while (!atomic_load(&media->video_stop)) {
         uint8_t *rendered[CA_SITL_STREAMS] = {};
         size_t rendered_length[CA_SITL_STREAMS];
@@ -550,30 +548,13 @@ static void *video_thread(void *opaque)
         }
         if (media->has_thermal && thermal_main != previous_source) {
             unsigned indices[2] = {thermal_main ? 1U : 0U, thermal_main ? 2U : 1U};
-            enum ca_video_codec codecs[2] = {media->videos[indices[0]].codec, media->videos[indices[1]].codec};
-            if (codecs[0] != rtsp_codecs[0] || codecs[1] != rtsp_codecs[1]) {
-                /* SDP and RTP packetisation must match the newly routed lens.
-                 * A codec change requires RTSP clients to reconnect. */
-                ca_rtsp_close(media->rtsp);
-                media->rtsp = NULL;
-                if (ca_rtsp_open(&media->rtsp, media->rtsp_port, "video1", codecs[0], media->sitl_frame_rate) < 0 ||
-                    ca_rtsp_add_video(media->rtsp, "video2", codecs[1], media->sitl_frame_rate,
-                                       &media->secondary_rtsp_stream) < 0) {
-                    ca_log("cannot reconfigure SITL RTSP after source codec change");
-                    for (unsigned i = 0; i < CA_SITL_STREAMS; i++) free(rendered[i]);
-                    break;
-                }
-                (void)ca_rtsp_add_alias(media->rtsp, 0, media->main_alias);
-                (void)ca_rtsp_add_alias(media->rtsp, 1, media->sub_alias);
-                if (ca_rtsp_support_proxy(media->rtsp, &media->support) < 0)
-                    ca_log("SupportProxy video restart failed: %s", strerror(errno));
-                memcpy(rtsp_codecs, codecs, sizeof(codecs));
-            }
+            // as on MT11, each URL keeps its encoder's codec whichever source it carries
+            enum ca_video_codec codecs[2] = {media->videos[0].codec, media->videos[1].codec};
             for (unsigned i = 0; i < 2; i++) {
                 unsigned source = indices[i];
                 (void)ca_live_video_server_configure(media->live_video, i,
                     media->video_width[source], media->video_height[source],
-                    media->sitl_frame_rate, media->videos[source].codec == CA_VIDEO_H264);
+                    media->sitl_frame_rate, codecs[i] == CA_VIDEO_H264);
             }
             previous_source = thermal_main;
         }
@@ -596,7 +577,7 @@ static void *video_thread(void *opaque)
                 if (record < media->record_channels && media->mp4[record] != NULL) {
                     if (key_frame) media->wait_keyframe[record] = false;
                     if (!media->wait_keyframe[record] &&
-                        ca_mp4_write_h264(media->mp4[record], data, length,
+                        ca_mp4_write_video(media->mp4[record], data, length,
                                           pts, key_frame, record_hfov) < 0) {
                         ca_log("SITL recording write failed: %s", strerror(errno));
                         (void)close_sitl_recording(media);
@@ -636,7 +617,7 @@ static int open_sitl_video(struct APC_Media_SITL_State *media,
     ca_video_resolution_size(config->settings.sub_resolution, &width2, &height2);
     width3 = width2; height3 = height2;
     ca_video_resolution_size(config->settings.recording_resolution, &width4, &height4);
-    media->rgb_record_source = 3U; /* separate overlays and H.264 recording */
+    media->rgb_record_source = 3U; /* separate recording encoder and overlays */
     if (media->has_thermal) {
         width2 = APCAM_THERMAL_STREAM_WIDTH;
         height2 = APCAM_THERMAL_STREAM_HEIGHT;
@@ -653,7 +634,7 @@ static int open_sitl_video(struct APC_Media_SITL_State *media,
         const unsigned widths[CA_SITL_STREAMS] = {width1, width2, width3, width4, width2}, heights[CA_SITL_STREAMS] = {height1, height2, height3, height4, height2};
         const enum ca_video_codec codecs[CA_SITL_STREAMS] = {config->settings.main_codec,
             config->settings.sub_codec,
-            config->settings.sub_codec, CA_VIDEO_H264, CA_VIDEO_H264};
+            config->settings.sub_codec, config->settings.recording_codec, config->settings.recording_codec};
         for (unsigned i = 0; i < CA_SITL_STREAMS; i++) media->videos[i].codec = codecs[i];
         const char *renderer = terrain ? terrain : getenv("CAMERA_APP_SITL_RENDERER");
         if (!renderer || !*renderer) renderer = CA_SITL_VIDEO_SCRIPT;
@@ -662,8 +643,6 @@ static int open_sitl_video(struct APC_Media_SITL_State *media,
     if (config->rtsp_port == UINT16_MAX) { errno = EINVAL; return -1; }
     media->rtsp_port = config->rtsp_port;
     media->support = config->settings.support;
-    memcpy(media->main_alias, config->settings.main_alias, sizeof(media->main_alias));
-    memcpy(media->sub_alias, config->settings.sub_alias, sizeof(media->sub_alias));
     if (ca_rtsp_open(&media->rtsp, config->rtsp_port, "video1",
                      media->videos[0].codec, frame_rate) < 0) {
         ca_log("cannot start SITL RTSP on port %u: %s", config->rtsp_port, strerror(errno));
@@ -771,10 +750,6 @@ int APC_Media_SITL::set_recording(bool active)
         if (active == atomic_load(&media->sitl_recording)) goto done;
         if (!active) { result = close_sitl_recording(media); goto done; }
         if (ca_mkdir_p_mounted(media->record_root, 0755) < 0) { result = -1; goto done; }
-        /* Recording encoders always produce H.264, independently of live codecs. */
-        for (unsigned i = 0U; i < media->record_channels; i++) {
-            if (media->videos[i == 0U ? media->rgb_record_source : 4U].codec != CA_VIDEO_H264) { errno = ENOTSUP; result = -1; goto done; }
-        }
         /* Reserve unique names even after a simulator restart. */
         for (unsigned i = 0U; i < media->record_channels; i++) {
             int n = snprintf(media->recording_path[i], sizeof(media->recording_path[i]),
@@ -784,9 +759,10 @@ int APC_Media_SITL::set_recording(bool active)
             if (fd < 0) { result = -1; break; }
             close(fd);
             unlink(media->recording_path[i]);
+            const unsigned source = i == 0 ? media->rgb_record_source : 4U;
             if (ca_mp4_open(&media->mp4[i], media->recording_path[i],
-                            media->video_width[i == 0U ? media->rgb_record_source : 4U], media->video_height[i == 0U ? media->rgb_record_source : 4U],
-                            media->sitl_frame_rate) < 0) { result = -1; break; }
+                            media->video_width[source], media->video_height[source],
+                            media->sitl_frame_rate, media->videos[source].codec) < 0) { result = -1; break; }
             media->wait_keyframe[i] = true;
         }
         if (result == 0) result = ca_recorder_set(&media->recorder, true);

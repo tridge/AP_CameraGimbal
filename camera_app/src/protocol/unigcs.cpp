@@ -258,13 +258,8 @@ static void encoder(ca_unigcs *s,uint8_t id,uint8_t *out)
     bool thermal=APCAM_HAVE_THERMAL_VIDEO && (id==1 ? ca_media_thermal_main(s->media) : id==2 && !ca_media_thermal_main(s->media));
     if(id!=0 && thermal) { width=APCAM_THERMAL_STREAM_WIDTH; height=APCAM_THERMAL_STREAM_HEIGHT; }
     out[0]=id;
-    out[1]=id==0 ? 1 : ((id==1 ? cfg.main_codec : cfg.sub_codec)==CA_VIDEO_H265 ? 2 : 1);
-#ifdef CAMERA_APP_SITL
-    // SITL routes the dedicated thermal encoder to either RTSP stream.
-    // That source and the visible substream both use the substream codec.
-    if(id!=0 && (thermal || ca_media_thermal_main(s->media)))
-        out[1]=cfg.sub_codec==CA_VIDEO_H265 ? 2 : 1;
-#endif
+    const auto codec = id == 0 ? cfg.recording_codec : id == 1 ? cfg.main_codec : cfg.sub_codec;
+    out[1] = codec == CA_VIDEO_H265 ? 2 : 1;
     put16(out+2,width); put16(out+4,height);
     put16(out+6,width>=3840 || height>=2160 ? 12000 : width>=1920 || height>=1080 ? 4096 : 2048);
 #ifdef CAMERA_APP_ZT30_DEV

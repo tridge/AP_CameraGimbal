@@ -117,7 +117,7 @@ int main(int argc, char **argv)
         ca_metadata_set_vehicle_attitude(0.1f, -0.2f, 0.3f);
         ca_metadata_set_gimbal_attitude(0.0f, -0.5f, 0.25f);
         ca_metadata_set_zoom(2.0f);
-        if (ca_mp4_write_h264(writer, data + start, end - start, frames * 9000U, frames == 0U, hfov_deg) < 0 ||
+        if (ca_mp4_write_video(writer, data + start, end - start, frames * 9000U, frames == 0U, hfov_deg) < 0 ||
             ca_fmp4_write_video(fragmented, data + start, end - start, frames * 9000U, frames == 0U, hfov_deg) < 0) return 7;
         start = end;
         frames++;
@@ -129,9 +129,9 @@ int main(int argc, char **argv)
     }
     ca_metadata_set_position(-353632610 + (int32_t)frames, 1491652300,
                               620.25f, 36.5f, 1.25f);
-    if (ca_mp4_write_h264(writer, data + start, (size_t)st.st_size - start, frames * 9000U, false, hfov_deg) < 0 ||
+    if (ca_mp4_write_video(writer, data + start, (size_t)st.st_size - start, frames * 9000U, false, hfov_deg) < 0 ||
         ca_fmp4_write_video(fragmented, data + start, (size_t)st.st_size - start, frames * 9000U, false, hfov_deg) < 0 ||
-        ca_mp4_write_h264(writer, standalone_sei, sizeof(standalone_sei), 0, false, hfov_deg) < 0) return 8;
+        ca_mp4_write_video(writer, standalone_sei, sizeof(standalone_sei), 0, false, hfov_deg) < 0) return 8;
     if (getenv("CA_TEST_MP4_PAUSE") != NULL) {
         puts("READY unclosed recording");
         fflush(stdout);

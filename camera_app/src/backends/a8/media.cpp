@@ -196,7 +196,7 @@ static void consume_frame(struct APC_Media_A8_State *media, unsigned channel,
         media->recording_wait_keyframe = false;
     }
     if (atomic_load(&media->recording) && !media->recording_wait_keyframe &&
-        ca_mp4_write_h264(media->mp4, data, length, pts, key_frame, hfov_deg) < 0) {
+        ca_mp4_write_video(media->mp4, data, length, pts, key_frame, hfov_deg) < 0) {
         ca_log("recording stopped after MP4 write failure: %s",
                strerror(errno));
         (void)ca_mp4_close(media->mp4);

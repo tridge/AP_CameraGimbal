@@ -2444,6 +2444,7 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
     bool was_recording = ca_media_recording(server->media);
     bool pipeline = next->main_resolution != previous.main_resolution ||
         next->sub_resolution != previous.sub_resolution ||
+        next->recording_codec != previous.recording_codec ||
         next->recording_resolution != previous.recording_resolution ||
         next->main_codec != previous.main_codec || next->sub_codec != previous.sub_codec;
     /* A media reopen can take seconds. Do not leave a moving rate command
@@ -2491,7 +2492,7 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
 static bool video_format_parameter(size_t index)
 {
     const char *name = ca_config_param_name(index);
-    return strcmp(name, "REC_RESOLUTION") == 0 ||
+    return strcmp(name, "REC_CODEC") == 0 || strcmp(name, "REC_RESOLUTION") == 0 ||
         strcmp(name, "VIDEO_MAIN_RES") == 0 || strcmp(name, "VIDEO_SUB_RES") == 0 ||
         strcmp(name, "VIDEO_MAIN_CODEC") == 0 || strcmp(name, "VIDEO_SUB_CODEC") == 0;
 }
@@ -2630,6 +2631,7 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
     memcpy(next.video3_uri, desired.video3_uri, sizeof(next.video3_uri));
     next.main_resolution = server->settings.main_resolution;
     next.sub_resolution = server->settings.sub_resolution;
+    next.recording_codec = server->settings.recording_codec;
     next.recording_resolution = server->settings.recording_resolution;
     next.main_codec = server->settings.main_codec;
     next.sub_codec = server->settings.sub_codec;
@@ -2640,6 +2642,7 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
     }
     next.main_resolution = desired.main_resolution;
     next.sub_resolution = desired.sub_resolution;
+    next.recording_codec = desired.recording_codec;
     next.recording_resolution = desired.recording_resolution;
     next.main_codec = desired.main_codec;
     next.sub_codec = desired.sub_codec;

@@ -41,6 +41,7 @@ APC_STATIC_ASSERT(sizeof(off_t) >= 8, "Recording requires 64-bit file offsets");
 struct ca_mp4_keyframe { uint64_t offset, time; };
 
 struct ca_mp4_file {
+    ca_video_codec codec;
     ca_video_telemetry_format format;
     ca_misb_ts misb;
     int fd;
@@ -49,7 +50,7 @@ struct ca_mp4_file {
     bool dropping;         /* the card stalled; skipping until the next IDR */
     unsigned dropped;
     MP4E_mux_t *mux;
-    mp4_h26x_writer_t h264;
+    mp4_h26x_writer_t track;
     unsigned frame_duration;
     uint64_t next_pts90k;
     uint64_t bytes;
@@ -86,7 +87,7 @@ struct ca_mp4 {
 
 struct ca_fmp4 {
     MP4E_mux_t *mux;
-    mp4_h26x_writer_t h264;
+    mp4_h26x_writer_t track;
     unsigned frame_duration;
     uint64_t next_pts90k;
     int64_t next_offset;
@@ -274,7 +275,7 @@ static int recording_directory(const char *path)
 }
 
 static int file_open(struct ca_mp4_file **result, const char *path,
-                     unsigned width, unsigned height, unsigned frame_rate)
+                     unsigned width, unsigned height, unsigned frame_rate, ca_video_codec codec)
 {
     struct ca_mp4_file *writer;
 
@@ -319,6 +320,7 @@ static int file_open(struct ca_mp4_file **result, const char *path,
     writer->hard_limit = fs.f_type == CA_MSDOS_SUPER_MAGIC ? CA_FAT_MAX_BYTES : INT64_MAX;
 #endif
     writer->frame_duration = 90000U / frame_rate;
+    writer->codec = codec;
     writer->format = ca_video_metadata_format();
     writer->misb.width=width; writer->misb.height=height;
     /* Append-only fragments keep completed frames playable before close and
@@ -326,8 +328,8 @@ static int file_open(struct ca_mp4_file **result, const char *path,
     if(writer->format!=CA_VIDEO_TELEMETRY_MISB)
         writer->mux = MP4E_open(1, 1, writer, write_at);
     if (writer->format!=CA_VIDEO_TELEMETRY_MISB && (writer->mux == NULL ||
-        mp4_h26x_write_init(&writer->h264, writer->mux,
-                            (int)width, (int)height, 0) != MP4E_STATUS_OK)) {
+        mp4_h26x_write_init(&writer->track, writer->mux,
+                            (int)width, (int)height, codec == CA_VIDEO_H265) != MP4E_STATUS_OK)) {
         int saved_errno = errno != 0 ? errno : EIO;
         if (writer->mux != NULL) (void)MP4E_close(writer->mux);
         (void)writer->out->close();
@@ -436,6 +438,32 @@ static int write_ts(void *opaque,const void *data,size_t length)
     return 0;
 }
 
+enum RecordingNal { RandomAccess = 1, ParameterSet = 2, Picture = 4 };
+
+static unsigned recording_nal(ca_video_codec codec, uint8_t header)
+{
+    if (codec == CA_VIDEO_H265) {
+        unsigned type = (header >> 1) & 63U;
+        if (type >= 16 && type <= 21) return RandomAccess | Picture;
+        if (type >= 32 && type <= 34) return ParameterSet;
+    } else {
+        unsigned type = header & 31U;
+        if (type == 5) return RandomAccess | Picture;
+        if (type == 7 || type == 8) return ParameterSet;
+    }
+    return ca_video_nal_is_vcl(codec, header) ? Picture : 0;
+}
+
+static unsigned nal_kinds(ca_video_codec codec, const uint8_t *data, size_t length)
+{
+    unsigned kinds = 0;
+    size_t at = 0, nal, size;
+    while (ca_annexb_next(data, length, &at, &nal, &size)) {
+        if (size) kinds |= recording_nal(codec, data[nal]);
+    }
+    return kinds;
+}
+
 static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *annex_b,
                       size_t length, uint64_t pts, bool key_frame, float hfov_deg)
 {
@@ -458,45 +486,25 @@ static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *anne
             out.insert(out.end(),p,p+size);
             return 0;
         };
-        int result=ca_misb_ts_write(&writer->misb,CA_VIDEO_H264,annex_b,length,
+        int result=ca_misb_ts_write(&writer->misb,writer->codec,annex_b,length,
             writer->next_pts90k,key_frame,&metadata,&utc,collect,&bytes);
         if(result>0 && write_ts(writer,bytes.data(),bytes.size())<0) return -1;
         if(result>0) writer->next_pts90k+=writer->frame_duration;
         return result;
     }
     /* index the fragments that start with an IDR, as the muxer marks them */
-    size_t offset = 0U, nal, nal_length;
-    writer->pending_key = false;
-    while (ca_annexb_next(annex_b, length, &offset, &nal, &nal_length)) {
-        if (nal_length != 0U && (annex_b[nal] & 31U) == 5U) writer->pending_key = true;
-    }
-    int result = write_video_sample(&writer->h264, writer->frame_duration, annex_b, length,
+    writer->pending_key = (nal_kinds(writer->codec, annex_b, length) & RandomAccess) != 0;
+    int result = write_video_sample(&writer->track, writer->frame_duration, annex_b, length,
                             writer->next_pts90k, json, &json_length, hfov_deg);
     if (result <= 0) return result;
     writer->next_pts90k += writer->frame_duration;
     return 1;
 }
 
-/* bit 0: IDR slice, bit 1: SPS, bit 2: PPS, bit 3: any picture slice */
-static unsigned nal_kinds(const uint8_t *annex_b, size_t length)
-{
-    size_t offset = 0U, nal, nal_length;
-    unsigned kinds = 0;
-    while (ca_annexb_next(annex_b, length, &offset, &nal, &nal_length)) {
-        if (nal_length == 0U) continue;
-        unsigned type = annex_b[nal] & 31U;
-        if (type == 5U) kinds |= 9U;
-        else if (type >= 1U && type <= 4U) kinds |= 8U;
-        else if (type == 7U) kinds |= 2U;
-        else if (type == 8U) kinds |= 4U;
-    }
-    return kinds;
-}
-
 /* Never blocks on the card. If the card stalls for long enough, whole frames
  * are dropped and the recording picks up again at an IDR. Parameter sets in
  * dropped frames still reach the muxer, so that IDR decodes. */
-static int file_write_h264(struct ca_mp4_file *writer, const uint8_t *annex_b,
+static int file_write_video(struct ca_mp4_file *writer, const uint8_t *annex_b,
                       size_t length, uint64_t pts, bool key_frame, float hfov_deg)
 {
     if (writer == NULL) { errno = EINVAL; return -1; }
@@ -508,17 +516,16 @@ static int file_write_h264(struct ca_mp4_file *writer, const uint8_t *annex_b,
             writer->dropping = true;
             fprintf(stderr, "recording: card is not keeping up, dropping frames\n");
         }
-        unsigned kinds = nal_kinds(annex_b, length);
-        if (stalled || (kinds & 1U) == 0U) {
-            if ((kinds & 6U) != 0U) {
+        unsigned kinds = nal_kinds(writer->codec, annex_b, length);
+        if (stalled || (kinds & RandomAccess) == 0U) {
+            if ((kinds & ParameterSet) != 0U) {
                 /* a unit of parameter sets alone updates the muxer and adds no
                  * sample. Best effort if memory is short. A four-byte start
                  * code can at most double a one-byte NAL with a three-byte one. */
                 uint8_t *headers = length <= SIZE_MAX / 2U ? (uint8_t*)(malloc(length * 2U)) : NULL;
                 size_t used = 0U, offset = 0U, nal, nal_length;
                 while (headers != NULL && ca_annexb_next(annex_b, length, &offset, &nal, &nal_length)) {
-                    unsigned type = nal_length ? annex_b[nal] & 31U : 0U;
-                    if (type != 7U && type != 8U) continue;
+                    if (!nal_length || !(recording_nal(writer->codec, annex_b[nal]) & ParameterSet)) continue;
                     memcpy(headers + used, "\0\0\0\1", 4); used += 4U;
                     memcpy(headers + used, annex_b + nal, nal_length); used += nal_length;
                 }
@@ -533,7 +540,7 @@ static int file_write_h264(struct ca_mp4_file *writer, const uint8_t *annex_b,
                 }
                 writer->out->commit();
             }
-            if ((kinds & 8U) != 0U) {
+            if ((kinds & Picture) != 0U) {
                 writer->dropped++;
                 /* MPEG-TS keeps real time across the gap; MP4 samples stay contiguous */
                 if (writer->format == CA_VIDEO_TELEMETRY_MISB) writer->next_pts90k += writer->frame_duration;
@@ -558,7 +565,7 @@ static int file_close(struct ca_mp4_file *writer)
     int result = 0;
     if (writer == NULL) return 0;
     if(writer->mux) {
-        mp4_h26x_write_close(&writer->h264);
+        mp4_h26x_write_close(&writer->track);
         if (MP4E_close(writer->mux) != MP4E_STATUS_OK) result = -1;
         if (result == 0 && write_index(writer) < 0) result = -1;
     }
@@ -583,10 +590,10 @@ static int cache_headers(struct ca_mp4 *writer, const uint8_t *data, size_t leng
     *idr = false;
     while (ca_annexb_next(data, length, &offset, &nal, &n)) {
         if (!n) continue;
-        unsigned type = data[nal] & 31U;
-        if (type == 5U) *idr = true;
-        if (type != 7U && type != 8U) continue;
-        if (ca_video_cache_parameter_set(writer->headers, CA_VIDEO_H264, data + nal, n) < 0)
+        unsigned kind = recording_nal(writer->file->codec, data[nal]);
+        if (kind & RandomAccess) *idr = true;
+        if (!(kind & ParameterSet)) continue;
+        if (ca_video_cache_parameter_set(writer->headers, writer->file->codec, data + nal, n) < 0)
             return -1;
     }
     return 0;
@@ -621,14 +628,14 @@ static int roll_file(struct ca_mp4 *writer)
     if (asprintf(&path, "%.*s_part%04u%s", (int)stem, writer->path,
                  writer->part + 1U, extension) < 0) return -1;
     struct ca_mp4_file *next = NULL;
-    if (file_open(&next, path, writer->width, writer->height, writer->frame_rate) < 0) {
+    if (file_open(&next, path, writer->width, writer->height, writer->frame_rate, writer->file->codec) < 0) {
         free(path);
         return -1;
     }
     {
     /* Seed the decoder configuration without adding a video sample or SEI. */
     if (!writer->headers.empty() &&
-        file_write_h264(next, writer->headers.data(), writer->headers.size(), 0, false, 0) < 0)
+        file_write_video(next, writer->headers.data(), writer->headers.size(), 0, false, 0) < 0)
         goto fail;
     writer->retired = writer->file;
     atomic_store(&writer->retire_done, false);
@@ -654,14 +661,18 @@ fail:;
 }
 
 int ca_mp4_open(struct ca_mp4 **result, const char *path,
-                unsigned width, unsigned height, unsigned frame_rate)
+                unsigned width, unsigned height, unsigned frame_rate, ca_video_codec codec)
 {
-    if (!result || !path || !width || !height || !frame_rate) { errno = EINVAL; return -1; }
+    if (!result || !path || !width || !height || !frame_rate ||
+        (codec != CA_VIDEO_H264 && codec != CA_VIDEO_H265)) {
+        errno = EINVAL;
+        return -1;
+    }
     struct ca_mp4 *writer = new (std::nothrow) ca_mp4{};
     if (!writer) return -1;
     writer->path = strdup(path);
     if (!writer->path) { delete writer; return -1; }
-    if (file_open(&writer->file, path, width, height, frame_rate) < 0) {
+    if (file_open(&writer->file, path, width, height, frame_rate, codec) < 0) {
         int saved_errno = errno;
         free(writer->path);
         delete writer;
@@ -690,7 +701,7 @@ int ca_mp4_open(struct ca_mp4 **result, const char *path,
     return 0;
 }
 
-int ca_mp4_write_h264(struct ca_mp4 *writer, const uint8_t *annex_b,
+int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
                       size_t length, uint64_t pts, bool key_frame, float hfov_deg)
 {
     if (!writer || !annex_b || !length || length > INT_MAX / 2U) { errno = EINVAL; return -1; }
@@ -721,7 +732,7 @@ int ca_mp4_write_h264(struct ca_mp4 *writer, const uint8_t *annex_b,
         errno = EFBIG;
         goto fail;
     }
-    if (file_write_h264(writer->file, annex_b, length, pts, key_frame, hfov_deg) < 0) goto fail;
+    if (file_write_video(writer->file, annex_b, length, pts, key_frame, hfov_deg) < 0) goto fail;
     return 0;
     }
 fail:
@@ -774,7 +785,7 @@ int ca_fmp4_open(struct ca_fmp4 **result, unsigned width, unsigned height,
     writer->opaque = opaque;
     writer->mux = MP4E_open(1, 1, writer, stream_write_at);
     if (writer->mux == NULL || writer->failed ||
-        mp4_h26x_write_init(&writer->h264, writer->mux,
+        mp4_h26x_write_init(&writer->track, writer->mux,
                             (int)width, (int)height, hevc) != MP4E_STATUS_OK) {
         int saved_errno = errno != 0 ? errno : EIO;
         if (writer->mux != NULL) (void)MP4E_close(writer->mux);
@@ -797,7 +808,7 @@ int ca_fmp4_write_video(struct ca_fmp4 *writer, const uint8_t *annex_b,
     }
     char json[CA_VIDEO_METADATA_JSON_MAX];
     size_t json_length;
-    int result = write_video_sample(&writer->h264, writer->frame_duration, annex_b, length,
+    int result = write_video_sample(&writer->track, writer->frame_duration, annex_b, length,
                             writer->next_pts90k, json, &json_length, hfov_deg);
     if (result > 0) writer->next_pts90k += writer->frame_duration;
     return result < 0 ? -1 : 0;
@@ -808,7 +819,7 @@ int ca_fmp4_close(struct ca_fmp4 *writer)
     int result = 0;
 
     if (writer == NULL) return 0;
-    mp4_h26x_write_close(&writer->h264);
+    mp4_h26x_write_close(&writer->track);
     if (MP4E_close(writer->mux) != MP4E_STATUS_OK || writer->failed) {
         result = -1;
         errno = EIO;

@@ -50,7 +50,8 @@ int main(int argc, char **argv)
     int fd = open(argv[1], O_RDONLY); assert(fd >= 0);
     assert(read(fd, data, size) == (ssize_t)size); close(fd);
     struct ca_mp4 *writer = NULL;
-    int result = ca_mp4_open(&writer, argv[2], 320, 240, 10);
+    const bool hevc = strstr(argv[1], ".hevc") != nullptr;
+    int result = ca_mp4_open(&writer, argv[2], 320, 240, 10, hevc ? CA_VIDEO_H265 : CA_VIDEO_H264);
     if (filesystem == -1) { assert(result < 0 && errno == EIO); free(data); return 0; }
     assert(result == 0);
     size_t start = 0, scan = 0, nal, n;
@@ -58,7 +59,7 @@ int main(int argc, char **argv)
     while (start < size) {
         size_t end = size;
         while (ca_annexb_next(data, size, &scan, &nal, &n)) {
-            if (n && (data[nal] & 31) == 9 && nal > start + 4) {
+            if (n && (hevc ? ((data[nal] >> 1) & 63) == 35 : (data[nal] & 31) == 9) && nal > start + 4) {
                 end = nal - (data[nal-4] == 0 ? 4 : 3);
                 break;
             }
@@ -68,8 +69,8 @@ int main(int argc, char **argv)
         size_t at = start, used = 0;
         uint8_t *au = (uint8_t*)(malloc(end - start + 4096)); assert(au);
         while (ca_annexb_next(data, end, &at, &nal, &n)) {
-            unsigned type = data[nal] & 31;
-            if (frame && (type == 7 || type == 8)) continue;
+            unsigned type = hevc ? (data[nal] >> 1) & 63 : data[nal] & 31;
+            if (frame && (hevc ? type >= 32 && type <= 34 : type == 7 || type == 8)) continue;
             memcpy(au + used, "\0\0\0\1", 4); used += 4;
             memcpy(au + used, data + nal, n); used += n;
         }
@@ -84,9 +85,12 @@ int main(int argc, char **argv)
                 if (i == 1 && !strcmp(argv[4], "no-idr")) {
                     size_t a = 0, b, c;
                     while (ca_annexb_next(au, used, &a, &b, &c))
-                        if (c && (au[b] & 31) == 5) au[b] = (au[b] & 0xe0) | 1;
+                        if (!c) continue;
+                        else if (!hevc && (au[b] & 31) == 5) au[b] = (au[b] & 0xe0) | 1;
+                        else if (hevc && ((au[b] >> 1) & 63) >= 16 && ((au[b] >> 1) & 63) <= 21)
+                            au[b] = (au[b] & 0x81) | (1 << 1);
                 }
-                result = ca_mp4_write_h264(writer, au, used, i*9000U, false, 54.7f);
+                result = ca_mp4_write_video(writer, au, used, i*9000U, false, 54.7f);
                 if (result < 0) break;
             }
             free(au);
@@ -98,7 +102,7 @@ int main(int argc, char **argv)
         ca_metadata_set_position(-353632610 + (int32_t)frame, 1491652300, 620, 30, 0);
         ca_metadata_set_vehicle_attitude(.1f, -.2f, .3f);
         ca_metadata_set_gimbal_attitude(0, -.5f, .25f);
-        result = ca_mp4_write_h264(writer, au, used, frame*9000U, false, 54.7f);
+        result = ca_mp4_write_video(writer, au, used, frame*9000U, false, 54.7f);
         free(au);
         if (result < 0) break;
         frame++; start = end;
@@ -107,7 +111,7 @@ int main(int argc, char **argv)
     }
     if (expected_failure) {
         assert(result < 0 && errno == EEXIST);
-        assert(ca_mp4_write_h264(writer, data, size, 0, true, 54.7f) < 0 && errno == EEXIST);
+        assert(ca_mp4_write_video(writer, data, size, 0, true, 54.7f) < 0 && errno == EEXIST);
         assert(ca_mp4_close(writer) < 0 && errno == EEXIST);
     } else {
         assert(result == 0 && ca_mp4_close(writer) == 0);

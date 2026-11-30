@@ -271,6 +271,11 @@ private:
          offsetof(struct ca_config, recording_resolution),
          sizeof(((struct ca_config *)0)->recording_resolution), recording_resolution_options,
          sizeof(recording_resolution_options) / sizeof(recording_resolution_options[0]), 0, 0, "REC_RESOLUTION"},
+#if APCAM_TARGET == APCAM_TARGET_MT11
+        {"recording", "codec", Kind::Enum, offsetof(struct ca_config, recording_codec),
+         sizeof(((struct ca_config *)0)->recording_codec), codec_options,
+         sizeof(codec_options) / sizeof(codec_options[0]), 0, 0, "REC_CODEC"},
+#endif
         {"stream.main", "resolution", Kind::Enum,
          offsetof(struct ca_config, main_resolution),
          sizeof(((struct ca_config *)0)->main_resolution), main_resolution_options,

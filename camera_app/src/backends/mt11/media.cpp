@@ -215,7 +215,7 @@ static bool video_key_frame(enum ca_video_codec codec, const uint8_t *data,
                                 ? (data[start] >> 1U) & 0x3fU
                                 : data[start] & 0x1fU;
             if ((codec == CA_VIDEO_H264 && type == 5U) ||
-                (codec == CA_VIDEO_H265 && type >= 19U && type <= 21U)) {
+                (codec == CA_VIDEO_H265 && type >= 16U && type <= 21U)) {
                 return true;
             }
         }
@@ -282,7 +282,7 @@ static void consume_frame(struct APC_Media_MT11_State *media, unsigned channel,
     enum ca_video_codec codec = is_rtsp
         ? (channel == CA_MT11_MAIN_VENC ? media->config.settings.main_codec
                                         : media->config.settings.sub_codec)
-        : CA_VIDEO_H264;
+        : media->config.settings.recording_codec;
     bool key_frame = video_key_frame(codec, data, length);
     bool thermal = is_rtsp
         ? ((channel == CA_MT11_MAIN_VENC) == atomic_load(&media->thermal_main))
@@ -309,7 +309,7 @@ static void consume_frame(struct APC_Media_MT11_State *media, unsigned channel,
     }
     if (atomic_load(&media->recording) &&
         !media->recording_wait_keyframe[recording_channel] &&
-        ca_mp4_write_h264(media->mp4[recording_channel], data, length, pts,
+        ca_mp4_write_video(media->mp4[recording_channel], data, length, pts,
                           key_frame, hfov_deg) < 0) {
         ca_log("recording stopped after channel %u MP4 write failure: %s",
                channel, strerror(errno));
@@ -706,10 +706,10 @@ int APC_Media_MT11::init(const struct ca_media_config *config)
         media->venc_attr[CA_MT11_SUB_VENC].venc_attr.max_pic_height * 3U / 4U,
         64U);
     ca_mt11_video_attributes(&media->venc_attr[CA_MT11_RGB_RECORD_VENC],
-                             CA_VIDEO_H264, record_width, record_height, 30U,
+                             config->settings.recording_codec, record_width, record_height, 30U,
                              stream_bitrate(record_width, record_height));
     ca_mt11_video_attributes(&media->venc_attr[CA_MT11_THERMAL_RECORD_VENC],
-                             CA_VIDEO_H264, CA_MT11_THERMAL_ENCODE_WIDTH,
+                             config->settings.recording_codec, CA_MT11_THERMAL_ENCODE_WIDTH,
                              CA_MT11_THERMAL_ENCODE_HEIGHT,
                              CA_MT11_THERMAL_FRAME_RATE,
                              stream_bitrate(CA_MT11_THERMAL_ENCODE_WIDTH,
@@ -817,11 +817,12 @@ int APC_Media_MT11::init(const struct ca_media_config *config)
     (void)ss_mpi_venc_request_idr(0, TD_TRUE);
     (void)ss_mpi_venc_request_idr(CA_MT11_SUB_VENC, TD_TRUE);
     ca_log("media ready: /video1 %ux%u/30 %s; /video2 %ux%u/25 %s; "
-           "recording %ux%u H.264; RTSP port %u", main_width, main_height,
+           "recording %ux%u %s; RTSP port %u", main_width, main_height,
            ca_video_codec_name(config->settings.main_codec),
            CA_MT11_THERMAL_ENCODE_WIDTH, CA_MT11_THERMAL_ENCODE_HEIGHT,
            ca_video_codec_name(config->settings.sub_codec),
-           record_width, record_height, config->rtsp_port);
+           record_width, record_height,
+           ca_video_codec_name(config->settings.recording_codec), config->rtsp_port);
 
     return 0;
 fail:
@@ -855,14 +856,14 @@ int APC_Media_MT11::set_recording(bool active)
         if (make_recording_path(media) < 0 ||
             ca_mp4_open(&media->mp4[0], media->recording_path[0],
                         record_width, record_height,
-                        media->config.frame_rate) < 0) {
+                        media->config.frame_rate, media->config.settings.recording_codec) < 0) {
             pthread_mutex_unlock(&media->lock);
             return -1;
         }
         if (ca_mp4_open(&media->mp4[1], media->recording_path[1],
                         CA_MT11_THERMAL_ENCODE_WIDTH,
                         CA_MT11_THERMAL_ENCODE_HEIGHT,
-                        CA_MT11_THERMAL_FRAME_RATE) < 0) {
+                        CA_MT11_THERMAL_FRAME_RATE, media->config.settings.recording_codec) < 0) {
             int saved_errno = errno;
             (void)ca_mp4_close(media->mp4[0]);
             media->mp4[0] = NULL;

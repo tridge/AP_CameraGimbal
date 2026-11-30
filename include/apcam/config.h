@@ -246,6 +246,7 @@ struct ca_config {
     enum ca_video_resolution main_resolution;
     enum ca_video_resolution sub_resolution;
     enum ca_video_resolution recording_resolution;
+    enum ca_video_codec recording_codec;
     enum ca_video_codec main_codec;
     enum ca_video_codec sub_codec;
     enum ca_video_telemetry_format video_telemetry_format;

@@ -674,6 +674,8 @@ def main():
     else:
         from thermal_replay import ThermalReplay
     replay = ThermalReplay.from_environment()
+    # as on MT11, thermal routed to video1 uses the main encoder and its codec
+    swap_thermal = Encoder(sizes[1], args.fps, args.codec1) if args.codec1 != args.codec2 else encoders[1]
     try:
         connection = socket.create_connection(('127.0.0.1', args.connect)) if args.connect else socket.socket(fileno=args.fd)
         if args.connect:
@@ -735,7 +737,8 @@ def main():
                         pixels = apply_overlay(pixels, record.get('overlays', [{}] * 5)[i])
                     if i == 0:  # RGB sensor, before other streams/still captures
                         exposure = scene.controls.exposure_packet()
-                    futures.append(pool.submit(encoders[i].encode, pixels, record['pts90k'],
+                    encoder = swap_thermal if i == 1 and record.get('swap') else encoders[i]
+                    futures.append(pool.submit(encoder.encode, pixels, record['pts90k'],
                                                force_key or (i >= 3 and not previous_recording)) if active[i] else None)
                 for future in futures:
                     sock.sendall(future.result() if future else struct.pack('!II', 0, 0))
