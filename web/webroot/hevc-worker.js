@@ -20,6 +20,22 @@ function decoderConfig(moov) {
   return box(box(data, 'hvc1', 8), 'hvcC', 78);
 }
 
+// The camera inserts an APCG prefix SEI before the first slice of each sample.
+function sampleTime(data) {
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  for (let at = 0; at + 4 <= data.length;) {
+    const size = view.getUint32(at);
+    at += 4;
+    if (size < 2 || size > data.length - at) break;
+    if ((data[at] >> 1 & 63) === 39) {
+      const prefix = data.subarray(at, at + Math.min(size, 160));
+      const match = /"schema":"apcg\.telemetry\.v1","pts90k":\d+,"utc_us":(\d+)/.exec(String.fromCharCode(...prefix));
+      if (match) return Number(match[1]) / 1000;
+    }
+    at += size;
+  }
+}
+
 async function play(path, wasmBinary) {
   let core;
   const response = await fetch(path, {cache: 'no-store'});
@@ -27,16 +43,12 @@ async function play(path, wasmBinary) {
   if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), {native: true});
   const reader = response.body.getReader();
   let chunk = new Uint8Array(0);
-  // set when the stream had to be waited for, i.e. the decoder was at the live edge
-  let caughtUp = false;
   async function read(size) {
     const bytes = new Uint8Array(size);
     let used = 0;
     while (used < size) {
       if (!chunk.length) {
-        const waited = performance.now();
         const next = await reader.read();
-        if (performance.now() - waited > 5) caughtUp = true;
         if (next.done) throw new Error('Stream ended');
         chunk = next.value;
       }
@@ -48,7 +60,7 @@ async function play(path, wasmBinary) {
     return bytes;
   }
 
-  let initialized = false, canvas, context, startTime, mediaTime;
+  let initialized = false, canvas, context, clockOffset;
   for (;;) {
     const header = await read(8);
     const size = new DataView(header.buffer).getUint32(0);
@@ -68,16 +80,15 @@ async function play(path, wasmBinary) {
       core._free(address);
       if (result < 0) throw new Error('Unsupported HEVC configuration');
       initialized = true;
-    } else if (type === 'moof') {
-      const tfdt = box(box(data, 'traf'), 'tfdt');
-      const view = new DataView(tfdt.buffer, tfdt.byteOffset, tfdt.byteLength);
-      mediaTime = (tfdt[0] ? Number(view.getBigUint64(4)) : view.getUint32(4)) / 90;
-      // tfdt advances a nominal frame per frame sent, so frames the server skips
-      // look like lag: measure only the backlog built up since the last wait
-      if (startTime === undefined || caughtUp) startTime = performance.now() - mediaTime;
-      caughtUp = false;
     } else if (type === 'mdat') {
-      if (!initialized || mediaTime === undefined) throw new Error('Missing HEVC initialization');
+      if (!initialized) throw new Error('Missing HEVC initialization');
+      const stamp = sampleTime(data);
+      if (stamp !== undefined) {
+        // Relative delay tolerates unsynchronized clocks and skipped camera frames.
+        const offset = performance.now() - stamp;
+        clockOffset = Math.min(clockOffset ?? offset, offset);
+        if (offset - clockOffset > 1800) throw new Error('Live stream lag');
+      }
       const address = core._sample_buffer(data.length);
       if (!address) throw new Error('HEVC packet too large');
       core.HEAPU8.set(data, address);
@@ -97,8 +108,6 @@ async function play(path, wasmBinary) {
         pendingFrame = true;
         postMessage({frame}, [frame]);
       }
-      // Restart at the live edge if decoding persistently falls behind.
-      if (performance.now() - startTime - mediaTime > 1800) throw new Error('Live stream lag');
     }
   }
 }
