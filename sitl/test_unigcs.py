@@ -334,7 +334,8 @@ def main():
                     finally:
                         early.close()
                     verify_rtsp_video(rtsp, 'video1', (1280, 720) if args.backend == 'zr10' else (1920, 1080), args.video_codec)
-                    verify_rtsp_sdp(rtsp, 'main.264' if thermal else 'video1', args.video_codec)
+                    for path in (('main.265', 'main.264') if thermal else ('video1',)):
+                        verify_rtsp_sdp(rtsp, path, args.video_codec)
                     # A second interface must not inherit the first DESCRIBE's IP.
                     verify_rtsp_sdp(rtsp, 'video1', args.video_codec, '127.0.0.2')
                     verify_rtsp_rtcp(rtsp, 'video1')

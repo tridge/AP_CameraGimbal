@@ -318,7 +318,8 @@ def main():
         verify_rtsp_video(rtsp_port, "video1", expected_sizes[0], main_codec)
         verify_rtsp_video(rtsp_port, "video2", expected_sizes[1])
         # the default [stream.main] alias serves the vendor path too
-        verify_rtsp_video(rtsp_port, "main.264", expected_sizes[0], main_codec)
+        verify_rtsp_video(rtsp_port, "main.265" if main_codec == "h265" else "main.264",
+                          expected_sizes[0], main_codec)
 
         client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         client.connect(("127.0.0.1", camera_port))
