@@ -207,12 +207,17 @@ int pes(ca_misb_ts &mux,unsigned pid,unsigned counter,uint8_t id,
 }
 
 int ca_video_cache_parameter_set(std::vector<uint8_t> &headers,ca_video_codec codec,
-                                  const uint8_t *nal,size_t length)
+                                  const uint8_t *nal,size_t length,bool require_hvcc)
 {
     if(!nal || !length || length>4096) return 0;
     int id=parameter_set_id(codec,nal,length);
     if(id<0) return 0;
     const unsigned type=codec==CA_VIDEO_H265 ? (nal[0]>>1)&63 : nal[0]&31;
+    if(require_hvcc && codec==CA_VIDEO_H265 && type==33) {
+        unsigned width,height;
+        uint8_t hvcc[22];
+        if(!ca_video_sps_config(codec,nal,length,width,height,hvcc)) return 0;
+    }
     size_t at=0,old,n,begin=headers.size(),end=begin;
     while(ca_annexb_next(headers.data(),headers.size(),&at,&old,&n)) {
         const unsigned old_type=codec==CA_VIDEO_H265 ? (headers[old]>>1)&63 : headers[old]&31;

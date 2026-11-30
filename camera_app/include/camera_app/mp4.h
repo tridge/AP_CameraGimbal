@@ -25,10 +25,11 @@ typedef int (*ca_fmp4_write_fn)(void *opaque, const void *data,
  * Complete fragments/transport packets are playable
  * before close; background data syncs limit buffered loss on a crash.
  * FAT/vfat recordings roll on an IDR after 4 GiB minus 64 MiB, with a hard
- * ceiling of 4 GiB minus one byte. Other filesystems (including exFAT) do not
- * roll. Continuations use <stem>_part0002.<extension>, preserve decoder headers,
- * and restart the sample/telemetry timeline at zero. Close waits for the last
- * sync of every part and reports asynchronous I/O errors. */
+ * ceiling of 4 GiB minus one byte. Size-based rollover applies only to FAT/vfat.
+ * On any filesystem, changed MP4 parameter sets start a new part at the next
+ * random-access picture. Continuations use <stem>_part0002.<extension>,
+ * preserve decoder headers, and restart the sample/telemetry timeline at zero.
+ * Close waits for the last sync of every part and reports asynchronous I/O errors. */
 int ca_mp4_open(struct ca_mp4 **writer, const char *path,
                 unsigned width, unsigned height, unsigned frame_rate,
                 enum ca_video_codec codec CA_MP4_DEFAULT_CODEC);

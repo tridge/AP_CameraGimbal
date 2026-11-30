@@ -85,7 +85,6 @@ struct APC_Media_MT11_State {
     atomic_bool recording;
     atomic_bool thermal_main;
     atomic_bool inverted;
-    bool recording_wait_keyframe[2];
     struct ca_rtsp *rtsp;
     struct ca_live_video_server *live_video;
     struct ca_mp4 *mp4[2];
@@ -303,12 +302,6 @@ static void consume_frame(struct APC_Media_MT11_State *media, unsigned channel,
     unsigned recording_channel = channel - CA_MT11_RGB_RECORD_VENC;
     pthread_mutex_lock(&media->lock);
     if (atomic_load(&media->recording) &&
-        media->recording_wait_keyframe[recording_channel] &&
-        key_frame) {
-        media->recording_wait_keyframe[recording_channel] = false;
-    }
-    if (atomic_load(&media->recording) &&
-        !media->recording_wait_keyframe[recording_channel] &&
         ca_mp4_write_video(media->mp4[recording_channel], data, length, pts,
                           key_frame, hfov_deg) < 0) {
         ca_log("recording stopped after channel %u MP4 write failure: %s",
@@ -887,8 +880,6 @@ int APC_Media_MT11::set_recording(bool active)
             return -1;
         }
         atomic_store(&media->recording, true);
-        media->recording_wait_keyframe[0] = true;
-        media->recording_wait_keyframe[1] = true;
         (void)ss_mpi_venc_request_idr(CA_MT11_RGB_RECORD_VENC, TD_TRUE);
         (void)ss_mpi_venc_request_idr(CA_MT11_THERMAL_RECORD_VENC, TD_TRUE);
         ca_log("recording started RGB=%s thermal=%s",
@@ -901,8 +892,6 @@ int APC_Media_MT11::set_recording(bool active)
         }
         atomic_store(&media->recording, false);
         (void)set_record_path_locked(media, false);
-        media->recording_wait_keyframe[0] = false;
-        media->recording_wait_keyframe[1] = false;
         ca_log("recording stopped RGB=%s thermal=%s",
                media->recording_path[0], media->recording_path[1]);
         pthread_mutex_unlock(&media->lock);

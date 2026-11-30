@@ -345,7 +345,7 @@ int ca_live_video_server_publish(struct ca_live_video_server *server,
     if (state->configured && !state->h264) {
         size_t offset = 0, nal, size;
         while (ca_annexb_next(annex_b, length, &offset, &nal, &size)) {
-            int changed = ca_video_cache_parameter_set(state->headers, CA_VIDEO_H265, annex_b + nal, size);
+            int changed = ca_video_cache_parameter_set(state->headers, CA_VIDEO_H265, annex_b + nal, size, true);
             if (changed < 0) {
                 pthread_mutex_unlock(&server->lock);
                 return -1;

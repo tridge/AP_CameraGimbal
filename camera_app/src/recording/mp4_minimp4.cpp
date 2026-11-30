@@ -370,14 +370,15 @@ static int write_video_sample(mp4_h26x_writer_t *track, unsigned frame_duration,
             track->need_vps = 0;
         } else if (type == (track->is_hevc ? 33U : 7U)) {
             auto &video = reinterpret_cast<track_t *>(track->mux->tracks.data)[track->mux_track_id];
+            uint8_t hvcc[sizeof(video.hvcc)];
             unsigned width, height;
             if (ca_video_sps_config(codec, annex_b + nal, nal_length, width, height,
-                                    track->is_hevc ? video.hvcc : nullptr)) {
+                                    track->is_hevc ? hvcc : nullptr)) {
+                if (track->is_hevc) memcpy(video.hvcc, hvcc, sizeof(hvcc));
                 video.info.u.v.width = width;
                 video.info.u.v.height = height;
             } else if (track->is_hevc) {
-                errno = EINVAL;
-                return -1;
+                continue;
             }
             result = MP4E_set_sps(track->mux, track->mux_track_id, annex_b + nal, (int)nal_length);
             track->need_sps = 0;
@@ -588,16 +589,16 @@ static int file_close(struct ca_mp4_file *writer)
 /* Retain all distinct parameter sets, including headers sent separately from
  * IDRs. A continuation must decode even when the encoder never repeats them. */
 static int cache_headers(struct ca_mp4 *writer, const uint8_t *data, size_t length,
-                         bool *idr)
+                         unsigned *kinds)
 {
     size_t offset = 0, nal, n;
-    *idr = false;
+    *kinds = 0;
     while (ca_annexb_next(data, length, &offset, &nal, &n)) {
         if (!n) continue;
         unsigned kind = recording_nal(writer->file->codec, data[nal]);
-        if (kind & RandomAccess) *idr = true;
+        *kinds |= kind;
         if (!(kind & ParameterSet)) continue;
-        int changed = ca_video_cache_parameter_set(writer->headers, writer->file->codec, data + nal, n);
+        int changed = ca_video_cache_parameter_set(writer->headers, writer->file->codec, data + nal, n, writer->file->mux != NULL);
         if (changed < 0) return -1;
         if (changed && writer->file->index_at) writer->file->config_changed = true;
     }
@@ -642,6 +643,8 @@ static int roll_file(struct ca_mp4 *writer)
     if (!writer->headers.empty() &&
         file_write_video(next, writer->headers.data(), writer->headers.size(), 0, false, 0) < 0)
         goto fail;
+    const bool config_changed = writer->file->config_changed;
+    const unsigned dropped = writer->file->dropped;
     writer->retired = writer->file;
     atomic_store(&writer->retire_done, false);
     int error = pthread_create(&writer->retire_thread, NULL, retire_file, writer);
@@ -652,7 +655,10 @@ static int roll_file(struct ca_mp4 *writer)
     }
     writer->file = next;
     writer->part++;
-    fprintf(stderr, "recording continued in %s\n", path);
+    if (config_changed)
+        fprintf(stderr, "recording continued in %s after parameter-set change (%u frames dropped)\n", path, dropped);
+    else
+        fprintf(stderr, "recording continued in %s\n", path);
     free(path);
     return 0;
     }
@@ -714,17 +720,18 @@ int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
     int retired = reap_file(writer, false);
     if (retired < 0) goto fail;
     if (writer->roll_bytes || writer->file->mux) {
-        bool idr;
-        if (cache_headers(writer, annex_b, length, &idr) < 0) goto fail;
+        unsigned kinds;
+        if (cache_headers(writer, annex_b, length, &kinds) < 0) goto fail;
         /* a failed file ends the recording here; a stalled card defers the
          * new file, whose creation would wait for the card in this thread */
         if ((errno = writer->file->out->error()) != 0) goto fail;
         bool size_limit = writer->roll_bytes && writer->file->bytes >= writer->roll_bytes;
-        if (idr && (writer->file->config_changed || size_limit) && retired == 0 &&
+        if ((kinds & RandomAccess) && (writer->file->config_changed || size_limit) && retired == 0 &&
             !writer->file->out->stalled()) {
             if (roll_file(writer) < 0) goto fail;
         } else if (writer->file->config_changed) {
             /* This part's decoder configuration is already on disk. */
+            if (kinds & Picture) writer->file->dropped++;
             return 0;
         }
     }

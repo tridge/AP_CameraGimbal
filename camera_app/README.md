@@ -516,12 +516,14 @@ All four hardware backends (MT11, A8, ZR10 and Z1-Mini) share filesystem-aware
 recording rollover. FAT/vfat files roll at the next video random-access frame after **4 GiB minus
 64 MiB**. The spare space accommodates the next GOP; a hard limit of **4 GiB
 minus one byte** prevents overflow if an encoder stops delivering IDRs.
-**exFAT and other filesystems remain a single file**, using 64-bit file offsets.
+exFAT and other filesystems use 64-bit file offsets without size-based rollover.
+On every filesystem, an MP4 parameter-set change starts a new part at the next
+random-access picture.
 The filesystem is detected from the opened recording file, not its pathname.
 
 The original filename is retained for the first part; subsequent files use
 `<stem>_part0002.mp4`, `_part0003.mp4`, etc. Each part is independently playable,
-with cached SPS/PPS decoder headers and per-frame telemetry. Its MP4/telemetry
+with cached decoder parameter sets and per-frame telemetry. Its MP4/telemetry
 sample timeline starts at zero; UTC and pose metadata continue to be sampled
 normally. MT11 visible and thermal files roll independently at their respective
 sizes. Recording status and live streams continue through rollover. Existing
@@ -532,7 +534,7 @@ The previous part's final sync runs in the background, with at most one retired
 file pending. If it is still flushing at the next rollover, splitting is deferred;
 the hard FAT limit still applies. For short FAT bench tests only,
 `CAMERA_APP_RECORD_SEGMENT_BYTES` can lower the rollover threshold (minimum
-65536 bytes). It cannot raise the limit or enable splitting on exFAT. Run
+65536 bytes). It cannot raise the limit or enable size-based splitting on exFAT. Run
 `make -C camera_app recording-test` for decoded segment/telemetry tests and sparse
 tests at the real 4 GiB boundary.
 
