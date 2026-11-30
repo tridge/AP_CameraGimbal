@@ -175,7 +175,10 @@ white_balance = auto
 `[stream.main] alias` and `[stream.sub] alias` serve `/video1` and `/video2`
 under an additional RTSP path on the same port, so ground stations configured
 for the vendor firmware's `rtsp://CAMERA:8554/main.264` keep working. SIYI
-targets default the main alias to `main.264`; an empty alias adds nothing.
+targets default the main alias to `main.264` (`main.265` on MT11). Each
+configured alias is served verbatim. For a `.264` or `.265` alias, the same
+stream is also available under the other suffix, regardless of codec, unless
+a built-in path or another alias uses that name. An empty alias adds nothing.
 Aliases are a single path segment (letters, digits, `.`, `-`, `_`) and apply
 on camera-app restart.
 
