@@ -70,6 +70,7 @@
 #endif
 #include "../include/apcam/gimbal_transform.h"
 #include "../include/apcam/manual_control.h"
+#include "../include/apcam/APC_Resource.h"
 #include "../include/apcam/survey_runtime.h"
 #define SERVER_NAME APCAM_NAME "-web/2.0"
 #define PRODUCT_NAME APCAM_PRODUCT_NAME
@@ -104,7 +105,7 @@
 #else
 #define WEB_INSTALLS_FIRMWARE 0
 #endif
-#if APCAM_HAVE_THERMAL || WEB_INSTALLS_FIRMWARE
+#if APCAM_HAVE_THERMAL || WEB_INSTALLS_FIRMWARE || APCAM_TARGET == APCAM_TARGET_C11
 #define WEB_UPGRADE_REBOOTS_JS "true"
 #else
 #define WEB_UPGRADE_REBOOTS_JS "false"
@@ -537,7 +538,9 @@ static const struct option autorecord_options[] = {
     {"while_armed", S_OPT_WHILE_ARMED},
 };
 static const struct option orientation_options[] = {
+#if APCAM_TARGET != APCAM_TARGET_C11
     {"auto", S_OPT_ORIENT_AUTO},
+#endif
     {"upright", S_OPT_ORIENT_UPRIGHT}, {"inverted", S_OPT_ORIENT_INVERTED},
 };
 static const struct option uart_protocol_options[] = {
@@ -697,7 +700,7 @@ static const struct parameter replacement_parameters[] = {
     {"photo_scope", "capture", "photo_scope", S_P_PHOTO_SCOPE, S_H_PHOTO_SCOPE,
      PARAM_ENUM, 0, 0, 0, photo_scope_options, 2},
     {"orientation", "mount", "orientation", S_P_ORIENTATION, S_H_ORIENTATION,
-     PARAM_ENUM, 0, 0, 0, orientation_options, 3},
+     PARAM_ENUM, 0, 0, 0, orientation_options, sizeof(orientation_options)/sizeof(orientation_options[0])},
     {"uart_protocol", "uart", "protocol", S_P_UART_PROTOCOL,
      TARGET_TEXT(S_H_UART_PROTOCOL_MT11, S_H_UART_PROTOCOL_A8),
      PARAM_ENUM, 0, 0, 0, uart_protocol_options, 3},
@@ -3335,8 +3338,8 @@ static enum camera_kind pid_camera_kind(pid_t pid)
         executable[length - (ssize_t)suffix_length] = '\0';
     }
 
-#if APCAM_TARGET == APCAM_TARGET_ZR10 || defined(__APPLE__)
-    /* macOS canonicalizes /var to /private/var.
+#if APCAM_TARGET == APCAM_TARGET_ZR10 || APCAM_TARGET == APCAM_TARGET_C11 || defined(__APPLE__)
+    /* C11 runs from the active application slot. macOS canonicalizes /var to /private/var.
      * The initial SD test leaves the original executable at its stock path. */
 
     char resolved[PATH_MAX];
@@ -3576,6 +3579,37 @@ static int open_camera_api_socket(const struct timeval *timeout)
     return fd;
 }
 
+static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_packet &reply,
+                               char *error, size_t error_size)
+{
+    size_t size=0;
+    char *ready=read_file(CAMERA_READY_PATH,4096,&size);
+    unsigned port=0;
+    if (ready) {
+        const char *line=strstr(ready,"\nmanual_port=");
+        if (line) { char *end; unsigned long v=strtoul(line+13,&end,10);
+            if ((*end=='\n' || !*end) && v>0 && v<=65535) port=(unsigned)v; }
+        free(ready);
+    }
+    if (!port) { snprintf(error,error_size,"%s",T(S_E_CAMERA_NOT_RUNNING)); return false; }
+    struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(port),.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) }};
+    // MT11 optical zoom and focus moves are synchronous and can exceed one
+    // second. Renewals can queue behind them on the camera's control loop.
+    const struct timeval timeout={.tv_sec=5};
+    APC_FileDescriptor socket_fd(socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0));
+    int fd=socket_fd.get();
+    if (fd<0 || setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0 ||
+        connect(fd,(struct sockaddr *)&address,sizeof(address))<0 ||
+        send(fd,&packet,sizeof(packet),0)!=(ssize_t)sizeof(packet)) {
+        snprintf(error,error_size,T(S_E_CAMERA_API),strerror(errno)); return false;
+    }
+    ssize_t received=recv(fd,&reply,sizeof(reply),0);
+    if (received!=sizeof(reply) || reply.magic!=packet.magic || reply.action!=packet.action) {
+        snprintf(error,error_size,"%s",T(S_E_CAMERA_NOT_RUNNING)); return false;
+    }
+    return true;
+}
+
 static bool send_live_control(const APC_HTTPRequest *request, char *error,
                               size_t error_size, char acquired[33])
 {
@@ -3585,7 +3619,6 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
     char *lease=form_value(request,"lease",&n);
     struct apcam_manual_packet packet={.magic=APCAM_MANUAL_MAGIC};
     bool ok=false;
-    int fd=-1;
     acquired[0]='\0';
     const char *actions[]={"acquire","renew","release","left","right","up","down","center","zoom"};
     for (unsigned i=0; action && i<sizeof(actions)/sizeof(actions[0]); i++)
@@ -3611,31 +3644,8 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
             packet.token[i]=(uint8_t)strtoul(hex,NULL,16);
         }
     }
-    size_t size=0;
-    char *ready=read_file(CAMERA_READY_PATH,4096,&size);
-    unsigned port=0;
-    if (ready) {
-        const char *line=strstr(ready,"\nmanual_port=");
-        if (line) { char *end; unsigned long v=strtoul(line+13,&end,10);
-            if ((*end=='\n' || !*end) && v>0 && v<=65535) port=(unsigned)v; }
-        free(ready);
-    }
-    if (!port) { snprintf(error,error_size,"%s",T(S_E_CAMERA_NOT_RUNNING)); goto done; }
-    struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(port),.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) }};
-    // MT11 optical zoom and focus moves are synchronous and can exceed one
-    // second. Renewals can queue behind them on the camera's control loop.
-    const struct timeval timeout={.tv_sec=5};
-    fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
-    if (fd<0 || setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0 ||
-        connect(fd,(struct sockaddr *)&address,sizeof(address))<0 ||
-        send(fd,&packet,sizeof(packet),0)!=(ssize_t)sizeof(packet)) {
-        snprintf(error,error_size,T(S_E_CAMERA_API),strerror(errno)); goto done;
-    }
     struct apcam_manual_packet reply;
-    ssize_t received=recv(fd,&reply,sizeof(reply),0);
-    if (received!=sizeof(reply) || reply.magic!=packet.magic || reply.action!=packet.action) {
-        snprintf(error,error_size,"%s",T(S_E_CAMERA_NOT_RUNNING)); goto done;
-    }
+    if (!send_local_command(packet, reply, error, error_size)) goto done;
     if (reply.result) {
         snprintf(error,error_size,"%s",reply.result==-EBUSY ? "Manual gimbal control is in use by another live view." :
                  reply.result==-EACCES ? "Manual control expired or the camera app restarted. Enable it again." :
@@ -3647,7 +3657,6 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
     ok=true;
     }
 done:
-    if (fd>=0) close(fd);
     free(action); free(value); free(lease);
     return ok;
 }
@@ -3879,7 +3888,20 @@ static bool set_lidar_enabled(bool enabled, char *error, size_t error_size)
 }
 #endif
 
-#if APCAM_WEB_CONTROL_MAVLINK && APCAM_HAVE_PHOTO
+#if APCAM_TARGET == APCAM_TARGET_C11
+static bool local_capture(unsigned action, char *error, size_t error_size)
+{
+    apcam_manual_packet packet{.magic=APCAM_MANUAL_MAGIC, .action=action}, reply{};
+    if (!send_local_command(packet, reply, error, error_size)) return false;
+    if (!reply.result) return true;
+    snprintf(error, error_size, "%s", T(S_E_CAPTURE_FAILED));
+    return false;
+}
+static bool trigger_camera_photo(char *error, size_t size)
+{
+    return local_capture(APCAM_CAPTURE_PHOTO, error, size);
+}
+#elif APCAM_WEB_CONTROL_MAVLINK && APCAM_HAVE_PHOTO
 /* MAVLink-controlled cameras: send the command a GCS would, and report
  * the camera's COMMAND_ACK, which follows the saved photo. */
 static bool trigger_camera_photo(char *error, size_t error_size)
@@ -5096,6 +5118,12 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
                T(S_STATUS_HEADING));
     page.appendf("<tr><th>%s</th><td id=firmware-version>", T(S_STATUS_FIRMWARE_VERSION));
     page.append_html(CA_FIRMWARE_VERSION);
+#if APCAM_TARGET == APCAM_TARGET_C11
+    if (const char *release = getenv("C11_RELEASE")) {
+        page.append(" / ");
+        page.append_html(release);
+    }
+#endif
     page.append(" (<span id=firmware-git-hash>");
     page.append_html(CA_FIRMWARE_GIT_HASH);
     page.append("</span>)</td></tr>");
@@ -5180,6 +5208,8 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
     page.appendf(T(S_STATUS_UPGRADE_HELP), FIRMWARE_NAME_PATTERNS);
 #ifdef ZT30_WEB_NATIVE
     // Actual pending trials are shown by append_zt30_bundle_status().
+#elif APCAM_TARGET == APCAM_TARGET_C11
+    page.append(T(S_STATUS_UPGRADE_VERIFY_C11));
 #elif WEB_INSTALLS_FIRMWARE
     page.append(T(S_STATUS_UPGRADE_INSTALL_Z1));
 #elif APCAM_TARGET == APCAM_TARGET_MT11
@@ -5279,6 +5309,14 @@ static char *render_sensors_page(const char *message, bool message_is_error,
     webroot.render(page, "sensors-values.html", {T(S_SENSORS_LIVE), T(S_SENSORS_LIDAR), T(S_LOADING), T(S_ENABLE), T(S_SENSORS_MIN), T(S_LOADING), T(S_SENSORS_MAX), T(S_LOADING), T(S_SENSORS_CPU), T(S_LOADING), T(S_SENSORS_UPDATING), T(S_SENSORS_LASER_NOTICE)});
 #endif
     webroot.render(page, "sensors-capture.html", {T(S_SENSORS_SHUTTER), T(S_SENSORS_SHUTTER_TEXT), csrf_token, T(S_SENSORS_CAPTURE)});
+#if APCAM_TARGET == APCAM_TARGET_C11
+    page.appendf("<form method=post><input type=hidden name=csrf value=\"%s\">"
+                 "<button formaction=/sensors/record/start>%s</button> "
+                 "<button formaction=/sensors/record/stop>%s</button></form>"
+                 "<p><a href=\"/files?path=%s/DCIM/record\">%s</a></p>",
+                 csrf_token, T(S_SENSORS_RECORD_START), T(S_SENSORS_RECORD_STOP),
+                 MEDIA_ROOT, T(S_SENSORS_BROWSE_REC));
+#endif
 #if APCAM_HAVE_THERMAL_VIDEO
     page.appendf("<p class=muted>%s</p>", T(S_SENSORS_SCOPE_NOTE));
 #endif
@@ -6282,10 +6320,26 @@ static void send_live_attitude_json(int fd)
     }
 #endif
 
-    read_camera_attitude(&attitude);
+#if APCAM_TARGET == APCAM_TARGET_C11
+    const apcam_manual_packet query{.magic=APCAM_MANUAL_MAGIC, .action=APCAM_GET_LIVE_STATUS};
+    apcam_manual_packet reply{};
+    char error[128];
+    attitude = {};
+    if (send_local_command(query, reply, error, sizeof(error)) && reply.result == 0) {
+        zoom = reply.value;
+        if (reply.attitude.valid) {
+            constexpr double tenths_per_rad = 1800.0 / M_PI;
+            attitude.have_attitude = true;
+            attitude.roll_tenths = lround(reply.attitude.roll * tenths_per_rad);
+            attitude.pitch_tenths = lround(reply.attitude.pitch * tenths_per_rad);
+            attitude.yaw_tenths = lround(reply.attitude.yaw * tenths_per_rad);
+        }
+    }
+#endif
+    if (APCAM_TARGET != APCAM_TARGET_C11) read_camera_attitude(&attitude);
     json.reset();
     if (attitude.have_attitude) {
-#if APCAM_TARGET == APCAM_TARGET_Z1_MINI
+#if APCAM_TARGET == APCAM_TARGET_Z1_MINI || APCAM_TARGET == APCAM_TARGET_C11
         json.appendf("{\"yaw_deg\":%.1f,\"pitch_deg\":%.1f,\"roll_deg\":%.1f,"
                    "\"yaw_rate_dps\":null,\"pitch_rate_dps\":null,\"roll_rate_dps\":null",
                    attitude.yaw_tenths / 10.0, attitude.pitch_tenths / 10.0,
@@ -6483,6 +6537,11 @@ static const char *upgrade_script = "upgrade.js";
 #define UPGRADE_CONFIRM_STRING S_JS_FW_CONFIRM_Z1
 #define UPGRADE_UPLOADED_STRING S_JS_FW_INSTALLED
 #define UPGRADE_WRITE_ROOT RUNTIME_DIR
+#elif APCAM_TARGET == APCAM_TARGET_C11
+/* The supervisor swaps the slot and relaunches the app; no manual reboot. */
+#define UPGRADE_CONFIRM_STRING S_JS_FW_CONFIRM_APP
+#define UPGRADE_UPLOADED_STRING S_APP_UPDATE_PENDING
+#define UPGRADE_WRITE_ROOT MEDIA_ROOT
 #else
 #define UPGRADE_CONFIRM_STRING TARGET_TEXT(S_JS_FW_CONFIRM, S_JS_FW_CONFIRM_A8)
 #define UPGRADE_UPLOADED_STRING S_JS_FW_UPLOADED
@@ -6564,6 +6623,10 @@ static bool valid_firmware_name(const char *name)
     sync();
 #endif
 }
+
+#if APCAM_TARGET == APCAM_TARGET_C11 && !defined(MT11_WEB_SITL)
+#include "../include/apcam/c11_bundle.h"
+#endif
 
 #if APCAM_TARGET == APCAM_TARGET_ZR10
 #include "zr10_firmware.h"
@@ -7237,6 +7300,16 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
         send_text_errorf(fd, 403, "Forbidden", S_CSRF_RELOAD);
         return;
     }
+#if APCAM_TARGET == APCAM_TARGET_C11 && !defined(MT11_WEB_SITL)
+    if (request->content_length > size_t(c11::max_bundle)) {
+        send_text_errorf(fd, 413, "Payload Too Large", S_E_C11_FW_SIZE);
+        return;
+    }
+    if (!is_mounted(MEDIA_ROOT)) {
+        send_text_error(fd, 503, "Service Unavailable", "Mount the C11 SD card before updating.\n", NULL);
+        return;
+    }
+#endif
     if (request->content_length == 0 ||
         request->content_length > MAX_FIRMWARE_SIZE) {
         send_text_errorf(fd, 413, "Payload Too Large", S_E_FW_SIZE);
@@ -7254,7 +7327,9 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
         send_text_errorf(fd, 400, "Bad Request", S_E_FW_NAME, FIRMWARE_NAME_PATTERNS);
         return;
     }
-#ifdef FIRMWARE_INSTALL_NAME
+#if APCAM_TARGET == APCAM_TARGET_C11
+    const char *published = "c11-pending.apbundle";
+#elif defined(FIRMWARE_INSTALL_NAME)
     const char *published = FIRMWARE_INSTALL_NAME;
 #else
     const char *published = filename;
@@ -7292,6 +7367,16 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
         send_text_errorf(fd, 507, "Insufficient Storage", S_E_FW_SPACE);
         goto done;
     }
+#if APCAM_TARGET == APCAM_TARGET_C11
+    // Only the published queue entry triggers this launcher. Ordinary
+    // release files may also be kept on the SD card for later use.
+    strcpy(temporary, ".c11-web-upload.partial");
+    // The upgrade lock gives us exclusive ownership of this staging name.
+    if (unlinkat(directory, temporary, 0) < 0 && errno != ENOENT) {
+        send_text_errorf(fd, 500, "Internal Server Error", S_E_FW_TEMP_EXISTS);
+        goto done;
+    }
+#else
     DIR *listing = fdopendir(dup(directory));
     if (listing == NULL) {
         send_text_errorf(fd, 500, "Internal Server Error", S_E_FW_INSPECT, MEDIA_ROOT,
@@ -7312,6 +7397,7 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
         send_text_errorf(fd, 409, "Conflict", S_E_FW_EXISTS, PRODUCT_NAME);
         goto done;
     }
+#endif
     if (fstatat(directory, published, &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) {
         send_text_errorf(fd, 409, "Conflict", S_E_FW_NAME_EXISTS);
         goto done;
@@ -7329,6 +7415,12 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
     }
     temporary_created = true;
     if (!receive_upload_body(fd, request, output, &received)) goto receive_failed;
+#if APCAM_TARGET == APCAM_TARGET_C11 && !defined(MT11_WEB_SITL)
+    if (!c11::verify_bundle(output)) {
+        send_text_error(fd, 400, "Bad Request", "Invalid C11 firmware format or MD5 checksum.\n", NULL);
+        goto done;
+    }
+#endif
 #if APCAM_TARGET == APCAM_TARGET_ZR10
     if (!zr10_valid_firmware(output)) {
         send_text_error(fd, 400, "Bad Request", "Invalid ZR10 firmware: header, partition payload or checksum mismatch.\n", NULL);
@@ -7370,7 +7462,9 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
     sync_firmware_storage();
     log_message("firmware %s (%zu bytes) uploaded and published as %s by %s",
                 filename, received, published, peer);
-#if APCAM_TARGET == APCAM_TARGET_MT11 || !defined(FIRMWARE_INSTALL_NAME)
+#if APCAM_TARGET == APCAM_TARGET_C11
+    send_text_error(fd, 201, "Created", "C11 application update queued. Reload after the web service restarts.\n", NULL);
+#elif APCAM_TARGET == APCAM_TARGET_MT11 || !defined(FIRMWARE_INSTALL_NAME)
     send_text_errorf(fd, 201, "Created", S_FW_UPLOADED_MT11, filename);
 #else
     send_text_errorf(fd, 201, "Created", S_FW_UPLOADED_A8, filename, FIRMWARE_INSTALL_NAME);
@@ -7940,7 +8034,12 @@ static void handle_request(int fd, const char *peer)
         if (!valid_csrf(&request)) {
             log_message("CSRF check failed from %s for %s", peer, request.path);
             if (strcmp(request.path, "/live/control") == 0 ||
-                strcmp(request.path, "/sensors/lidar") == 0) {
+                strcmp(request.path, "/sensors/lidar") == 0
+#if APCAM_TARGET == APCAM_TARGET_C11
+                || strcmp(request.path, "/sensors/record/start") == 0
+                || strcmp(request.path, "/sensors/record/stop") == 0
+#endif
+                ) {
                 send_text_errorf(fd, 403, "Forbidden", S_CSRF_INVALID);
             } else if (strcmp(request.path, "/sensors/capture") == 0) {
                 send_sensors_page(fd, T(S_CSRF_RELOAD), true);
@@ -8024,6 +8123,14 @@ static void handle_request(int fd, const char *peer)
                 send_text_error(fd, 503, "Service Unavailable", error, NULL);
             }
             free(action);
+#endif
+#if APCAM_TARGET == APCAM_TARGET_C11
+        } else if (strcmp(request.path, "/sensors/record/start") == 0 ||
+                   strcmp(request.path, "/sensors/record/stop") == 0) {
+            bool start = strcmp(request.path, "/sensors/record/start") == 0;
+            bool ok = local_capture(start ? APCAM_RECORD_START : APCAM_RECORD_STOP,
+                                           error, sizeof(error));
+            send_sensors_page(fd, ok ? T(start ? S_SENSORS_RECORD_STARTED : S_SENSORS_RECORD_STOPPED) : error, !ok);
 #endif
         } else if (strcmp(request.path, "/sensors/capture") == 0) {
             if (trigger_camera_photo(error, sizeof(error))) {
@@ -8257,7 +8364,7 @@ int main(int argc, char **argv)
 #define WEBROOT_PATH ""
 #endif
     const char *assets = WEBROOT_PATH;
-#ifdef ZT30_WEB_NATIVE
+#if defined(ZT30_WEB_NATIVE) || APCAM_TARGET == APCAM_TARGET_C11
     // The listener keeps its own release's assets while another is staged.
     const char *slot_assets = getenv("CAMERA_APP_WEBROOT");
     if (slot_assets && *slot_assets) assets = slot_assets;

@@ -10,6 +10,7 @@ struct ca_manual_control {
     bool active, executing;
     uint8_t token[16];
     uint64_t expires_ms, stop_ms;
+    struct ca_media *media;
     struct ca_backend *backend;
     struct ca_mavlink_server *mavlink;
 };

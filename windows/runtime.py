@@ -100,6 +100,8 @@ def main():
                        (vendor_udp, socket.SOCK_DGRAM),
                        (int(os.environ.get(prefix + 'RTSP_PORT', '8554')), socket.SOCK_STREAM),
                        (int(os.environ.get(prefix + 'RTSP_PORT', '8554')) + 1, socket.SOCK_STREAM)):
+        if not port:
+            continue
         with socket.socket(socket.AF_INET, kind) as probe:
             probe.bind(('127.0.0.1', port))
     sys.argv = ['prepare_runtime', str(root), str(bundle / 'configs' / (backend + '.ini'))]
@@ -172,7 +174,7 @@ def main():
         print(f'  Web UI: http://127.0.0.1:{web_port}/ (admin / ardupilot)', flush=True)
         print(f'  Data: {root}', flush=True)
         while not (run / 'stop').exists():
-            if web.poll() is not None or gimbal.poll() is not None:
+            if web.poll() is not None or (gimbal is not None and gimbal.poll() is not None):
                 raise RuntimeError('A SITL service stopped; see the logs')
             # Web restart replaces the camera process; its ready file is authoritative.
             time.sleep(.1)

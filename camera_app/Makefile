@@ -3,7 +3,7 @@ include ../tools/build.mk
 
 CAMERA_BACKEND ?= mt11
 include ../include/apcam/targets.mk
-SUPPORTED_BACKENDS := mt11 a8 zr10 zt30 z1mini rpi_libcam_caddx
+SUPPORTED_BACKENDS := c11 mt11 a8 zr10 zt30 z1mini rpi_libcam_caddx
 ifeq ($(filter $(CAMERA_BACKEND),$(SUPPORTED_BACKENDS)),)
 $(error Unsupported CAMERA_BACKEND '$(CAMERA_BACKEND)'; supported backends: $(SUPPORTED_BACKENDS))
 endif
@@ -19,7 +19,7 @@ LIBCAMERA_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libcamera)
 LIBCAMERA_LIBS ?= $(shell $(PKG_CONFIG) --libs libcamera)
 # Stills are encoded with libjpeg(-turbo): Raspberry Pi OS libjpeg-dev.
 LIBJPEG_LIBS ?= -ljpeg
-else ifneq ($(filter $(CAMERA_BACKEND),a8 zr10 zt30 z1mini),)
+else ifneq ($(filter $(CAMERA_BACKEND),c11 a8 zr10 zt30 z1mini),)
 # ARMv7 targets: A8/Z1-Mini glibc and ZR10 uClibc.
 # Per-backend object directories keep incompatible SDKs and libcs separate.
 CROSS_COMPILE ?= arm-linux-
@@ -89,6 +89,11 @@ ifeq ($(CAMERA_BACKEND),z1mini)
 CFLAGS += -D_FILE_OFFSET_BITS=64
 TARGET_LINK_FLAGS := -Wl,--wrap=fcntl,--wrap=exp,--wrap=pow
 endif
+ifeq ($(CAMERA_BACKEND),c11)
+CFLAGS += -D_FILE_OFFSET_BITS=64 -DCAMERA_APP_USE_POLL -Wno-address-of-packed-member
+C11_LIBDIR ?= $(abspath ../build/c11/rootfs/usr/lib)
+TARGET_LINK_FLAGS := -L$(C11_LIBDIR) -Wl,--allow-shlib-undefined -lhdal -lvendor_isp
+endif
 # header dependency tracking, so struct layout changes rebuild every user
 DEPFLAGS := -MMD -MP
 
@@ -102,12 +107,12 @@ VENDOR_LIB_DIR := $(SS928_MPP_ROOT)/lib/linux/hisilicon
 # real dependencies, leaving the pinned download unchanged.
 ifeq ($(origin RTSP_ROOT),undefined)
 RTSP_SOURCE_ROOT := $(SS928_MPP_ROOT)/src/rtspserver/src
-RTSP_ROOT := $(abspath build/xop)
+RTSP_ROOT := $(abspath build/$(if $(filter c11,$(CAMERA_BACKEND)),c11/xop-source,xop))
 XOP_ENUM_ROOT := $(RTSP_SOURCE_ROOT)
 XOP_INPUT_FILES := $(wildcard $(RTSP_SOURCE_ROOT)/net/* $(RTSP_SOURCE_ROOT)/xop/* $(RTSP_SOURCE_ROOT)/3rdpart/md5/*)
 XOP_PREPARED_FILES := $(patsubst $(RTSP_SOURCE_ROOT)/%,$(RTSP_ROOT)/%,$(XOP_INPUT_FILES))
 XOP_PREPARE_STAMP := $(RTSP_ROOT)/.prepared
-XOP_PREPARE = $(PYTHON) ../tools/prepare_xop.py $(if $(filter Darwin,$(shell uname -s)),,--native) $(RTSP_SOURCE_ROOT) $(RTSP_ROOT)
+XOP_PREPARE = $(PYTHON) ../tools/prepare_xop.py $(if $(filter Darwin c11,$(shell uname -s) $(CAMERA_BACKEND)),,--native) $(RTSP_SOURCE_ROOT) $(RTSP_ROOT)
 
 $(XOP_PREPARE_STAMP): $(XOP_INPUT_FILES) ../tools/prepare_xop.py ../tools/xop_warnings.patch
 	$(call progress,Preparing RTSP sources)
@@ -300,7 +305,7 @@ generated: $(MAVLINK_HEADER) $(MINIMP4_HEADER) build/xop_rtsp_connection.cpp \
 
 ifeq ($(CAMERA_BACKEND):$(filter 1,$(ZT30_RAM_BUILD) $(ZT30_DEV_BUILD)),zt30:1)
 include ../tools/zt30_app.mk
-else ifneq ($(filter $(CAMERA_BACKEND),a8 zr10 z1mini rpi_libcam_caddx),)
+else ifneq ($(filter $(CAMERA_BACKEND),c11 a8 zr10 z1mini rpi_libcam_caddx),)
 A8_XOP_OBJECTS := $(patsubst $(RTSP_ROOT)/%.cpp,build/$(CAMERA_BACKEND)/xop/%.o,\
 	$(XOP_HOST_SOURCES)) build/$(CAMERA_BACKEND)/xop/xop/RtspConnection.o \
 	build/$(CAMERA_BACKEND)/xop/xop/RtpConnection.o
@@ -313,7 +318,7 @@ $(TARGET): Makefile $(OBJECTS)
 	mkdir -p $(dir $@)
 	$(call progress,Linking $@)
 	$(CXX) $(APP_CXXFLAGS) $(LDFLAGS) -o $@ $(OBJECTS) -Wl,--gc-sections \
-		-Wl,--no-as-needed -lpthread -lm -ldl $(TARGET_LINK_FLAGS) $(if $(filter a8 zr10 z1mini,$(CAMERA_BACKEND)),-static-libstdc++ -static-libgcc) \
+		-Wl,--no-as-needed $(if $(filter c11,$(CAMERA_BACKEND)),$(C11_LIBDIR)/libc.so.6 -lm,-lpthread -lm -ldl) $(TARGET_LINK_FLAGS) $(if $(filter a8 zr10 z1mini c11,$(CAMERA_BACKEND)),-static-libstdc++ -static-libgcc) \
 		$(if $(filter rpi_libcam_caddx,$(CAMERA_BACKEND)),$(LIBCAMERA_LIBS) $(LIBJPEG_LIBS))
 
 build/rpi_libcam_caddx/c/src/backends/rpi_libcam/pipeline.o: CPPFLAGS += $(LIBCAMERA_CFLAGS)
@@ -964,9 +969,18 @@ tests/test_exposure_native: tests/test_z1mini_native.cpp src/backends/z1mini/nat
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ tests/test_z1mini_native.cpp src/backends/z1mini/native.cpp src/log.cpp -lpthread -lm
 
+.PHONY: c11-gimbal-test
+c11-gimbal-test: build/c11/test_gimbal
+	./$<
+
+build/c11/test_gimbal: tests/test_c11_gimbal.cpp src/backends/c11/control.cpp include/camera_app/backend.h ../include/apcam/target_c11.h
+	mkdir -p $(@D)
+	$(HOST_CXX) -Wall -Wextra -Werror -std=gnu++17 -DAPCAM_TARGET=APCAM_TARGET_C11 -I../include -Iinclude -o $@ $(filter %.cpp,$^) -lm
+
 .PHONY: manual-control-test
-manual-control-test: tests/test_manual_control
+manual-control-test: tests/test_manual_control build/c11/test_manual_control
 	./tests/test_manual_control
+	./build/c11/test_manual_control
 
 .PHONY: mavlink-components-test
 mavlink-components-test: host
@@ -975,6 +989,10 @@ mavlink-components-test: host
 tests/test_manual_control: tests/test_manual_control.cpp src/protocol/manual_control.cpp include/camera_app/manual_control.h ../include/apcam/manual_control.h include/camera_app/backend.h
 	$(call progress,Linking $@)
 	$(HOST_CXX) -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_MT11 -I../include -Iinclude -o $@ $< -lm
+
+build/c11/test_manual_control: tests/test_manual_control.cpp src/protocol/manual_control.cpp include/camera_app/manual_control.h ../include/apcam/manual_control.h
+	mkdir -p $(@D)
+	$(HOST_CXX) -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_C11 -I../include -Iinclude -o $@ $< -lm
 
 .PHONY: media-overlay-test
 media-overlay-test: build/host/tracking_dlib.o

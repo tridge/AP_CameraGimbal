@@ -54,6 +54,9 @@ struct ca_mp4_file {
     mp4_h26x_writer_t track;
     unsigned frame_duration;
     uint64_t next_pts90k;
+    bool pts_timing;       /* size samples from the frame pts, not frame_duration */
+    bool have_last_pts;
+    uint64_t last_pts_us;
     uint64_t bytes;
     uint64_t hard_limit;
     /* Space reserved after the moov holds a sidx written at close. Without
@@ -77,6 +80,7 @@ struct ca_mp4 {
     struct ca_mp4_file *file;
     char *path;
     unsigned width, height, frame_rate, part;
+    bool pts_timing;
     uint64_t roll_bytes;
     std::vector<uint8_t> headers;
     int error;
@@ -470,13 +474,18 @@ static unsigned nal_kinds(ca_video_codec codec, const uint8_t *data, size_t leng
 static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *annex_b,
                       size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics)
 {
-    /* The encoders provide platform-specific PTS. MP4 has always used the
-     * configured constant frame rate; telemetry uses that same sample clock. */
-    (void)pts;
     (void)key_frame;
     char json[CA_VIDEO_METADATA_JSON_MAX];
     size_t json_length = 0U;
     if (writer == NULL) { errno = EINVAL; return -1; }
+    /* With pts timing a sample spans the pts interval that closed it (us -> 90k
+     * ticks); a dropped frame clears have_last_pts so the resume is nominal. */
+    unsigned duration = writer->frame_duration;
+    if (writer->pts_timing && writer->have_last_pts) {
+        uint64_t delta = pts - writer->last_pts_us;
+        if (delta >= 12U && delta <= 2000000U)
+            duration = (unsigned)((delta * 9U + 50U) / 100U);
+    }
     if(writer->format==CA_VIDEO_TELEMETRY_MISB) {
         ca_metadata metadata;
         timespec utc;
@@ -492,15 +501,20 @@ static int write_recording_frame(struct ca_mp4_file *writer, const uint8_t *anne
         int result=ca_misb_ts_write(&writer->misb,writer->codec,annex_b,length,
             writer->next_pts90k,key_frame,&metadata,&utc,collect,&bytes,optics);
         if(result>0 && write_ts(writer,bytes.data(),bytes.size())<0) return -1;
-        if(result>0) writer->next_pts90k+=writer->frame_duration;
+        if(result>0) {
+            writer->next_pts90k+=duration;
+            writer->last_pts_us=pts; writer->have_last_pts=true;
+        }
         return result;
     }
     /* index the fragments that start with an IDR, as the muxer marks them */
     writer->pending_key = (nal_kinds(writer->codec, annex_b, length) & RandomAccess) != 0;
-    int result = write_video_sample(&writer->track, writer->frame_duration, annex_b, length,
+    int result = write_video_sample(&writer->track, duration, annex_b, length,
                             writer->next_pts90k, json, &json_length, optics);
     if (result <= 0) return result;
-    writer->next_pts90k += writer->frame_duration;
+    writer->next_pts90k += duration;
+    writer->last_pts_us = pts;
+    writer->have_last_pts = true;
     return 1;
 }
 
@@ -547,6 +561,8 @@ static int file_write_video(struct ca_mp4_file *writer, const uint8_t *annex_b,
                 writer->dropped++;
                 /* MPEG-TS keeps real time across the gap; MP4 samples stay contiguous */
                 if (writer->format == CA_VIDEO_TELEMETRY_MISB) writer->next_pts90k += writer->frame_duration;
+                /* resume pts timing at the nominal cadence, not the stall gap */
+                writer->have_last_pts = false;
             }
             return 0;
         }
@@ -636,6 +652,7 @@ static int roll_file(struct ca_mp4 *writer)
         free(path);
         return -1;
     }
+    next->pts_timing = writer->pts_timing;
     {
     /* Seed the decoder configuration without adding a video sample or SEI. */
     if (!writer->headers.empty() &&
@@ -708,6 +725,13 @@ int ca_mp4_open(struct ca_mp4 **result, const char *path,
     }
     *result = writer;
     return 0;
+}
+
+void ca_mp4_use_pts_timing(struct ca_mp4 *writer)
+{
+    if (!writer) return;
+    writer->pts_timing = true;
+    writer->file->pts_timing = true;
 }
 
 int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,

@@ -311,7 +311,7 @@ static void usage(const char *program)
     ca_log("Usage: %s [--backend " APCAM_NAME "] [--uart DEVICE|udp://IPv4:PORT|tcp://IPv4:PORT] [--port PORT] "
            "[--config PATH]", program);
 #else
-    ca_log("Usage: %s [--backend mt11|a8|zr10|zt30|z1mini] [--uart DEVICE|udp://IPv4:PORT] [--port PORT] "
+    ca_log("Usage: %s [--backend mt11|a8|zr10|zt30|z1mini|c11] [--uart DEVICE|udp://IPv4:PORT] [--port PORT] "
            "[--config PATH]", program);
 #endif
 }
@@ -589,9 +589,11 @@ int APC_CameraApp::run(int argc, char **argv)
         ca_log("cannot initialize MAVLink: %s", strerror(errno));
         return result;
     }
+    _manual.media = _media;
     if (ca_manual_control_open(&_manual,_backend,_mavlink_server)<0)
         ca_log("web manual control unavailable: %s",strerror(errno));
-#ifdef CAMERA_APP_ZT30_DEV
+#if defined(CAMERA_APP_ZT30_DEV) || (APCAM_TARGET == APCAM_TARGET_C11 && !defined(CAMERA_APP_SITL))
+    // Media (and the SD card) can come up after startup; retry rather than give up.
     if (app_config.autorecord == CA_AUTORECORD_ENABLED) ca_media_defer_autorecord(_media);
 #else
     if (app_config.autorecord == CA_AUTORECORD_ENABLED &&
@@ -618,9 +620,9 @@ int APC_CameraApp::run(int argc, char **argv)
 #ifdef CAMERA_APP_ZT30_RAM
         if(ca_zt30::ram_media_finished())return ca_zt30::ram_media_result();
 #endif
-#ifdef CAMERA_APP_ZT30_DEV
+#if defined(CAMERA_APP_ZT30_DEV) || (APCAM_TARGET == APCAM_TARGET_C11 && !defined(CAMERA_APP_SITL))
         if (!ca_media_ready(_media)) {
-            ca_log("ZT30 media stopped; exiting for AP supervisor restart");
+            ca_log("Media stopped; exiting for supervisor restart");
             return result;
         }
 #endif

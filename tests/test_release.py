@@ -97,11 +97,12 @@ if Path('fail').exists():
             ['make', '--no-print-directory', '-s', '-f', 'Makefile', '-f', '-', 'print-targets'],
             input=".PHONY: print-targets\nprint-targets:\n\t@echo '$(RELEASE_TARGETS)'\n",
             cwd=self.repo, text=True)
-        self.assertEqual(set(output.split()), set(release.TARGETS))
+        self.assertEqual(set(output.split()), set(release.DEFAULT_TARGETS))
 
     def test_layout_and_checksums(self):
         self.build(list(release.TARGETS))
         expected = {
+            'SkyDroid_C11': 'update.zip',
             'SIYI_A8': 'SIYI_4K_MINI_UpgradeSD.bin',
             'SIYI_MT11': f'MT11_FW_ArduPilot_v1.0_{self.revision[:6]}.bin',
             'SIYI_ZR10': 'ZR10_UpgradeSD.bin',

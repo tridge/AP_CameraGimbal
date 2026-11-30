@@ -95,8 +95,10 @@ jobs:
           echo "$PWD/build/terrain-venv/bin" >> "$GITHUB_PATH"
       - name: Fetch pinned build sources
         run: make dependencies
-      - name: Build all five simulators concurrently
+      - name: Build all simulators concurrently
         run: make -j8 sitl CAMERA=all
+      - name: Test C11 launcher and web capture
+        run: make sitl-test CAMERA=c11
       - name: Test ZT30 module zoom, lens scenes, FOV and protocol contracts
         run: make sitl-test CAMERA=zt30
       - name: Test RTSP buffer ownership and TCP socket options

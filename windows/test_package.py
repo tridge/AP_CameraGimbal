@@ -177,7 +177,7 @@ def main():
             telemetry()
             link.mav.param_request_list_send(42, 100)
             assert link.recv_match(type='PARAM_VALUE', blocking=True, timeout=5), 'No MAVLink parameters'
-            for stream_id in (1, 2):
+            for stream_id in range(1, TARGETS[backend]['num_streams'] + 1):
                 link.mav.command_long_send(42, 100, mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE, 0,
                     mavutil.mavlink.MAVLINK_MSG_ID_VIDEO_STREAM_INFORMATION, stream_id, 0, 0, 0, 0, 0)
                 info = link.recv_match(type='VIDEO_STREAM_INFORMATION', blocking=True, timeout=5)
@@ -198,7 +198,8 @@ def main():
                     time.sleep(25)
                     assert re.search(r'\b[1-9][0-9]* meshes',
                                      (build / 'runtime/run/camera_app.log').read_text()), 'No terrain meshes loaded'
-                for stream in ('video1', 'video2'):
+                for stream_id in range(1, TARGETS[backend]['num_streams'] + 1):
+                    stream = f'video{stream_id}'
                     with av.open(f'rtsp://127.0.0.1:{rtsp_port}/{stream}',
                                  options={'rtsp_transport': 'tcp'}, timeout=15) as video:
                         images = []
@@ -230,12 +231,14 @@ def main():
             (output / (backend + '-video-service.log')).write_bytes(
                 (build / 'runtime/run/camera_app.log').read_bytes())
             # Factory settings record synchronous MISB KLV alongside H.264 in TS.
-            assert re.search(r'(?m)^telemetry\s*=\s*misb\s*$', config.read_text())
-            recordings = list((build / 'runtime/mnt/DCIM/record').glob('*.ts'))
+            misb = backend != 'c11'
+            assert re.search(r'(?m)^telemetry\s*=\s*' + ('misb' if misb else 'apcg') + r'\s*$', config.read_text())
+            recordings = list((build / 'runtime/mnt/DCIM/record').glob('*.ts' if misb else '*.mp4'))
             assert recordings, 'No recording created'
             for path in recordings:
                 with av.open(str(path)) as video:
-                    assert any(stream.type == 'data' for stream in video.streams), path
+                    if misb:
+                        assert any(stream.type == 'data' for stream in video.streams), path
                     frame = next(video.decode(video=0))
                     check_video_size(TARGETS[backend], path.name.startswith('SITL_1_') and TARGETS[backend]['have_thermal'],
                                      frame.width, frame.height)
@@ -344,9 +347,13 @@ def main():
         os.environ['CAMERA_GIMBAL_SITL_BUILD'] = str(output / 'multi')
         window = Launcher()
         window.count.setValue(4)
+        # Four concurrent cameras validate distinct MAVLink identities. Use a
+        # fixed sample that includes the C11 and keeps ZR10 covered; the
+        # alphabetical first four would otherwise drop ZR10.
+        concurrent = ('a8', 'c11', 'z1mini', 'zr10')
         endpoints = []
         try:
-            for index, (backend, panel) in enumerate(zip(SITL_TARGETS, window.simulators)):
+            for index, (backend, panel) in enumerate(zip(concurrent, window.simulators)):
                 panel.camera.setCurrentIndex(panel.camera.findData(backend))
                 panel.orientation.setCurrentIndex(panel.orientation.findData(args.orientation))
                 panel.video.setCurrentIndex(panel.video.findData(args.video))
@@ -362,25 +369,34 @@ def main():
             pump_until(lambda: window.phase in ('running', 'idle'), 150)
             assert window.phase == 'running', window.status.text() + '\n' + '\n'.join(p.log.toPlainText()[-3000:] for p in window.simulators)
             for index, (web_port, mav_port, rtsp_port) in enumerate(endpoints):
+                backend = concurrent[index]
                 with web_request(web_port, '/login') as response:
                     assert response.status == 200
                 connection = mavutil.mavlink_connection(f'tcp:127.0.0.1:{mav_port}', source_system=42, source_component=1)
                 try:
                     connection.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_FIXED_WING,
                                                  mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, 4)
-                    connection.mav.command_long_send(42, 100+index, mavutil.mavlink.MAV_CMD_REQUEST_CAMERA_INFORMATION,
-                                                     0, 1, 0, 0, 0, 0, 0, 0)
-                    info = connection.recv_match(type='CAMERA_INFORMATION', blocking=True, timeout=5)
-                    assert info and info.get_srcComponent() == 100+index, info
-                    assert info.gimbal_device_id == (154, 171, 172, 173)[index], info
+                    mapped = (154, 171, 172, 173)[index]
+                    # The C11 binds its gimbal through MAVLink discovery, so wait
+                    # for a nonzero id before checking the index-mapped value.
+                    deadline = time.time() + 10
+                    while True:
+                        connection.mav.command_long_send(42, 100+index, mavutil.mavlink.MAV_CMD_REQUEST_CAMERA_INFORMATION,
+                                                         0, 1, 0, 0, 0, 0, 0, 0)
+                        info = connection.recv_match(type='CAMERA_INFORMATION', blocking=True, timeout=5)
+                        assert info and info.get_srcComponent() == 100+index, info
+                        if info.gimbal_device_id or time.time() > deadline:
+                            break
+                    assert info.gimbal_device_id == mapped, info
                 finally:
                     connection.close()
-                for stream in ('video1', 'video2'):
+                for stream_id in range(1, TARGETS[backend]['num_streams'] + 1):
+                    stream = f'video{stream_id}'
                     with av.open(f'rtsp://127.0.0.1:{rtsp_port}/{stream}',
                                  options={'rtsp_transport': 'tcp'}, timeout=15) as video:
                         frames = 0
                         for frame in video.decode(video=0):
-                            target = TARGETS[tuple(SITL_TARGETS)[index]]
+                            target = TARGETS[concurrent[index]]
                             check_video_size(target, stream == 'video2' and target['have_thermal'], frame.width, frame.height)
                             frames += 1
                             if frames == 12:

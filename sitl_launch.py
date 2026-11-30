@@ -136,8 +136,9 @@ class SimulatorPanel(QtWidgets.QWidget):
             udp = env.get(prefix + 'MAVLINK_UDP_PORT', settings['udp_port'])
             vendor_tcp, vendor_udp = vendor_ports(TARGETS[self.camera.currentData()],
                                                   int(env[prefix + 'CAMERA_PORT']))
+            vendor_hint = f" · Vendor TCP/UDP: {vendor_tcp}/{vendor_udp}" if vendor_tcp or vendor_udp else ""
             hint += (f"\nWeb: {env[prefix + 'WEB_PORT']} · MAVLink TCP/UDP: {tcp}/{udp}"
-                     f" · Vendor TCP/UDP: {vendor_tcp}/{vendor_udp} · RTSP: {env[prefix + 'RTSP_PORT']}"
+                     f"{vendor_hint} · RTSP: {env[prefix + 'RTSP_PORT']}"
                      f"\nCamera component: {settings['camera_component_id']} · Data: {build / 'runtime'}")
         except (ValueError, OSError) as error:
             hint += f'\nInvalid configuration: {error}'
@@ -474,8 +475,11 @@ class Launcher(QtWidgets.QWidget):
             vendor_tcp, vendor_udp = vendor_ports(TARGETS[panel.camera.currentData()],
                                                    int(env[prefix + 'CAMERA_PORT']))
             ports = [('web', int(env[prefix + 'WEB_PORT']), ('TCP',)),
-                     ('RTSP', rtsp, ('TCP',)), ('live video', rtsp + 1, ('TCP',)),
-                     ('vendor TCP', vendor_tcp, ('TCP',)), ('vendor UDP', vendor_udp, ('UDP',))]
+                     ('RTSP', rtsp, ('TCP',)), ('live video', rtsp + 1, ('TCP',))]
+            if vendor_tcp:
+                ports.append(('vendor TCP', vendor_tcp, ('TCP',)))
+            if vendor_udp:
+                ports.append(('vendor UDP', vendor_udp, ('UDP',)))
             if panel.camera.currentData() == 'mt11':
                 raw_port = int(env.get('CAMERA_APP_RAW_THERMAL_PORT', rtsp + 2))
                 if raw_port:

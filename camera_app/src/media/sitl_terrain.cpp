@@ -202,6 +202,13 @@ int ca_sitl_terrain_frame(struct ca_sitl_terrain *t, uint64_t pts, uint64_t pres
                           (double)image->capture_fov[1], (double)image->capture_fov[2]);
     if (extra < 0 || (size_t)extra >= sizeof(request) - n + 1) { errno = EINVAL; return -1; }
     size_t used = n - 1 + (size_t)extra - 2; /* replace final } and newline */
+    if (image->rotate_180 || image->vertical_fraction > 0) {
+        int count = snprintf(request + used, sizeof(request) - used,
+                             ",\"rotate_180\":%s,\"vertical_fraction\":%.6f",
+                             image->rotate_180 ? "true" : "false", (double)image->vertical_fraction);
+        if (count < 0 || (size_t)count >= sizeof(request) - used) { errno = EOVERFLOW; return -1; }
+        used += count;
+    }
     int added = snprintf(request + used, sizeof(request) - used, ",\"overlays\":[");
     if (added < 0 || (size_t)added >= sizeof(request)-used) { errno=EOVERFLOW; return -1; }
     used += added;

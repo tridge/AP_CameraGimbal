@@ -11,6 +11,9 @@
 #include "camera_app/calibration.h"
 #include "camera_app/thermal_stream.h"
 #include "camera_app/video_fov.h"
+#if APCAM_TARGET == APCAM_TARGET_C11
+#include "apcam/c11_zoom.h"
+#endif
 #include "camera_app/recorder.h"
 #include "apcam/lens.h"
 
@@ -53,6 +56,10 @@ class APC_Media_SITL;
 struct APC_Media_SITL_State {
     struct ca_recorder recorder;
     float zoom;
+#if APCAM_TARGET == APCAM_TARGET_C11
+    std::atomic<uint32_t> crop_step{0};
+    float requested_zoom{1};
+#endif
     bool has_thermal;
     float digital_ratio[2];
     float optical_ratio;
@@ -172,6 +179,12 @@ public:
     float zoom() const override;
     int set_lens_zoom(enum ca_media_lens lens, float zoom) override;
     float lens_zoom(enum ca_media_lens lens) const override;
+#if APCAM_TARGET == APCAM_TARGET_C11
+    float lens_zoom_command(enum ca_media_lens lens) const override
+    {
+        return lens == CA_MEDIA_LENS_WIDE ? _state->requested_zoom : NAN;
+    }
+#endif
     float hfov(bool thermal) const override;
     unsigned frame_rate(bool thermal) const override;
     int set_lens(enum ca_media_lens lens) override;
@@ -368,6 +381,13 @@ static void *render_terrain_frames(void *opaque)
         frame->fov[1] = media->has_thermal ? media->owner->hfov(true) : view.hfov;
         struct ca_sitl_image image = {};
         pthread_mutex_lock(&media->image_lock);
+#if APCAM_TARGET == APCAM_TARGET_C11
+        // The stock step removes more height than a constant-aspect crop.
+        const C11Zoom crop{media->crop_step.load()};
+        frame->fov[0] = frame->fov[1] = ca_lens1_hfov(crop.ratio());
+        image.vertical_fraction = crop.height() / 1440.0f * crop.ratio();
+        image.rotate_180 = media->inverted;
+#endif
         image.settings = media->image_settings;
         image.tracking = media->tracking_status;
         image.side_by_side = media->combined;
@@ -602,7 +622,7 @@ static void *video_thread(void *opaque)
                 }
                 pthread_mutex_unlock(&media->record_lock);
                 bool publish = media->has_thermal ? (stream == 1U ||
-                    (thermal_main ? stream == 2U : stream == 0U)) : stream < 2U;
+                    (thermal_main ? stream == 2U : stream == 0U)) : stream < APCAM_NUM_STREAMS;
                 if (!publish) { free(rendered[stream]); continue; }
                 unsigned live_stream = media->has_thermal ?
                     (stream == 1U ? (thermal_main ? 0U : 1U) : (thermal_main ? 1U : 0U)) : stream;
@@ -665,17 +685,20 @@ static int open_sitl_video(struct APC_Media_SITL_State *media,
         ca_log("cannot start SITL RTSP on port %u: %s", config->rtsp_port, strerror(errno));
         return -1;
     }
-    if (ca_rtsp_add_video(media->rtsp, "video2", media->videos[1].codec, frame_rate,
-                          &media->secondary_rtsp_stream) < 0 ||
+    if ((APCAM_NUM_STREAMS > 1 && ca_rtsp_add_video(media->rtsp, "video2", media->videos[1].codec, frame_rate,
+                          &media->secondary_rtsp_stream) < 0) ||
         ca_live_video_server_open(&media->live_video,
                                   config->rtsp_port + 1U) < 0 ||
         ca_live_video_server_configure(media->live_video, 0U, width1, height1,
                                        frame_rate, media->videos[0].codec == CA_VIDEO_H264) < 0 ||
-        ca_live_video_server_configure(media->live_video, 1U, width2, height2,
-                                       frame_rate, media->videos[1].codec == CA_VIDEO_H264) < 0) {
+        (APCAM_NUM_STREAMS > 1 && ca_live_video_server_configure(media->live_video, 1U, width2, height2,
+                                       frame_rate, media->videos[1].codec == CA_VIDEO_H264) < 0)) {
         ca_log("cannot configure SITL live video: %s", strerror(errno));
         return -1;
     }
+#if APCAM_TARGET == APCAM_TARGET_C11
+    if (ca_rtsp_add_alias(media->rtsp, 0, "stream=0") < 0) return -1;
+#endif
     ca_rtsp_add_config_aliases(media->rtsp, &config->settings);
     if (ca_rtsp_support_proxy(media->rtsp, &config->settings.support) < 0)
         ca_log("SupportProxy video startup failed: %s", strerror(errno));
@@ -856,6 +879,12 @@ int APC_Media_SITL::set_zoom(float zoom)
         errno = ENODEV;
         return -1;
     }
+#if APCAM_TARGET == APCAM_TARGET_C11
+    media->requested_zoom = zoom;
+    const C11Zoom crop = C11Zoom::from_ratio(zoom);
+    media->crop_step = crop.step;
+    zoom = crop.ratio();
+#endif
     media->zoom = zoom;
     if (!APCAM_ZOOM_SELECTS_LENS) {
         media->optical_ratio = optical_zoom_factor(apcam_zoom_lens_optical(zoom));
@@ -875,6 +904,9 @@ int APC_Media_SITL::set_zoom(float zoom)
 int APC_Media_SITL::set_lens_zoom(enum ca_media_lens lens, float zoom)
 {
     auto *media = _state;
+#if APCAM_TARGET == APCAM_TARGET_C11
+    if (lens == CA_MEDIA_LENS_WIDE) return set_zoom(zoom);
+#endif
     float maximum = lens == CA_MEDIA_LENS_ZOOM ?
         APCAM_ZOOM_LENS_OPTICAL_MAX * (!APCAM_ZOOM_SELECTS_LENS ? APCAM_LENS2_DIGITAL_ZOOM_MAX : 1) :
         (!APCAM_ZOOM_SELECTS_LENS ? APCAM_LENS1_DIGITAL_ZOOM_MAX : APCAM_ZOOM_MAX);
@@ -1020,7 +1052,8 @@ static int capture_sitl_photo(struct APC_Media_SITL_State *media, enum ca_photo_
     media->capture_done = false;
     media->capture_generation++;
     media->capture_mask = mask;
-    media->capture_fov[0] = ca_lens1_hfov(APCAM_HAVE_ZOOM_LENS ? media->digital_ratio[0] : media->zoom);
+    media->capture_fov[0] = APCAM_TARGET == APCAM_TARGET_C11 ? APCAM_LENS1_FOV_H :
+        ca_lens1_hfov(APCAM_HAVE_ZOOM_LENS ? media->digital_ratio[0] : media->zoom);
 #if APCAM_HAVE_ZOOM_LENS
     media->capture_fov[1] = ca_zoom_lens_hfov(media->optical_ratio, media->digital_ratio[1]);
 #endif

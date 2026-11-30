@@ -33,8 +33,10 @@ typedef int (*ca_fmp4_write_fn)(void *opaque, const void *data,
 int ca_mp4_open(struct ca_mp4 **writer, const char *path,
                 unsigned width, unsigned height, unsigned frame_rate,
                 enum ca_video_codec codec CA_MP4_DEFAULT_CODEC);
+/* Time samples from the frame pts (us), not the nominal rate. Call after open. */
+void ca_mp4_use_pts_timing(struct ca_mp4 *writer);
 /* One complete Annex-B access unit per call, including all slices/SEI.
- * Playback uses the configured constant frame rate (pts is encoder-specific). */
+ * Playback uses the configured constant frame rate unless pts timing is on. */
 struct ca_optics;
 int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
                       size_t length, uint64_t pts, bool key_frame, const struct ca_optics *optics);

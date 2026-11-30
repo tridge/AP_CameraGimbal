@@ -20,7 +20,7 @@ WEBROOT_FILES := $(wildcard webroot/*)
 CFLAGS ?= -O2 -pipe
 # Required warnings and C++ runtime policy cannot disappear with user overrides.
 override WEB_CXXFLAGS = $(filter-out -std=%,$(CFLAGS)) $(CXXFLAGS) -Wall -Wextra -Wformat-security -Werror -std=gnu++17 -fno-exceptions -fno-rtti -Wno-missing-field-initializers
-ifeq ($(CAMERA_BACKEND),z1mini)
+ifneq ($(filter c11 z1mini,$(CAMERA_BACKEND)),)
 override WEB_CXXFLAGS += -isystem ../camera_app/build/mavlink/all/include -Wno-address-of-packed-member
 endif
 ifeq ($(shell uname -s),Darwin)
@@ -171,7 +171,7 @@ test: zt30-parameters-test tests/test_zt30_process $(HOST_TEST) $(A8_HOST_CHECK)
 	node tests/test_recording.js webroot/recording.js
 
 clean:
-	rm -f tests/test_zt30_process tests/test_string_buffer tests/test_webroot mt11-web a8-web zr10-web z1mini-web rpi_libcam_caddx-web zt30-web zt30-dev-web $(HOST_TEST) $(A8_HOST_CHECK) $(RPI_HOST_CHECK)
+	rm -f tests/test_zt30_process tests/test_string_buffer tests/test_webroot mt11-web a8-web zr10-web z1mini-web c11-web rpi_libcam_caddx-web zt30-web zt30-dev-web $(HOST_TEST) $(A8_HOST_CHECK) $(RPI_HOST_CHECK)
 	rm -rf tests/runtime tests/rpi-runtime build
 
 ZR10_CROSS_COMPILE ?= $(abspath ../build/zr10-deps/armv7-eabihf--uclibc--stable-2018.11-1/bin/arm-linux-)
@@ -220,6 +220,29 @@ Z1MINI_MAVLINK := ../camera_app/build/mavlink/all/include
 z1mini-web: mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(Z1MINI_MAVLINK)/all/mavlink.h Makefile
 	$(call progress,Linking $@)
 	$(Z1MINI_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -Wno-unused-function -Wno-address-of-packed-member -DAPCAM_TARGET=APCAM_TARGET_Z1_MINI -D_FILE_OFFSET_BITS=64 -I$(Z1MINI_MAVLINK) -o $@ $< -lm
+
+ifeq ($(CAMERA_BACKEND),c11)
+override WEB_CXXFLAGS += -Wno-unused-function
+endif
+
+# SkyDroid C11: ARMv7 hard-float glibc (Bootlin arm-linux- toolchain, same as
+# A8/ZT30). Shares the backend-independent MAVLink "all" headers with z1mini.
+C11_CROSS_COMPILE ?= arm-linux-
+C11_MAVLINK := ../camera_app/build/mavlink/all/include
+c11-web: mt11-web.cpp ../include/apcam/c11_bundle.h gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(C11_MAVLINK)/all/mavlink.h Makefile
+	$(call progress,Linking $@)
+	$(C11_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -Wno-unused-function -DAPCAM_TARGET=APCAM_TARGET_C11 -D_FILE_OFFSET_BITS=64 -I$(C11_MAVLINK) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter %.cpp,$^) -lm
+
+C11_TEST_ROOT := $(CURDIR)/build/c11-test
+.PHONY: c11-capture-test
+c11-capture-test: build/c11-web-host
+	python3 tests/test_c11_capture.py $< $(C11_TEST_ROOT)
+
+build/c11-web-host: mt11-web.cpp ../include/apcam/c11_bundle.h $(C11_MAVLINK)/all/mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile
+	$(HOST_CXX) $(WEB_CXXFLAGS) -Wno-unused-function -DAPCAM_TARGET=APCAM_TARGET_C11 -isystem $(C11_MAVLINK) \
+		-DAPP_DIR='"$(C11_TEST_ROOT)"' -DMEDIA_ROOT='"$(C11_TEST_ROOT)/media"' \
+		-DCAMERA_READY_PATH='"$(C11_TEST_ROOT)/ready"' -DSESSION_PATH='"$(C11_TEST_ROOT)/sessions"' \
+		-o $@ $(filter %.cpp,$^) -lm
 
 ifeq ($(CAMERA_BACKEND),zr10)
 $(SITL_TARGET) $(SITL_BIN_ROOT)/mt11-web-portable $(HOST_TEST): build/zr10_upgrade.h zr10_firmware.h

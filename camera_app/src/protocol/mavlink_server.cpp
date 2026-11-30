@@ -31,6 +31,9 @@
 #include "camera_app/telemetry_time.h"
 #include "camera_app/thermal_stream.h"
 #include "camera_app/video_fov.h"
+#if APCAM_TARGET == APCAM_TARGET_C11
+#include "apcam/c11_zoom.h"
+#endif
 
 #include <arpa/inet.h>
 #ifdef CAMERA_APP_ZT30_RAM
@@ -746,6 +749,11 @@ static void send_camera_information(struct ca_mavlink_server *server,
     ca_video_resolution_size(server->settings.main_resolution, &width, &height);
     info.resolution_h = (uint16_t)width;
     info.resolution_v = (uint16_t)height;
+#if APCAM_TARGET == APCAM_TARGET_C11
+    // Native still capture is full-sensor; the 720p stream is separate.
+    info.resolution_h = APCAM_LENS1_WIDTH;
+    info.resolution_v = APCAM_LENS1_HEIGHT;
+#endif
 #ifdef CAMERA_APP_ZT30_DEV
     // CAMERA_INFORMATION describes photographs; streaming dimensions belong
     // to VIDEO_STREAM_INFORMATION. Full-scope native capture includes zoom 4K.
@@ -1062,6 +1070,14 @@ static void send_camera_fov(struct ca_mavlink_server *server, const struct route
 #if APCAM_HAVE_THERMAL_VIDEO
     // Use the native thermal sensor aspect, before encoder stretching/padding.
     if (thermal) { width = APCAM_LENS3_WIDTH; height = APCAM_LENS3_HEIGHT; }
+#endif
+#if APCAM_TARGET == APCAM_TARGET_C11
+    const float ratio = ca_media_zoom(server->media);
+    if (ratio >= 1 && ratio <= APCAM_ZOOM_MAX) {
+        const auto crop = C11Zoom::from_ratio(ratio);
+        width = crop.width();
+        height = crop.height();
+    }
 #endif
     status.hfov = optics.hfov_deg;
     status.vfov = ca_video_vfov(status.hfov, width, height);
@@ -1728,7 +1744,9 @@ static uint8_t set_zoom(struct ca_mavlink_server *server, float type,
     if (zoom_type == 0U && isfinite(value)) {
         if (value == 0.0f) return MAV_RESULT_ACCEPTED;
         server->zoom_rate = 0.0f;
-        float zoom = selected_zoom(server) + (value < 0.0f ? -0.1f : 0.1f);
+        // Accumulate C11 steps from the request so sub-step increments at high zoom accumulate.
+        float base = APCAM_TARGET == APCAM_TARGET_C11 ? selected_zoom_command(server) : selected_zoom(server);
+        float zoom = base + (value < 0.0f ? -0.1f : 0.1f);
         if (zoom < 1.0f) zoom = 1.0f;
         if (zoom > selected_zoom_max(server)) zoom = selected_zoom_max(server);
         return set_selected_zoom(server, zoom) == 0
@@ -2441,6 +2459,8 @@ static bool live_config_parameter(size_t index)
 #else
     const char *name = ca_config_param_name(index);
     if (strcmp(name, "VIDEO_META_FMT") == 0) return false;
+    // Sensor mounting is applied at capture startup, so it needs a restart.
+    if (strcmp(name, "MOUNT_ORIENT") == 0) return false;
     if (strcmp(name, "PHOTO_SCOPE") == 0) return true;
     if (strcmp(name, "THERMAL_PALETTE") == 0) return APCAM_HAVE_THERMAL;
     if (strcmp(name, "THERMAL_GAIN") == 0) return APCAM_HAVE_THERMAL_GAIN;

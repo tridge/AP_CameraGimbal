@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
-#if defined(__CYGWIN__) || defined(__APPLE__)
+#if defined(__CYGWIN__) || defined(__APPLE__) || defined(CAMERA_APP_USE_POLL)
 #include <poll.h>
 #define CA_POLL_IN POLLIN
 #define CA_POLL_OUT POLLOUT
