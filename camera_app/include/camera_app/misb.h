@@ -37,7 +37,7 @@ bool ca_video_sps_config(ca_video_codec codec, const uint8_t *sps, size_t length
  * Returns 1 on replacement/insertion, 0 for unchanged or unusable NALs,
  * or -1 if the set of active headers exceeds the bounded cache. */
 int ca_video_cache_parameter_set(std::vector<uint8_t> &headers, ca_video_codec codec,
-                                  const uint8_t *nal, size_t length);
+                                  const uint8_t *nal, size_t length, bool require_hvcc = false);
 
 /* Remember a single parameter-set NAL while a live output is idle, without
  * generating metadata or transport packets. Returns the cache change status. */

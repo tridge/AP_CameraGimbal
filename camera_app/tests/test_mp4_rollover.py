@@ -33,6 +33,9 @@ def check_config_rollover(root, hevc):
                 headers[kind] = unit
                 if width == 352 and aud_count > 1:
                     continue
+            if hevc and width == 320 and aud_count > 1 and kind == 33:
+                # Same SPS ID, truncated before the picture dimensions.
+                unit = b'\x42\x01\x01' + b'\x55' * 12 + b'\x80'
             # Send the new headers separately, then four P pictures before the next IDR.
             if width == 352 and kind in ((19, 20) if hevc else (5,)) and aud_count == 1:
                 continue
@@ -42,7 +45,8 @@ def check_config_rollover(root, hevc):
     stream.write_bytes(b''.join(chunks))
     first = folder / 'video.mp4'
     second = folder / 'video_part0002.mp4'
-    run(BINARY, stream, first, 0xef53, 'change')
+    result = run(BINARY, stream, first, 0xef53, 'change')
+    assert 'parameter-set change (4 frames dropped)' in result.stderr, result.stderr
     assert sorted(folder.glob('*.mp4')) == [first, second], f'{codec} configuration rollover'
     for part, width, count, headers in zip((first, second), (320, 352), (10, 5), expected_headers):
         probe = json.loads(run('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_frames',
