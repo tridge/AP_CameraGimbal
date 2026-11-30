@@ -254,6 +254,8 @@ enum string_id {
     S_H_RAW_RECORD_FPS,
     S_P_AUTORECORD,
     S_H_AUTORECORD_APP,
+    S_P_RECORDING_CODEC,
+    S_H_RECORDING_CODEC,
     S_P_RECORDING_RESOLUTION,
     S_H_RECORDING_RESOLUTION_MT11,
     S_H_RECORDING_RESOLUTION_A8,
@@ -625,7 +627,7 @@ enum string_id {
     S_VIEWER_IMAGE_ALT,
     S_VIEWER_NO_VIDEO,
     S_VIEWER_NO_PREVIEW,
-    S_TS_LOADING, S_TS_SEEK_ERROR, S_TS_UNAVAILABLE, S_TS_ERROR, S_TS_PLAY, S_TS_PAUSE, S_TS_FULLSCREEN, S_TS_POSITION,
+    S_TS_LOADING, S_TS_SEEK_ERROR, S_TS_UNAVAILABLE, S_TS_HEVC_UNAVAILABLE, S_VIEWER_HEVC_HINT, S_TS_ERROR, S_TS_PLAY, S_TS_PAUSE, S_TS_FULLSCREEN, S_TS_POSITION,
     S_TITLE_DELETE,
     S_DELETE_TEXT,
     S_DELETE_RECURSIVE,
@@ -970,6 +972,8 @@ static constexpr Translations translations = [] {
     result[S_H_RAW_RECORD_FPS] = {"0 disables; 1–25 fps, default 5. Saves lossless Matroska beside video files and follows the same recording controls and automatic recording policy. Applies immediately.", "0 关闭；1–25 fps，默认 5。与视频文件一起保存无损 Matroska，遵循相同的录像控制和自动录像设置。立即生效。", "0で無効、1～25 fps、初期値5。動画と同じ場所に可逆圧縮Matroskaを保存し、同じ録画操作と自動録画設定に従います。即時反映。"};
     result[S_P_AUTORECORD] = {"Automatic recording", "自动录像", "自動録画"};
     result[S_H_AUTORECORD_APP] = {"Enabled starts recording immediately and at startup. While Armed follows the current armed state and stops on disarm, using MAVLink HEARTBEAT from the selected system's autopilot (component 1).", "启用会在应用启动后开始录像。解锁时模式根据所选系统飞控（组件 1）的 MAVLink 心跳，在解锁时开始录像、上锁时停止。", "有効では起動時に録画を開始します。アーム中では選択したシステムのオートパイロット（コンポーネント 1）の MAVLink HEARTBEAT に従い、アームで開始、ディスアームで停止します。"};
+    result[S_P_RECORDING_CODEC] = {"Recording codec", "录像编码格式", "録画コーデック"};
+    result[S_H_RECORDING_CODEC] = {"Codec for visible and thermal-preview recordings.", "可见光和热成像预览录像的编码格式。", "可視光およびサーマルプレビュー録画のコーデック。"};
     result[S_P_RECORDING_RESOLUTION] = {"Recording resolution", "录像分辨率", "録画解像度"};
     result[S_H_RECORDING_RESOLUTION_MT11] = {"Resolution used by the visible recording encoder; the MT11 thermal recording remains 1280 x 720.", "可见光录像编码器使用的分辨率；MT11 的热成像录像固定为 1280 x 720。", "可視光録画エンコーダーの解像度。MT11 のサーマル録画は 1280 x 720 固定です。"};
     result[S_H_RECORDING_RESOLUTION_A8] = {"Resolution used by the recording encoder.", "录像编码器使用的分辨率。", "録画エンコーダーの解像度。"};
@@ -1348,6 +1352,8 @@ static constexpr Translations translations = [] {
     result[S_TS_SEEK_ERROR] = {"Unable to seek to that position. Try another position or download the recording.", "无法跳转至该位置。请尝试其他位置或下载录像。", "その位置に移動できません。別の位置を試すか録画をダウンロードしてください。"};
     result[S_TS_LOADING] = {"Loading video…", "正在加载视频…", "動画を読み込み中…"};
     result[S_TS_UNAVAILABLE] = {"Playback is unavailable in this browser. Download the recording to view it.", "此浏览器无法播放。请下载录像查看。", "このブラウザーでは再生できません。録画をダウンロードしてください。"};
+    result[S_VIEWER_HEVC_HINT] = {"If H.265 playback fails, download the recording or set REC_CODEC to H.264 for new recordings.", "如果 H.265 无法播放，请下载录像，或将 REC_CODEC 设为 H.264 用于新录像。", "H.265 を再生できない場合は録画をダウンロードするか、今後の録画用に REC_CODEC を H.264 に設定してください。"};
+    result[S_TS_HEVC_UNAVAILABLE] = {"This browser cannot play H.265 recordings. Download the recording to view it, or set REC_CODEC to H.264 for new recordings.", "此浏览器无法播放 H.265 录像。请下载录像查看，或将 REC_CODEC 设为 H.264 用于新录像。", "このブラウザーでは H.265 の録画を再生できません。録画をダウンロードして表示するか、新しい録画用に REC_CODEC を H.264 に設定してください。"};
     result[S_TS_ERROR] = {"Unable to read or play this recording. Download it or reopen the page to retry.", "无法读取或播放此录像。请下载或重新打开页面重试。", "録画を読み込めないか再生できません。ダウンロードするかページを開き直してください。"};
     result[S_TS_PLAY] = {"Play", "播放", "再生"};
     result[S_TS_PAUSE] = {"Pause", "暂停", "一時停止"};

@@ -131,7 +131,9 @@ H.264 and open the same HEVC stream over RTSP.
 
 With a 20 Hz terrain SITL stream running, `python3 web/tests/test_live_firefox.py`
 checks pause, automatic catch-up and presented frame rate using a temporary
-Firefox profile. Use `--url http://127.0.0.1:8081/live` for a different server
+Firefox profile. For the HEVC fallback, start SITL with
+`CAMERA_GIMBAL_SITL_FRAME_CLOCK=1` on the same host as Firefox. The renderer
+marks live frames with their render time so the test can measure displayed lag. Use `--url http://127.0.0.1:8081/live` for a different server
 and `--headful` for an unobscured test window instead of headless playback.
 
 Manual pan/tilt is disabled until explicitly enabled on the page. Each held

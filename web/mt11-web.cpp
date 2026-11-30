@@ -748,6 +748,10 @@ static const struct parameter replacement_parameters[] = {
      PARAM_TEXT, 0, 63, 1, NULL, 0},
     {"sub_alias", "stream.sub", "alias", S_P_SUB_ALIAS, S_H_SUB_ALIAS,
      PARAM_TEXT, 0, 63, 1, NULL, 0},
+#if APCAM_TARGET == APCAM_TARGET_MT11
+    {"recording_codec", "recording", "codec", S_P_RECORDING_CODEC, S_H_RECORDING_CODEC,
+     PARAM_ENUM, 0, 0, 0, replacement_codec_options, sizeof(replacement_codec_options) / sizeof(replacement_codec_options[0])},
+#endif
     {"recording_resolution", "recording", "resolution", S_P_RECORDING_RESOLUTION,
      TARGET_TEXT(S_H_RECORDING_RESOLUTION_MT11, S_H_RECORDING_RESOLUTION_A8),
      PARAM_ENUM, 0, 0, 0, recording_resolution_options,
@@ -926,7 +930,8 @@ static const char *replacement_defaults[] = {
 #if APCAM_HAVE_RAW_THERMAL
     "5", "5",
 #endif
-    APCAM_RESOLUTION_NAME(APCAM_DEFAULT_MAIN_RESOLUTION), ca_video_telemetry_name(CA_DEFAULT_VIDEO_TELEMETRY), "h264",
+    APCAM_RESOLUTION_NAME(APCAM_DEFAULT_MAIN_RESOLUTION), ca_video_telemetry_name(CA_DEFAULT_VIDEO_TELEMETRY),
+    APCAM_TARGET == APCAM_TARGET_MT11 ? "h265" : "h264",
 #if APCAM_HAVE_VIDEO_BITRATE
     APCAM_STRING_VALUE(APCAM_DEFAULT_MAIN_BITRATE_KBPS),
 #endif
@@ -935,6 +940,9 @@ static const char *replacement_defaults[] = {
 #endif
     APCAM_RESOLUTION_NAME(APCAM_DEFAULT_SUB_RESOLUTION), "h264",
     APCAM_DEFAULT_MAIN_ALIAS, APCAM_DEFAULT_SUB_ALIAS,
+#if APCAM_TARGET == APCAM_TARGET_MT11
+    "h265",
+#endif
     APCAM_RESOLUTION_NAME(APCAM_DEFAULT_RECORDING_RESOLUTION), "false",
 #if APCAM_HAVE_PHOTO_RESOLUTION
     "video",
@@ -5722,8 +5730,8 @@ static char *render_view_page(const char *requested_path, size_t *page_len,
     } else if (strcmp(mime, "video/mp2t") == 0) {
         page.append("<div id=recording-player data-url=\"");
         append_path_query(&page, "/file?path=", resolved);
-        page.appendf("\" data-loading=\"%s\" data-unavailable=\"%s\" data-error=\"%s\" data-seek-error=\"%s\">",
-                     T(S_TS_LOADING), T(S_TS_UNAVAILABLE), T(S_TS_ERROR), T(S_TS_SEEK_ERROR));
+        page.appendf("\" data-loading=\"%s\" data-unavailable=\"%s\" data-error=\"%s\" data-seek-error=\"%s\" data-hevc-unavailable=\"%s\">",
+                     T(S_TS_LOADING), T(S_TS_UNAVAILABLE), T(S_TS_ERROR), T(S_TS_SEEK_ERROR), T(S_TS_HEVC_UNAVAILABLE));
         page.appendf("<video id=recording-video class=preview playsinline preload=none></video>"
                      "<div id=recording-controls><button id=recording-play type=button disabled data-play=\"%s\" data-pause=\"%s\">%s</button> "
                      "<span id=recording-time>00:00 / --:--</span> "
@@ -5736,6 +5744,9 @@ static char *render_view_page(const char *requested_path, size_t *page_len,
         page.append("<video class=preview controls preload=metadata src=\"");
         append_path_query(&page, "/file?path=", resolved);
         page.appendf("\">%s</video>", T(S_VIEWER_NO_VIDEO));
+#if APCAM_TARGET == APCAM_TARGET_MT11
+        if (strcmp(mime, "video/mp4") == 0) page.appendf("<p>%s</p>", T(S_VIEWER_HEVC_HINT));
+#endif
     } else {
         page.appendf("<p>%s</p>", T(S_VIEWER_NO_PREVIEW));
     }

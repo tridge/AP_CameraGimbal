@@ -421,6 +421,7 @@ def test_login_and_languages(csrf):
         query = urllib.parse.urlencode({"path": str(recording)})
         status, body, _ = request("GET", "/view?" + query, "initial-password")
         assert status == 200 and b"download=1" in body
+        assert b"REC_CODEC" in body and b"H.264" in body
         assert b"href=/mpegts-license" not in body
         assert (b"id=recording-player" in body) == (suffix == "ts")
         assert (b"controls preload=metadata" in body) == (suffix == "mp4")
@@ -754,6 +755,7 @@ try:
         "raw_stream_fps": "8",
         "raw_record_fps": "3",
         "autorecord": "while_armed",
+        "recording_codec": "h265",
         "recording_resolution": "1920x1080",
         "main_resolution": "1920x1080",
         "main_codec": "h264",
