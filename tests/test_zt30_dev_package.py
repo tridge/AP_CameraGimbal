@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-import argparse, importlib.util, json, struct, tarfile, tempfile, unittest, zlib
+import argparse, json, struct, tarfile, tempfile, unittest, zlib
 from unittest.mock import patch
 from pathlib import Path
-p=Path(__file__).resolve().parents[1]/'tools/build_zt30_dev_package.py'
-spec=importlib.util.spec_from_file_location('package',p);package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
+import build_zt30_dev_package as package
 def payload():
     data=bytearray(b'\xff'*(package.LEB_BYTES*3))
     data[:4096]=bytes(4096)
@@ -28,7 +29,10 @@ class PackageTests(unittest.TestCase):
                 self.assertTrue(all(member.uid==0 and member.gid==0 for member in archive))
                 for asset in (package.ROOT/'web/webroot').rglob('*'):
                     if asset.is_file():
-                        path='camera-app/webroot/'+str(asset.relative_to(package.ROOT/'web/webroot'))
+                        path='camera-app/webroot/'+str(asset.relative_to(package.ROOT/'web/webroot').with_name(package.zt30_storage_name(asset.name)))
+                        if asset.name in package.HEVC_ASSETS:
+                            self.assertNotIn(path,archive.getnames())
+                            continue
                         self.assertEqual(archive.extractfile(path).read(),asset.read_bytes())
                         self.assertEqual(archive.getmember(path).mode,0o644)
             manifest=json.loads(args.overlay_output.with_suffix('.gz.json').read_text())

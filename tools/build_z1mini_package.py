@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from web_assets import HEVC_ASSETS, valid_asset_name
 import struct
 import subprocess
 import zipfile
@@ -42,6 +43,18 @@ def build(output, native_capture=None):
     if not assets:
         raise ValueError(f'{webroot}: missing web assets')
     for path in assets:
+        relative = path.relative_to(webroot)
+        if path.is_symlink():
+            raise ValueError(f'invalid webroot asset: {path}')
+        if relative.parts[0] == 'licenses':
+            # Old Z1 web updaters only recognize flat manifest names. Keep
+            # the complete third-party notices in an existing package member.
+            payload['README.md'] += b'\n\n## ' + relative.as_posix().encode() + b'\n\n' + path.read_bytes()
+            continue
+        if path.name in HEVC_ASSETS:
+            continue
+        if path.parent != webroot or not valid_asset_name(path.name):
+            raise ValueError(f'invalid webroot asset: {path}')
         payload['webroot/' + path.relative_to(webroot).as_posix()] = path.read_bytes()
     if native_capture is not None:
         payload['ax-capture'] = arm_binary(native_capture)
@@ -73,7 +86,7 @@ def build(output, native_capture=None):
             info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3
-            executable = name.endswith(('.sh', '/camera-app', '/z1mini-web', '/ax-capture'))
+            executable = not name.startswith('gcu/ap/webroot/') and name.endswith(('.sh', '/camera-app', '/z1mini-web', '/ax-capture'))
             info.external_attr = (0o100755 if executable else 0o100644) << 16
             archive.writestr(info, data)
     with zipfile.ZipFile(temporary) as archive:
