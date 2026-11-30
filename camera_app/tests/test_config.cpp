@@ -50,7 +50,9 @@ int main(int argc, char **argv)
     assert(config.main_resolution == CA_VIDEO_1080P);
     assert(config.sub_resolution == CA_VIDEO_720P);
     assert(config.recording_resolution == CA_VIDEO_2160P);
-    assert(config.main_codec == CA_VIDEO_H264);
+    assert(config.main_codec == CA_VIDEO_H265);
+    assert(config.recording_codec == CA_VIDEO_H265);
+    assert(config.sub_codec == CA_VIDEO_H264);
     assert(config.brightness == 50);
     assert(config.position_targeting);
     assert(config.support.video1_port == 0U);
@@ -156,7 +158,10 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.264") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 64U);
+    assert(ca_config_param_count() == 65U);
+    const int recording_codec = ca_config_param_find("REC_CODEC");
+    assert(ca_config_param_save(&config, path, recording_codec, CA_VIDEO_H264) == 0);
+    assert(config.recording_codec == CA_VIDEO_H264 && config.main_codec == CA_VIDEO_H265);
     const ca_config_option *survey_options;
     int survey_min, survey_max;
     assert(config.survey.pattern==CA_SURVEY_BOTH);

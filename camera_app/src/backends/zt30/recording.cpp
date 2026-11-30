@@ -65,7 +65,7 @@ void Recording::frame(unsigned stream,const EncodedFrame &frame,uint64_t pts,boo
     if(!enabled.load())return;
     if(key)waiting[stream]=false;
     if(waiting[stream])return;
-    if(ca_mp4_write_h264(writers[stream],frame.data,frame.bytes,pts,key,hfov)) {
+    if(ca_mp4_write_video(writers[stream],frame.data,frame.bytes,pts,key,hfov)) {
         ca_log("ZT30 recording stream=%u I/O failure errno=%d",stream,errno);
         (void)stop_locked();
     }

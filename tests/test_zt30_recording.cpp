@@ -14,14 +14,15 @@ static bool fail_write=false,raw_active=false;
 static std::vector<std::string> files;
 static const char *extension="mp4";
 const char *ca_video_recording_extension() { return extension; }
-int ca_mp4_open(ca_mp4 **out,const char *path,unsigned w,unsigned h,unsigned fps) {
+int ca_mp4_open(ca_mp4 **out,const char *path,unsigned w,unsigned h,unsigned fps,ca_video_codec codec) {
+    assert(codec == CA_VIDEO_H264);
     assert(w && h && (fps==30 || fps==15));
     if(++opens==fail_open) { errno=EIO;return -1; }
     auto f=fopen(path,"wbx");if(!f)return -1;
     *out=new ca_mp4{f,fps==30?0U:1U};files.emplace_back(path);return 0;
 }
 int ca_mp4_close(ca_mp4 *writer) { assert(writer);closes++;fclose(writer->file);delete writer;return 0; }
-int ca_mp4_write_h264(ca_mp4 *writer,const uint8_t *p,size_t n,uint64_t,bool,float) {
+int ca_mp4_write_video(ca_mp4 *writer,const uint8_t *p,size_t n,uint64_t,bool,float) {
     assert(writer && p && n);writes[writer->stream]++;
     if(fail_write) { errno=ENOSPC;return -1; }
     return fwrite(p,1,n,writer->file)==n?0:-1;

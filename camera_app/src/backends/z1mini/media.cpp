@@ -128,7 +128,7 @@ static void consume_native(void *opaque, const uint8_t *data, size_t n, uint64_t
     if (stream == recording_stream) {
         pthread_mutex_lock(&m->lock);
         if (m->mp4 && key) m->wait_key = false;
-        if (m->mp4 && !m->wait_key && ca_mp4_write_h264(m->mp4, data, n, pts, key, Z1_HFOV_DEG) < 0) {
+        if (m->mp4 && !m->wait_key && ca_mp4_write_video(m->mp4, data, n, pts, key, Z1_HFOV_DEG) < 0) {
             ca_log("Z1 recording write failed: %s", strerror(errno));
             (void)ca_mp4_close(m->mp4); m->mp4 = NULL;
             atomic_store(&m->recording, false);

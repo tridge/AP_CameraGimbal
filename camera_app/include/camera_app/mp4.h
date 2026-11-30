@@ -1,6 +1,7 @@
 #ifndef CAMERA_APP_MP4_H
 #define CAMERA_APP_MP4_H
 
+#include "apcam/config.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -22,10 +23,11 @@ typedef int (*ca_fmp4_write_fn)(void *opaque, const void *data,
  * and restart the sample/telemetry timeline at zero. Close waits for the last
  * sync of every part and reports asynchronous I/O errors. */
 int ca_mp4_open(struct ca_mp4 **writer, const char *path,
-                unsigned width, unsigned height, unsigned frame_rate);
+                unsigned width, unsigned height, unsigned frame_rate,
+                ca_video_codec codec = CA_VIDEO_H264);
 /* One complete Annex-B access unit per call, including all slices/SEI.
  * Playback uses the configured constant frame rate (pts is encoder-specific). */
-int ca_mp4_write_h264(struct ca_mp4 *writer, const uint8_t *annex_b,
+int ca_mp4_write_video(struct ca_mp4 *writer, const uint8_t *annex_b,
                       size_t length, uint64_t pts, bool key_frame, float hfov_deg);
 int ca_mp4_close(struct ca_mp4 *writer);
 

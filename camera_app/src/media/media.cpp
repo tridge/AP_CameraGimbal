@@ -318,6 +318,7 @@ int APC_Media::configure(const struct ca_config *settings)
     const struct ca_config *old = &_config.settings;
     bool pipeline = !_backend || old->main_resolution != settings->main_resolution ||
         old->sub_resolution != settings->sub_resolution ||
+        old->recording_codec != settings->recording_codec ||
         old->recording_resolution != settings->recording_resolution ||
         old->main_codec != settings->main_codec || old->sub_codec != settings->sub_codec;
     if (pipeline) {

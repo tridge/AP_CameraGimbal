@@ -56,11 +56,11 @@ Current milestone:
   write. The MT11 MAVProxy client auto-detects this format and the vendor
   helper's legacy compressed format;
 - an in-process, loopback-only native live-video server on TCP 8555. It takes
-  the already encoded H.264 access units from `/video1` and `/video2`, emits a
-  fresh fragmented-MP4 stream for each viewer, and adds no proxy daemon or
-  transcoding. The authenticated web service is the only intended client;
-  H.265 streams remain available over RTSP but are explicitly rejected by the
-  browser transport;
+  the already encoded H.264 or H.265 access units from `/video1` and
+  `/video2`, emits a fresh fragmented-MP4 stream for each viewer, and adds no
+  proxy daemon or transcoding. The authenticated web service is the only
+  intended client; browsers without native HEVC playback decode H.265 with the
+  camera's WebAssembly decoder;
 - MAVProxy-compatible RGB slot negotiation, wide/zoom lens switching and
   end-stop-homed E5739 optical/hybrid zoom control through SIYI `0x05`,
   `0x0f`, `0x10`, `0x11`, `0x16` and `0x18`;
@@ -81,7 +81,7 @@ Current milestone:
 - timestamped output in `/run/camera_app.log`, with each known implementation
   gap reported only once per process;
 - independent 720p, 1080p or 4K RGB sizes for the main/sub RTSP outputs,
-  independently selected H.264/H.265 codecs, and independent H.264 recording
+  independently selected H.264/H.265 codecs, and independent recording
   encoders at the selected recording resolution; thermal output remains 720p;
 - automatic/upright/inverted mounting configuration. Automatic mode follows
   the MCU mounting notification, retries if the startup reply is missed, and
@@ -226,13 +226,14 @@ timer covers automatic and web-triggered recording as well as MAVLink commands.
 
 Stream and recording resolutions are target-specific: MT11 and A8 offer
 `1280x720`, `1920x1080` and `3840x2160`; ZR10 offers `1280x720`, `1920x1080`
-and `2560x1440`; Z1-Mini streams at `1920x1080` and records at `1920x1080`
-or `3840x2160`. Each RTSP codec accepts `h264` or `h265`. Recording uses separate
-H.264 encoders, so its resolution does not silently follow either RTSP stream.
-Fresh installations and SITL use the vendor recording resolution defaults:
-MT11 and A8 use `3840x2160`, ZR10 uses `2560x1440`, and Z1-Mini uses
-`1920x1080`. Existing saved settings are preserved on upgrade. These defaults
-match resolution; the recording codec remains H.264 with our encoder bitrates.
+and `2560x1440`; Z1-Mini streams at `1920x1080` and records at `1920x1080` or
+`3840x2160`. Each RTSP codec accepts `h264` or `h265`. Recording uses separate
+encoders. On MT11 the main stream and recordings default to H.265, and the
+secondary stream defaults to H.264. Select the recording codec independently
+using `REC_CODEC`. Fresh installations and SITL use the vendor recording
+resolution defaults: MT11 and A8 use `3840x2160`, ZR10 uses `2560x1440`, and
+Z1-Mini uses `1920x1080`. Existing saved settings are preserved on upgrade. The
+recording bitrate target still depends on the resolution.
 These resolution settings apply to RGB imagery. The MT11 module's 640x512
 thermal image has a proven one-stage VPSS ceiling of 1280x720, so thermal RTSP
 and thermal MP4 output remain 1280x720 whichever stream slot thermal occupies.
@@ -381,11 +382,13 @@ With MISB selected, open `rtsp://CAMERA:8554/video1.misb` or, on two-stream
 cameras, `rtsp://CAMERA:8554/video2.misb` in a MISB-capable viewer. These
 endpoints carry MPEG-TS over RTP (MP2T, payload type 33), containing
 the configured H.264/H.265 video and a separate, frame-synchronous KLV stream.
-Recordings use H.264 plus KLV in `.ts` files, including both visible and thermal
-recordings where supported. The Files page plays H.264 `.ts` recordings in
-Chrome and Firefox using browser-side transmuxing, bounded HTTP ranges and
-keyframe probes for seeking, without downloading the entire recording first.
-Files can also be downloaded, with their telemetry intact, for an FMV viewer.
+Recordings use the recording encoder codec plus KLV in `.ts` files, including
+both visible and thermal recordings where supported. The Files page plays H.264
+`.ts` recordings in Chrome and Firefox, and H.265 recordings in browsers with
+native HEVC support (otherwise it says so; download the file or set `REC_CODEC`
+to H.264), using browser-side transmuxing, bounded HTTP ranges and keyframe
+probes for seeking, without downloading the entire recording first. Files can
+also be downloaded, with their telemetry intact, for an FMV viewer.
 The regular `/video1`, `/video2`, configured aliases and browser previews retain
 the existing APCG JSON SEI format described below. MAVLink stream discovery
 advertises the selected format as the primary streams (IDs 1 and 2), with codec,
@@ -445,7 +448,7 @@ selection and encoding do not depend on the vendor SDK or platform libraries.
 
 Every regular H.264/H.265 RTSP preview frame carries an unregistered user-data SEI NAL
 with telemetry, immediately before its first video slice. Both streams use
-this path on MT11 and A8. H.264 MP4 recordings and the browser's fragmented
+this path on MT11 and A8. MP4 recordings and the browser's fragmented
 MP4 video also carry one telemetry SEI per frame. Original encoder SEI is
 retained; all slices and SEI belonging to a picture remain one MP4 sample.
 RTP NALs belonging to a frame share a timestamp, and only the last packet of
@@ -507,7 +510,7 @@ The Files endpoint snapshots the file length between fragment writes and
 downloads that immutable prefix while recording continues.
 
 All four hardware backends (MT11, A8, ZR10 and Z1-Mini) share filesystem-aware
-recording rollover. FAT/vfat files roll at the next H.264 IDR after **4 GiB minus
+recording rollover. FAT/vfat files roll at the next video random-access frame after **4 GiB minus
 64 MiB**. The spare space accommodates the next GOP; a hard limit of **4 GiB
 minus one byte** prevents overflow if an encoder stops delivering IDRs.
 **exFAT and other filesystems remain a single file**, using 64-bit file offsets.
@@ -559,8 +562,7 @@ storage.
 Telemetry remains in every frame's SEI, including FOV, position and attitude.
 New recordings omit the duplicate `mett` JSON track: VLC 3's fragmented MP4
 reader mishandles unknown metadata tracks and disrupts playback timing.
-The extractor still supports timed metadata in older recordings. Recordings
-remain H.264; H.265 is supported by the RTSP telemetry path.
+The extractor also supports timed metadata in older recordings.
 
 With libVLC installed, test the timeline and forward/backward seeking on
 downloads taken during recording and after killing the recorder:
@@ -675,6 +677,7 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `REC_AUTOSTART` | `recording.autorecord` | 0 disabled, 1 enabled at startup, 2 while armed |
 | `REC_RESOLUTION` | `recording.resolution` | 0 720p, 1 1080p, 2 2160p, 3 1440p; target availability below |
 | `VIDEO_MAIN_RES` | `stream.main.resolution` | 0 720p, 1 1080p, 2 2160p, 3 1440p; target availability below |
+| `REC_CODEC` | `recording.codec` | MT11 visible and thermal-preview recordings, 0 H.264, 1 H.265 (default) |
 | `VIDEO_MAIN_CODEC` | `stream.main.codec` | 0 H.264, 1 H.265 |
 | `VIDEO_SUB_RES` | `stream.sub.resolution` | 0 720p, 1 1080p, 2 2160p, 3 1440p; target availability below |
 | `VIDEO_SUB_CODEC` | `stream.sub.codec` | 0 H.264, 1 H.265 |

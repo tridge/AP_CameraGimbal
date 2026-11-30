@@ -696,7 +696,8 @@ def full_capability_test(connection, siyi_port, capture_root, recording_state,
     assert 0 < visible.hfov <= 88
     assert thermal.hfov == 24
     assert thermal.flags & mavutil.mavlink.VIDEO_STREAM_STATUS_FLAGS_THERMAL
-    assert visible.encoding == mavutil.mavlink.VIDEO_STREAM_ENCODING_H264
+    # MT11 main stream defaults to H.265
+    assert visible.encoding == mavutil.mavlink.VIDEO_STREAM_ENCODING_H265
 
     ack, stream_status = command(
         connection, CAMERA_COMPONENT,
