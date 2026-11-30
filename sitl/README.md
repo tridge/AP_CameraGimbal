@@ -9,7 +9,14 @@ the `0..360` degree interval.
 Public SIYI clients still use the normal UDP or TCP camera endpoint, so commands
 cross both protocol layers exactly as they do on the camera.
 
-Build and test either camera from the repository root:
+Select **C11** in the launcher, or use `make sitl-run CAMERA=c11`. This model
+provides one 1280×720 H.264 stream, stills, recording, and a simulated UART gimbal with angle and rate control. The simulator supports the stock 1×–8× digital zoom steps for live video
+and recording, wide stills, and upright or inverted mounting. At 1× the
+renderer uses the C11's 105° horizontal field of view and derives its
+vertical projection from the output aspect ratio. SkyDroid lists 105° horizontal,
+58° vertical and 122° diagonal for the physical lens. [C11 User Manual v1.0, product specifications](https://www.manualslib.com/manual/4595347/Skydroid-C11.html?page=8)
+
+Build and test a camera from the repository root:
 
 ```sh
 make sitl
@@ -18,6 +25,7 @@ make sitl CAMERA=a8
 make sitl-test CAMERA=a8
 make sitl CAMERA=zr10
 make sitl-test CAMERA=zr10
+make sitl-test CAMERA=c11
 make -f tools/dev.mk sitl-live-tracking-test
 make -f tools/dev.mk sitl-rate-default-test
 ```

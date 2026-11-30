@@ -58,7 +58,10 @@ private:
     };
 
     inline static constexpr ca_config_option orientation_options[] = {
-        {"auto", CA_MOUNT_AUTO}, {"upright", CA_MOUNT_UPRIGHT},
+#if APCAM_TARGET != APCAM_TARGET_C11
+        {"auto", CA_MOUNT_AUTO},
+#endif
+        {"upright", CA_MOUNT_UPRIGHT},
         {"inverted", CA_MOUNT_INVERTED},
     };
     inline static constexpr ca_config_option uart_protocol_options[] = {

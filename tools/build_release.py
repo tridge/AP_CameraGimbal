@@ -14,12 +14,17 @@ ROOT = Path(__file__).resolve().parents[1]
 # These are the per-camera make targets and bootloader filenames; hardware
 # capabilities remain in include/apcam/target_*.h.
 TARGETS = {
+    'C11': ('SkyDroid', 'c11', 'C11_PACKAGE_OUT', 'update.zip'),
     'A8': ('SIYI', 'a8', 'A8_PACKAGE_OUT', 'SIYI_4K_MINI_UpgradeSD.bin'),
     'MT11': ('SIYI', 'mt11', 'MT11_PACKAGE_OUT', 'MT11_FW_ArduPilot_{version}_{short_revision}.bin'),
     'ZR10': ('SIYI', 'zr10', 'ZR10_FIRMWARE_OUT', 'ZR10_UpgradeSD.bin'),
     'ZT30': ('SIYI', 'zt30', 'ZT30_FIRMWARE_OUT', 'SIYI_ZT30_UpgradeSD.bin'),
     'Z1-Mini': ('XFRobot', 'z1mini', 'Z1MINI_NATIVE_PACKAGE_OUT', 'Z1Mini_AP_native_{version}_{short_revision}.gcu'),
 }
+
+
+# C11 is opt-in: its unsigned MD5 package bundles vendor images not in the repo.
+DEFAULT_TARGETS = [name for name in TARGETS if name != 'C11']
 
 
 def target_name(value):
@@ -105,7 +110,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True)
     parser.add_argument('--output', type=Path, default=Path('release'))
-    parser.add_argument('--targets', nargs='+', type=target_name, default=list(TARGETS))
+    parser.add_argument('--targets', nargs='+', type=target_name, default=DEFAULT_TARGETS)
     parser.add_argument('--make', default='make')
     args = parser.parse_args()
     try:

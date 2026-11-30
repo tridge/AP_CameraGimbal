@@ -119,6 +119,7 @@ def clamp(value, minimum, maximum):
 
 class Gimbal:
     def __init__(self, mounting_direction, backend="mt11"):
+        self.stream_hz = 0 if backend in ("mt11", "c11") else 10
         self.backend = backend
         self.properties = TARGETS[backend]
         self.mounting_direction = mounting_direction
@@ -306,6 +307,25 @@ class Gimbal:
         self.commanded_rates = (0.0, 0.0)
 
     def handle_private(self, data):
+        if self.backend == "c11":
+            if (len(data) < 12 or data[:5] != b"#TPUG" or data[6:7] != b"w"
+                    or int(data[5:6], 16) != len(data) - 12
+                    or int(data[-2:], 16) != sum(data[:-2]) % 256):
+                raise ValueError("invalid C11 UART frame")
+            command, payload = data[7:10], data[10:-2]
+            if command == b"GAA":
+                self.stream_hz = int(payload, 16)
+            elif command == b"GAM" and len(payload) == 12:
+                def degrees(field):
+                    return int.from_bytes(bytes.fromhex(field.decode()), "big", signed=True) / 100
+                _, pitch, yaw = transform(self.properties, "angle_command", self.mounting_direction == 2,
+                                          (0, degrees(payload[6:10]), degrees(payload[:4])), inverse=True)
+                self.target = (yaw, pitch)
+            elif command == b"GSM" and payload == b"0000":
+                self.target = None
+                self.commanded_rates = (0, 0)
+            return None
+
         if self.properties['vendor_protocol'] == 2:
             if len(data) != 40 or data[:2] != b"\xa9\x5b" or crc16(data):
                 raise ValueError("bad XFRobot MCU frame")
@@ -411,6 +431,11 @@ class Gimbal:
         return bytes(reply) + struct.pack('>H', crc16(reply))
 
     def stream_attitude(self):
+        if self.backend == "c11":
+            roll, pitch, yaw = self.wire_pose("private_feedback")
+            frame = b"#tpUGCrGAC" + "".join(f"{round(v * 100) & 0xffff:04X}"
+                                             for v in (yaw, pitch, roll)).encode()
+            return frame + f"{sum(frame) % 256:02X}".encode()
         if self.properties['vendor_protocol'] == 2:
             return self.z1_attitude()
 
@@ -492,9 +517,9 @@ def main():
                     gimbal.sequence = (gimbal.sequence + 1) & 0xffff
                     sock.sendto(mt11_private_frame(0x08, gimbal.sequence, command, payload,
                         destination=gimbal.measure_source, link=0x11), peer)
-            if peer is not None and args.backend != "mt11" and now >= next_stream:
+            if peer is not None and gimbal.stream_hz and now >= next_stream:
                 sock.sendto(gimbal.stream_attitude(), peer)
-                next_stream = now + 0.1
+                next_stream = now + 1 / gimbal.stream_hz
     finally:
         sock.close()
         if args.ready_file is not None:

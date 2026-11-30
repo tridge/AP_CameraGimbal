@@ -245,7 +245,14 @@ static int read_config(struct ca_config *config, FILE *file,
             const APC_Config::Field *field = &APC_Config::fields()[i];
             if (strcmp(section, field->section) != 0 ||
                 strcmp(key, field->key) != 0) continue;
-            if (seen[i] || !APC_Config::assign(parsed, *field, value)) {
+            // Older C11 configs accepted auto and always used the upright image.
+#if APCAM_TARGET == APCAM_TARGET_C11
+            const char *setting = !strcmp(section, "mount") && !strcmp(key, "orientation") &&
+                                  !strcmp(value, "auto") ? "upright" : value;
+#else
+            const char *setting = value;
+#endif
+            if (seen[i] || !APC_Config::assign(parsed, *field, setting)) {
                 snprintf(error, error_size,
                          "line %u has an invalid or duplicate %s",
                          line_number, field->key);

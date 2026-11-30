@@ -10,6 +10,7 @@ The following hardware is currently supported:
  - SIYI A8-mini
  - SIYI ZR10
  - SIYI ZT30 (application updates for cameras with the AP launchers installed)
+ - SkyDroid C11 (draft media port and SITL camera, see [C11 build and installation](packaging/c11/README.md))
  - XFRobot Z1-Mini
  - Raspberry Pi CM4 with an IMX477 CSI camera and CADDX gimbal (see [`packaging/rpi_libcam_caddx/README.md`](packaging/rpi_libcam_caddx/README.md))
 

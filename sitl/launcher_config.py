@@ -53,5 +53,7 @@ def vendor_stride(target):
 
 
 def vendor_ports(target, command_port):
+    if target['vendor_protocol'] == 0:
+        return 0, 0
     tcp = target.get('vendor_tcp_port', command_port) if command_port == target['vendor_port'] else command_port
     return int(tcp), command_port

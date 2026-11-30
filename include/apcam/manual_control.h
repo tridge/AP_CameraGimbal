@@ -16,11 +16,18 @@ enum apcam_manual_action {
     APCAM_MANUAL_UP,
     APCAM_MANUAL_DOWN,
     APCAM_MANUAL_CENTER,
-    APCAM_MANUAL_ZOOM
+    APCAM_MANUAL_ZOOM,
+    APCAM_CAPTURE_PHOTO,
+    APCAM_RECORD_START,
+    APCAM_RECORD_STOP,
+    APCAM_GET_LIVE_STATUS
 };
 struct apcam_manual_packet {
     uint32_t magic, action;
-    uint8_t token[16];
+    union {
+        uint8_t token[16];
+        struct { float roll, pitch, yaw; uint32_t valid; } attitude; // radians in status replies
+    };
     float value;
     int32_t result;
 };

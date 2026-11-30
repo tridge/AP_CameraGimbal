@@ -3,6 +3,7 @@
 #endif
 #include "camera_app/manual_control.h"
 #include "camera_app/backend.h"
+#include "camera_app/media.h"
 #include "camera_app/mavlink_server.h"
 #include "camera_app/log.h"
 #include "apcam/target.h"
@@ -52,6 +53,19 @@ static int token_create(uint8_t token[16])
 static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
 {
     uint64_t now = now_ms();
+    // Local status and media commands require neither a flight controller nor a gimbal lease.
+    if (p->action == APCAM_GET_LIVE_STATUS) {
+        ca_gimbal_attitude a{};
+        p->attitude = {};
+        if (ca_backend_gimbal_attitude(c->backend, &a))
+            p->attitude = {a.roll_rad, a.pitch_rad, a.yaw_rad, 1};
+        p->value = ca_media_zoom(c->media);
+        return isfinite(p->value) ? 0 : -EIO;
+    }
+    if (p->action == APCAM_CAPTURE_PHOTO)
+        return ca_media_capture_photo(c->media, CA_PHOTO_SCOPE_ALL) == 0 ? 0 : -EIO;
+    if (p->action == APCAM_RECORD_START || p->action == APCAM_RECORD_STOP)
+        return ca_media_set_recording(c->media, p->action == APCAM_RECORD_START) == 0 ? 0 : -EIO;
     if (ca_mavlink_server_survey_owns_gimbal(c->mavlink) &&
         (p->action == APCAM_MANUAL_ACQUIRE || p->action == APCAM_MANUAL_CENTER ||
          (p->action >= APCAM_MANUAL_LEFT && p->action <= APCAM_MANUAL_DOWN))) return -EBUSY;

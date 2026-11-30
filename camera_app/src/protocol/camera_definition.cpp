@@ -87,6 +87,9 @@ static const struct ca_camera_parameter parameters[] = {
 #if APCAM_TARGET == APCAM_TARGET_MT11
     CONFIG("REC_CODEC", "Recording codec"),
 #endif
+#if APCAM_TARGET == APCAM_TARGET_C11
+    CONFIG("MOUNT_ORIENT", "Mount orientation (restart required)"),
+#endif
     CONFIG("REC_AUTOSTART", "Automatic recording"),
 #if APCAM_HAVE_THERMAL_VIDEO
     CONFIG("PHOTO_SCOPE", "Photo capture lenses"),

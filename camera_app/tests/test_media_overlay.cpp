@@ -140,6 +140,7 @@ int main()
     ca_media_defer_autorecord(media);
     media->periodic(1000);media->periodic(1200);
     assert(recording_calls==calls+1 && !recording_active);
+    recording_error=ENODEV; // The SD card has not mounted yet.
     media->periodic(1500);
     assert(recording_calls==calls+2 && !recording_active);
     recording_error=0;media->periodic(2000);

@@ -31,6 +31,8 @@ struct ca_sitl_image {
     float capture_fov[3];
     ca_tracking_status tracking;
     bool side_by_side;
+    bool rotate_180;
+    float vertical_fraction;
 };
 
 #define CA_SITL_STREAMS 5U

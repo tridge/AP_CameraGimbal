@@ -27,6 +27,7 @@ release-test:
 	python3 tests/test_cpp_build.py
 	python3 tests/test_build_version.py
 	python3 tests/test_release.py
+	python3 tests/test_c11_bundle.py
 	python3 tests/test_build_dependencies.py
 	python3 tests/test_parallel_build.py
 	python3 tests/test_prebuilt_tools.py
@@ -74,7 +75,7 @@ sitl-angle-hold-test: _sitl-mt11 _sitl-a8 _sitl-zr10
 	$(SITL_VIDEO_PYTHON) sitl/test_gimbal_angle_hold.py --backend zr10 --build $(ZR10_SITL_BUILD) --orientation inverted
 
 .PHONY: sitl-misb-telemetry-test
-sitl-misb-telemetry-test: _sitl-mt11 _sitl-a8 _sitl-zr10 _sitl-z1mini _sitl-zt30
+sitl-misb-telemetry-test: _sitl-c11 _sitl-mt11 _sitl-a8 _sitl-zr10 _sitl-z1mini _sitl-zt30
 	$(SITL_VIDEO_PYTHON) sitl/test_misb_telemetry.py
 	$(SITL_VIDEO_PYTHON) sitl/test_misb_telemetry.py --codec h265
 

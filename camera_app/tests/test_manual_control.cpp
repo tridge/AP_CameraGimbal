@@ -17,6 +17,7 @@ int manual_test_clock(clockid_t id, struct timespec *t) noexcept
     t->tv_nsec = (clock_ms % 1000) * 1000000;
     return 0;
 }
+bool ca_backend_gimbal_attitude(const ca_backend *, ca_gimbal_attitude *) { return false; }
 int ca_backend_set_gimbal_rates(struct ca_backend *b, float p, float y)
 {
     (void)b;
@@ -43,6 +44,19 @@ void ca_mavlink_server_suspend_gimbal(struct ca_mavlink_server *s)
 }
 void ca_log(const char *format, ...) { (void)format; }
 
+static bool saved_photo, recording;
+float ca_media_zoom(const ca_media *) { return 1; }
+int ca_media_capture_photo(ca_media *, ca_photo_scope scope)
+{
+    saved_photo = scope == CA_PHOTO_SCOPE_ALL;
+    return saved_photo ? 0 : -1;
+}
+int ca_media_set_recording(ca_media *, bool on)
+{
+    recording = on;
+    return 0;
+}
+
 static struct apcam_manual_packet exchange(struct ca_manual_control *c, int fd,
                                            struct apcam_manual_packet p)
 {
@@ -63,6 +77,14 @@ int main(void)
     struct timeval timeout = {.tv_sec = 1};
     assert(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
     struct apcam_manual_packet p = {.magic = APCAM_MANUAL_MAGIC, .action = APCAM_MANUAL_ACQUIRE};
+    // Local capture works before a flight controller connects or a gimbal lease is acquired.
+    p.action = APCAM_CAPTURE_PHOTO;
+    assert(exchange(&c, fd, p).result == 0 && saved_photo);
+    p.action = APCAM_RECORD_START;
+    assert(exchange(&c, fd, p).result == 0 && recording);
+    p.action = APCAM_RECORD_STOP;
+    assert(exchange(&c, fd, p).result == 0 && !recording);
+    p.action = APCAM_MANUAL_ACQUIRE;
     survey_mode = true;
     assert(exchange(&c, fd, p).result == -EBUSY && !c.active && suspends == 0);
     survey_mode = false;
@@ -83,7 +105,7 @@ int main(void)
     assert(yaw_rate == 0 && c.active);
     p.action = APCAM_MANUAL_RIGHT;
     assert(exchange(&c, fd, p).result == 0 && yaw_rate > .5f);
-    p.action = APCAM_MANUAL_ZOOM; p.value = 10;
+    p.action = APCAM_MANUAL_ZOOM; p.value = APCAM_ZOOM_CONTROL_MAX;
     assert(exchange(&c, fd, p).result == 0 && yaw_rate == 0 && c.stop_ms == 0 && c.active);
     for (unsigned i = 0; i < 10; i++) {
         clock_ms += 1000;

@@ -6,7 +6,7 @@ include tools/build.mk
 
 # Only these are offered by tab completion. Internal steps start with '_';
 # tests, probes and other developer targets are in tools/dev.mk.
-CAMERA_TARGETS := a8 mt11 zr10 zt30 z1mini
+CAMERA_TARGETS := a8 c11 mt11 zr10 zt30 z1mini
 PUBLIC_TARGETS := help $(CAMERA_TARGETS) rpi_libcam_caddx release dependencies clean \
 	sitl sitl-run sitl-test sitl-kill
 .PHONY: $(PUBLIC_TARGETS)
@@ -84,9 +84,10 @@ BOOTSTRAP_DEPENDENCIES := $(filter $(abspath $(DEPS_ROOT)/ss928-mpp) $(abspath $
 help:
 	@echo 'Camera firmware, written to build/ (the same files as "make release"):'
 	@echo '  make a8 | mt11 | zr10 | zt30 | z1mini'
+	@echo '  make c11                C11 microSD/web update.zip'
 	@echo '  make rpi_libcam_caddx   native Raspberry Pi build'
 	@echo '  make release            all cameras, into $(RELEASE_ROOT)/<version>/'
-	@echo 'Simulators, CAMERA=mt11|a8|zr10|z1mini|zt30 (default mt11):'
+	@echo 'Simulators, CAMERA=mt11|a8|zr10|z1mini|zt30|c11 (default mt11):'
 	@echo '  make sitl               build; CAMERA may be a list or "all"'
 	@echo '  make sitl-run           build and run one simulator'
 	@echo '  make sitl-test          build and test'
@@ -137,7 +138,7 @@ _mt11_tools:
 	python3 tools/prebuilt_mt11_tools.py --output '$(MT11_TOOLS_ROOT)'
 
 # Simulators. Every camera's simulator has its own build directory.
-SITL_CAMERAS := mt11 a8 zr10 z1mini zt30
+SITL_CAMERAS := mt11 a8 zr10 z1mini zt30 c11
 CAMERA ?= mt11
 SITL_SELECTED := $(if $(filter-out all,$(CAMERA)),$(CAMERA),$(if $(CAMERA),$(SITL_CAMERAS)))
 ifneq ($(filter sitl sitl-run sitl-test,$(MAKECMDGOALS)),)
@@ -489,3 +490,50 @@ zt30: _generated build/zt30/zt30-slot _zt30_release_tools
 		--dropbearkey '$(ZT30_RELEASE_TOOLS)/bin/dropbearkey' \
 		--runtime-root '$(ZT30_RUNTIME_ROOT)' --readelf '$(ZT30_CROSS_COMPILE)readelf' \
 		--output '$(ZT30_FIRMWARE_OUT)'
+
+C11_SITL_BUILD ?= build/c11-sitl
+$(C11_SITL_BUILD)/main.h264: $(A8_SITL_BUILD)/sub.h264
+	mkdir -p $(@D)
+	cp $< $@
+$(C11_SITL_BUILD)/photo.jpg: $(A8_SITL_BUILD)/photo.jpg
+	mkdir -p $(@D)
+	cp $< $@
+
+_sitl-c11: _generated $(C11_SITL_BUILD)/main.h264 $(C11_SITL_BUILD)/photo.jpg
+	$(MAKE) -C camera_app sitl CAMERA_BACKEND=c11 SITL_TARGET=$(abspath $(C11_SITL_BUILD)/camera-app)
+	$(MAKE) -C web sitl CAMERA_BACKEND=c11 SITL_TARGET=$(abspath $(C11_SITL_BUILD)/c11-web) SITL_WEB_BINARY=c11-web SITL_BIN_ROOT=$(abspath $(C11_SITL_BUILD)) SITL_ROOT=$(abspath $(C11_SITL_BUILD)/runtime)
+	python3 sitl/prepare_runtime.py $(C11_SITL_BUILD)/runtime packaging/c11/camera.ini
+
+SITL_RUN_ENV_c11 = CAMERA_GIMBAL_SITL_BACKEND=c11 CAMERA_GIMBAL_SITL_BUILD=$(abspath $(C11_SITL_BUILD))
+_sitl-test-c11: _sitl-c11
+	$(MAKE) -C camera_app c11-gimbal-test
+	$(SITL_VIDEO_PYTHON) sitl/test_c11_sitl.py
+	$(MAKE) -C web c11-capture-test
+	$(MAKE) -C camera_app manual-control-test
+
+# C11 releases use the 0.3.6 vendor images.
+C11_CROSS_COMPILE ?= $(A8_CROSS_COMPILE)
+C11_LIBDIR ?= $(CURDIR)/build/c11/rootfs/usr/lib
+C11_ROOTFS ?= build/c11/vendor/rootfs.squash.bin.raw
+C11_APPFS ?= build/c11/vendor/appfs.jffs2.nor.bin.raw
+C11_VERSION ?= $(if $(MT11_VERSION),$(MT11_VERSION),dev)_$(MT11_GIT_HASH)
+C11_PACKAGE_OUT ?= build/c11/$(C11_VERSION)/update.zip
+.PHONY: c11 c11-package
+c11: c11-package
+c11-package: _generated $(C11_LIBDIR)/libc.so.6 build/c11/c11-unpack $(C11_LIBDIR)/libhdal.so $(C11_LIBDIR)/libvendor_isp.so
+	$(MAKE) -C camera_app CAMERA_BACKEND=c11 CROSS_COMPILE="$(C11_CROSS_COMPILE)" C11_LIBDIR="$(C11_LIBDIR)" all
+	$(C11_CROSS_COMPILE)strip -o build/c11/camera-app camera_app/build/c11/camera-app
+	$(MAKE) -C web CAMERA_BACKEND=c11 C11_CROSS_COMPILE=$(C11_CROSS_COMPILE) c11-web
+	python3 tools/build_c11_package.py '$(C11_VERSION)' --camera-app build/c11/camera-app --appfs '$(C11_APPFS)' --output '$(C11_PACKAGE_OUT)'
+
+$(C11_LIBDIR)/libc.so.6: $(C11_ROOTFS)
+	mkdir -p $(@D)
+	unsquashfs -cat "$<" lib/$(@F) > "$@.tmp" && test -s "$@.tmp" && mv "$@.tmp" "$@"
+
+$(C11_LIBDIR)/libhdal.so $(C11_LIBDIR)/libvendor_isp.so: $(C11_ROOTFS)
+	mkdir -p $(@D)
+	unsquashfs -cat "$<" usr/lib/$(@F) > "$@.tmp" && test -s "$@.tmp" && mv "$@.tmp" "$@"
+
+build/c11/c11-unpack: tools/c11_unpack.cpp include/apcam/c11_bundle.h
+	mkdir -p $(@D)
+	$(C11_CROSS_COMPILE)g++ -std=c++11 -Os -Wall -Wextra -Werror -static-libstdc++ -static-libgcc -ffunction-sections -fdata-sections -Wl,--gc-sections -s $< -o $@

@@ -79,6 +79,21 @@ case "$backend" in
         video2="$build/sub.h264"
         build_hint="make sitl CAMERA=z1mini"
         ;;
+    c11)
+        build=${CAMERA_GIMBAL_SITL_BUILD:-$repo/build/c11-sitl}
+        web_binary=c11-web
+        label=C11
+        camera_backend_args="--backend c11"
+        config_template="$repo/packaging/c11/camera.ini"
+        gimbal_port=${C11_SITL_GIMBAL_PORT:-0}
+        camera_port=${C11_SITL_CAMERA_PORT:-5000}
+        rtsp_port=${C11_SITL_RTSP_PORT:-8554}
+        web_port=${C11_SITL_WEB_PORT:-8081}
+        orientation=${C11_SITL_ORIENTATION:-upright}
+        video1="$build/main.h264"
+        video2="$build/main.h264"
+        build_hint="make sitl CAMERA=c11"
+        ;;
     *)
         echo "unsupported SITL backend: $backend" >&2
         exit 2
@@ -187,9 +202,10 @@ while [ ! -f "$gimbal_ready" ]; do
     sleep 0.05
 done
 IFS=: read -r gimbal_host gimbal_port <"$gimbal_ready"
+uart="udp://$gimbal_host:$gimbal_port"
 
 CAMERA_APP_BACKEND="$backend" \
-CAMERA_APP_UART="udp://$gimbal_host:$gimbal_port" \
+CAMERA_APP_UART="$uart" \
 CAMERA_APP_PORT="$camera_port" \
 CAMERA_APP_RTSP_PORT="$rtsp_port" \
 CAMERA_APP_CONFIG="$runtime/app/camera.ini" \
@@ -219,7 +235,7 @@ while [ ! -f "$camera_ready" ]; do
 done
 
 CAMERA_APP_BACKEND="$backend" \
-CAMERA_APP_UART="udp://$gimbal_host:$gimbal_port" \
+CAMERA_APP_UART="$uart" \
 CAMERA_APP_PORT="$camera_port" \
 CAMERA_APP_RTSP_PORT="$rtsp_port" \
 CAMERA_APP_CONFIG="$runtime/app/camera.ini" \
@@ -250,8 +266,8 @@ done
 
 echo "$label SITL running"
 echo "  Web UI:   http://127.0.0.1:$web_port/ (admin / ardupilot)"
-echo "  SIYI API: 127.0.0.1:$camera_port (UDP and TCP)"
-echo "  Gimbal:   udp://$gimbal_host:$gimbal_port ($orientation)"
+[ "$backend" = c11 ] || echo "  SIYI API: 127.0.0.1:$camera_port (UDP and TCP)"
+[ -z "$uart" ] || echo "  Gimbal:   $uart ($orientation)"
 if [ "$backend" = a8 ] && [ -z "${CAMERA_GIMBAL_SITL_INSTANCE:-}" ] &&
         [ "${CAMERA_APP_MAVLINK_TCP_PORT:-0}" = 0 ] &&
         [ "${CAMERA_APP_MAVLINK_UDP_PORT:-0}" = 0 ]; then

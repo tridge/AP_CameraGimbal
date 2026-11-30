@@ -3,6 +3,9 @@
 #include "apcam/gimbal_transform.h"
 #include "camera_app/calibration.h"
 #include "camera_app/video_fov.h"
+#if APCAM_TARGET == APCAM_TARGET_C11
+#include "apcam/c11_zoom.h"
+#endif
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -86,6 +89,18 @@ int main(void)
     near(camera.lens(2)->get_FOV(),24.2f); // Assumed MT11 thermal FOV.
     assert(!apcam_uses_zoom_lens(1) && !apcam_uses_zoom_lens(90));
     near(apcam_zoom_lens_optical(90),30);
+#elif APCAM_TARGET == APCAM_TARGET_C11
+    near(ca_lens1_hfov(1), 105.0f);
+    assert(camera.has_zoom() && !camera.lens(0)->has_optical_zoom());
+    near(camera.lens(0)->digital_zoom_max(), 8);
+    const auto z = C11Zoom::from_ratio(4);
+    assert(z.step == 69 && z.width() == 628 && z.height() == 336);
+    assert(C11Zoom::from_ratio(1).width() == 2560 && C11Zoom::from_ratio(8).height() == 160);
+    auto orientation = APC_Config::find("mount", "orientation");
+    assert(orientation && orientation->option_count == 2);
+    assert(!APC_Config::assign(settings, *orientation, "auto"));
+    assert(APC_Config::assign(settings, *orientation, "inverted") && settings.orientation == CA_MOUNT_INVERTED);
+    assert(APCAM_HAVE_SITL && camera.num_streams() == 1 && !camera.has_thermal());
 #elif APCAM_TARGET == APCAM_TARGET_Z1_MINI
     near(ca_lens1_hfov(1), 54.7f);
     assert(APCAM_MAIN_RESOLUTIONS == APCAM_RES_MASK_1080P);

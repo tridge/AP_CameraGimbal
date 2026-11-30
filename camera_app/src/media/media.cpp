@@ -491,7 +491,7 @@ void APC_Media::periodic(uint64_t now_ms)
     if (set_recording(true)==0) return;
     // Only startup readiness and temporary resource contention are retried.
     // Explicit start/stop calls clear this pending request in set_recording().
-    if (errno==ENODATA || errno==EAGAIN || errno==EBUSY) _autorecord_pending=true;
+    if (errno==ENODATA || errno==EAGAIN || errno==EBUSY || errno==ENODEV) _autorecord_pending=true;
     else ca_log("automatic recording could not start: %s",strerror(errno));
 }
 int APC_Media::set_recording(bool active)
@@ -567,8 +567,9 @@ float APC_Media::hfov(bool thermal) const
 { return _backend ? _backend->hfov(thermal) : NAN; }
 float APC_Media::lens_zoom_command(enum ca_media_lens lens) const
 {
-    return _camera.has_independent_lens_zoom() && _backend ?
-        _backend->lens_zoom_command(lens) : lens_zoom(lens);
+    if (_backend && (_camera.has_independent_lens_zoom() || APCAM_TARGET == APCAM_TARGET_C11))
+        return _backend->lens_zoom_command(lens);
+    return lens_zoom(lens);
 }
 float ca_media_lens_zoom_command(const ca_media *media, enum ca_media_lens lens)
 { return media ? media->lens_zoom_command(lens) : NAN; }

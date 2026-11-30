@@ -19,7 +19,7 @@
   const attitudePitchRate = document.getElementById('attitude-pitch-rate');
   const attitudeYawRate = document.getElementById('attitude-yaw-rate');
   const attitudeStatus = document.getElementById('attitude-status');
-  if (!script || !video || !stream || !status || !enable || !controlStatus || !rate || !rateValue || !zoom || !zoomValue || !attitudeDial || !attitudeWorld || !attitudeHeading || !attitudeRoll || !attitudePitch || !attitudeYaw || !attitudeRollRate || !attitudePitchRate || !attitudeYawRate || !attitudeStatus) return;
+  if (!script || !video || !stream || !status) return;
   let retry = null;
   let paused = false;
   // Source replacements must preserve a pause made with the native controls.
@@ -125,7 +125,7 @@
     const selected = sessionStorage.getItem('camera.live.stream');
     if ([...stream.options].some(option => option.value === selected)) stream.value = selected;
     const selectedRate = Number(sessionStorage.getItem('camera.live.rate'));
-    if (selectedRate >= Number(rate.min) && selectedRate <= Number(rate.max)) {
+    if (rate && selectedRate >= Number(rate.min) && selectedRate <= Number(rate.max)) {
       rate.value = selectedRate;
       rateValue.textContent = Number(rate.value).toFixed(0) + '°/s';
     }
@@ -134,11 +134,12 @@
     try { sessionStorage.setItem('camera.live.stream', stream.value); } catch (_) {}
     start();
   }); start();
+  if (!enable || !controlStatus || !zoom || !zoomValue) return;
   let lease = '', held = null, renewing = false, leaving = false;
   let zoomEditing = false, zoomPending = false, zoomWanted = null, zoomGeneration = 0;
   const asyncZoom = script.dataset.zoomAsync === '1';
   zoomValue.textContent = '—';
-  const controls = [...document.querySelectorAll('[data-direction]'), document.getElementById('live-center'), rate, zoom];
+  const controls = [...document.querySelectorAll('[data-direction]'), document.getElementById('live-center'), rate, zoom].filter(Boolean);
   const refreshControls = () => { controls.forEach(control => { control.disabled = !lease; }); };
   enable.checked = false; refreshControls();
   const controlRequest = async (action, token, value) => {
@@ -212,8 +213,8 @@
     const direction = held; while (held === direction && await sendControl(direction, Number(rate.value).toFixed(0))) {}
   }));
   window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); window.addEventListener('blur', release);
-  document.getElementById('live-center').addEventListener('click', () => sendControl('center'));
-  rate.addEventListener('input', () => {
+  document.getElementById('live-center')?.addEventListener('click', () => sendControl('center'));
+  rate?.addEventListener('input', () => {
     rateValue.textContent = Number(rate.value).toFixed(0) + '°/s';
     try { sessionStorage.setItem('camera.live.rate', rate.value); } catch (_) {}
   });
@@ -249,6 +250,7 @@
   zoom.addEventListener('change', () => { if (!asyncZoom) submitZoom(); });
   let attitudePending = false;
   const attitudeUnavailable = message => {
+    if (!attitudeDial) return;
     attitudeRoll.textContent = attitudePitch.textContent = attitudeYaw.textContent = '—';
     attitudeRollRate.textContent = attitudePitchRate.textContent = attitudeYawRate.textContent = '—';
     attitudeWorld.style.transform = 'translateY(0) rotate(0)';
@@ -270,6 +272,7 @@
         zoom.value = Math.max(Number(zoom.min), Math.min(Number(zoom.max), data.zoom));
         zoomValue.textContent = data.zoom.toFixed(1) + 'x';
       }
+      if (!attitudeDial) return;
       if (data.roll_deg === null || data.pitch_deg === null || data.yaw_deg === null) { attitudeUnavailable(L.attitudeUnavailable); return; }
       const roll = Number(data.roll_deg), pitch = Number(data.pitch_deg), yaw = Number(data.yaw_deg);
       attitudeRoll.textContent = roll.toFixed(1) + '°'; attitudePitch.textContent = pitch.toFixed(1) + '°'; attitudeYaw.textContent = yaw.toFixed(1) + '°';
@@ -284,5 +287,5 @@
     } catch (error) { attitudeUnavailable(L.attitudeFailed + (error && error.message ? error.message : L.unknownError)); }
     finally { attitudePending = false; }
   };
-  refreshAttitude(); window.setInterval(refreshAttitude, 250);
+  refreshAttitude(); window.setInterval(refreshAttitude, attitudeDial ? 250 : 1000);
 })();

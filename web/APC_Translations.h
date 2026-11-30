@@ -477,6 +477,7 @@ enum string_id {
     S_STATUS_UPGRADE_BUTTON,
     S_STATUS_UPGRADE_HELP,
     S_STATUS_UPGRADE_SYNC_MT11,
+    S_STATUS_UPGRADE_VERIFY_C11,
     S_STATUS_UPGRADE_SYNC_A8,
     S_STATUS_UPGRADE_INSTALL_Z1,
     S_STATUS_REBOOT_CONFIRM,
@@ -506,6 +507,11 @@ enum string_id {
     S_SENSORS_SHUTTER,
     S_SENSORS_SHUTTER_TEXT,
     S_SENSORS_CAPTURE,
+    S_SENSORS_RECORD_START,
+    S_SENSORS_RECORD_STOP,
+    S_SENSORS_RECORD_STARTED,
+    S_SENSORS_RECORD_STOPPED,
+    S_SENSORS_BROWSE_REC,
     S_SENSORS_SCOPE_NOTE,
     S_SENSORS_RECENT,
     S_SENSORS_NO_PHOTOS,
@@ -662,6 +668,7 @@ enum string_id {
     S_DEBUG_FOOTER,
     S_E_LOG_UNREADABLE,
     S_E_FW_SIZE,
+    S_E_C11_FW_SIZE,
     S_E_FW_CONTENT_TYPE,
     S_E_FW_NAME,
     S_E_FW_NAME_LONG,
@@ -880,7 +887,11 @@ static constexpr Translations translations = [] {
     result[S_H_PHOTO_RESOLUTION] = {"A video frame is captured without interrupting streaming or recording. Larger photos switch the camera sensor mode, pausing video and recording for under a second per photo (about 0.5 s binned, 0.7 s full), and also show the full sensor height.", "视频帧拍照不会中断视频流或录像。更大的照片需要切换传感器模式，每张照片会暂停视频和录像不到一秒（合并模式约 0.5 秒，全分辨率约 0.7 秒），并包含传感器的完整高度。", "動画フレームはストリーミングや録画を中断せずに撮影します。より大きな写真はセンサーモードを切り替えるため、1 枚ごとに動画と録画が 1 秒未満（ビニング約 0.5 秒、フル解像度約 0.7 秒）停止し、センサーの全高を写します。"};
 #endif
     result[S_P_ORIENTATION] = {"Mounting orientation", "安装方向", "取り付け方向"};
+#if APCAM_TARGET == APCAM_TARGET_C11
+    result[S_H_ORIENTATION] = {"Select how the camera is mounted. Inverted rotates video and photos by 180 degrees.", "选择相机的安装方向。倒置时视频和照片旋转 180 度。", "カメラの取付方向を選択します。倒立では映像と写真を180度回転します。"};
+#else
     result[S_H_ORIENTATION] = {"Automatic follows the direction reported by the gimbal controller; a forced mode rotates all video paths by 180 degrees when needed.", "“自动”跟随云台控制器上报的方向；强制模式会在需要时将所有视频通路旋转 180 度。", "「自動」はジンバルコントローラーが報告する向きに従います。固定モードでは必要に応じてすべての映像経路を 180 度回転します。"};
+#endif
     result[S_P_UART_PROTOCOL] = {"UART4 protocol", "UART4 协议", "UART4 プロトコル"};
     result[S_H_UART_PROTOCOL_MT11] = {"External /dev/ttyAMA4 flight-controller link at 230400 baud, 8 data bits, no parity and one stop bit.", "通过 /dev/ttyAMA4 连接外部飞控，230400 波特率、8 数据位、无校验、1 停止位。", "/dev/ttyAMA4 経由の外部フライトコントローラー接続。230400 baud、データ 8 ビット、パリティなし、ストップ 1 ビット。"};
     result[S_H_UART_PROTOCOL_A8] = {"External flight-controller UART link at 230400 baud, 8 data bits, no parity and one stop bit.", "外部飞控 UART 连接，230400 波特率、8 数据位、无校验、1 停止位。", "外部フライトコントローラーとの UART 接続。230400 baud、データ 8 ビット、パリティなし、ストップ 1 ビット。"};
@@ -1251,6 +1262,12 @@ static constexpr Translations translations = [] {
     result[S_SENSORS_SHUTTER] = {"Shutter", "快门", "シャッター"};
     result[S_SENSORS_SHUTTER_TEXT] = {"Capture a still using the running camera application and save it to the microSD card.", "使用当前运行的相机应用拍摄一张照片并保存到 microSD 卡。", "動作中のカメラアプリで静止画を撮影し、microSD カードに保存します。"};
     result[S_SENSORS_CAPTURE] = {"Capture photo", "拍照", "撮影"};
+    result[S_SENSORS_RECORD_START] = {"Start recording", "开始录像", "録画開始"};
+    result[S_SENSORS_RECORD_STOP] = {"Stop recording", "停止录像", "録画停止"};
+    result[S_SENSORS_RECORD_STARTED] = {"Recording started", "录像已开始", "録画を開始しました"};
+    result[S_SENSORS_RECORD_STOPPED] = {"Recording stopped", "录像已停止", "録画を停止しました"};
+    result[S_STATUS_UPGRADE_VERIFY_C11] = {" The launcher verifies the application bundle and restarts the web service.", " 启动器会校验应用程序包并重新启动网页服务。", " ランチャーがアプリケーションバンドルを検証し、Web サービスを再起動します。"};
+    result[S_SENSORS_BROWSE_REC] = {"Browse recordings", "浏览录像", "録画を閲覧"};
     result[S_SENSORS_SCOPE_NOTE] = {"The ArduPilot camera app's <strong>Photo capture scope</strong> parameter controls which lenses are saved. New packages default to All lenses.", "ArduPilot 相机应用的<strong>拍照范围</strong>参数决定保存哪些镜头的图像。新版升级包默认为“全部镜头”。", "ArduPilot カメラアプリの<strong>静止画の撮影範囲</strong>パラメータで、どのレンズの画像を保存するかが決まります。新しいパッケージの既定値は「すべてのレンズ」です。"};
     result[S_SENSORS_RECENT] = {"Recent photos", "最近的照片", "最近の写真"};
     result[S_SENSORS_NO_PHOTOS] = {"No JPEG photos were found beneath <code>%s</code>.", "在 <code>%s</code> 下未找到 JPEG 照片。", "<code>%s</code> 配下に JPEG 写真が見つかりませんでした。"};
@@ -1416,6 +1433,7 @@ static constexpr Translations translations = [] {
     result[S_DEBUG_FOOTER] = {"Showing the newest %zu bytes. The RAM log rotates at %u KiB and retains one previous segment.", "显示最新的 %zu 字节。内存日志在 %u KiB 时轮转，并保留上一段。", "最新の %zu バイトを表示しています。RAM 上のログは %u KiB でローテーションし、直前のログファイルを 1 世代保持します。"};
     result[S_E_LOG_UNREADABLE] = {"Unable to read log", "无法读取日志", "ログを読み取れません"};
     result[S_E_FW_SIZE] = {"Firmware size must be between 1 byte and 128 MiB", "固件大小必须在 1 字节至 128 MiB 之间", "ファームウェアのサイズは 1 バイト〜128 MiB である必要があります"};
+    result[S_E_C11_FW_SIZE] = {"Update size must be between 1 byte and 20 MiB", "更新包大小必须在 1 字节至 20 MiB 之间", "アップデートのサイズは 1 バイト〜20 MiB である必要があります"};
     result[S_E_FW_CONTENT_TYPE] = {"Firmware upload must use application/octet-stream", "固件上传必须使用 application/octet-stream", "ファームウェアのアップロードは application/octet-stream で行う必要があります"};
     result[S_E_FW_NAME] = {"Filename must match %s and contain only safe ASCII characters", "文件名必须符合 %s 且只包含安全的 ASCII 字符", "ファイル名は %s の形式で、安全な ASCII 文字のみを含む必要があります"};
     result[S_E_FW_NAME_LONG] = {"Firmware filename is too long", "固件文件名过长", "ファームウェアのファイル名が長すぎます"};

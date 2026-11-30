@@ -732,6 +732,14 @@ def main():
                 tracking_pixels = None
                 for i in range(5):
                     pixels = scene.render(i, record, valid) if active[i] else None
+                    if pixels is not None and record.get('vertical_fraction', 1) < 1:
+                        import cv2
+                        h, w = pixels.shape[:2]
+                        ch = max(1, round(h * record['vertical_fraction']))
+                        y = (h - ch) // 2
+                        pixels = cv2.resize(pixels[y:y + ch], (w, h), interpolation=cv2.INTER_LINEAR)
+                    if pixels is not None and record.get('rotate_180'):
+                        pixels = pixels[::-1, ::-1].copy()
                     if i == 0 and record.get('combined'):
                         import cv2
                         visible, thermal = pixels, scene.render(1, record, valid)
@@ -803,6 +811,8 @@ def main():
                     photo_record = dict(record, fov=list(record['fov']))
                     photo_record['fov'][stream] = record['capture_fov'][lens]
                     pixels = scene.render(stream, photo_record, valid)
+                    if record.get('rotate_180'):
+                        pixels = cv2.rotate(pixels, cv2.ROTATE_180)
                     ok, jpeg = cv2.imencode('.jpg', cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR))
                     if not ok:
                         raise RuntimeError('SITL photo encoding failed')
