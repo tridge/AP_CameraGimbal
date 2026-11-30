@@ -683,7 +683,6 @@ enum string_id {
     S_E_HEADERS_TOO_LARGE,
     S_E_MALFORMED,
     S_E_LIVE_UNAVAILABLE,
-    S_E_LIVE_H264,
     S_JS_FW_CONFIRM_APP,
     S_APP_UPDATE_PENDING,
     S_APP_UPDATE_FAILED,
@@ -1228,12 +1227,12 @@ static constexpr Translations translations = [] {
     result[S_JS_LIDAR_CONTROL_FAILED] = {"LiDAR control failed: ", "激光测距控制失败：", "LiDAR の制御に失敗しました: "};
     result[S_TITLE_LIVE] = {"%s live video", "%s 实时视频", "%s ライブ映像"};
     result[S_LIVE_HEADING] = {"Live video", "实时视频", "ライブ映像"};
-    result[S_LIVE_SUBTITLE] = {"Native H.264 preview from the running ArduPilot camera app", "来自运行中的 ArduPilot 相机应用的原生 H.264 预览", "動作中の ArduPilot カメラアプリからのネイティブ H.264 プレビュー"};
+    result[S_LIVE_SUBTITLE] = {"Live preview from the camera", "相机实时预览", "カメラのライブプレビュー"};
     result[S_LIVE_STREAM] = {"Stream", "视频流", "ストリーム"};
     result[S_LIVE_MAIN] = {"Main / video1", "主码流 / video1", "メイン / video1"};
     result[S_LIVE_SECONDARY] = {"Secondary / video2", "子码流 / video2", "サブ / video2"};
     result[S_LIVE_STARTING] = {"Starting live stream&hellip;", "正在启动实时视频流&hellip;", "ライブストリームを開始しています&hellip;"};
-    result[S_LIVE_HELP] = {"This uses the camera's encoded H.264 frames directly; no video proxy or transcoder is installed. Set the selected stream codec to H.264 if it is unavailable.", "此功能直接使用相机编码的 H.264 帧，未安装视频代理或转码器。若无法播放，请将所选视频流的编码格式设为 H.264。", "カメラがエンコードした H.264 フレームをそのまま使用します。映像プロキシやトランスコーダーはインストールされていません。表示できない場合は、選択したストリームのコーデックを H.264 に設定してください。"};
+    result[S_LIVE_HELP] = {"H.265 playback requires HEVC support on this device. You can select the other stream above.", "播放 H.265 需要此设备支持 HEVC。您可以在上方选择另一路视频流。", "H.265 の再生には端末の HEVC 対応が必要です。上のメニューから別のストリームを選択できます。"};
     result[S_LIVE_PTZ] = {"Pan, tilt and zoom", "水平转动、俯仰与变焦", "パン・チルト・ズーム"};
     result[S_LIVE_ENABLE_MANUAL] = {"Enable manual gimbal control", "启用手动云台控制", "ジンバルの手動操作を有効にする"};
     result[S_LIVE_MANUAL_NOTICE] = {"Manual control temporarily blocks other gimbal commands and pauses ROI tracking. It clears on camera app restart or reboot, and expires if this page disconnects. Direction buttons send bounded 180 ms pulses and always issue a stop.", "手动控制会暂时阻止其他云台命令并暂停 ROI 跟踪。重启相机应用或相机后将清除，页面断开连接后会过期。方向按钮发送限定为 180 ms 的脉冲，并且始终会随后发送停止命令。", "手動操作中は他のジンバルコマンドと ROI 追跡を一時停止します。アプリやカメラの再起動、ページの切断で解除されます。方向ボタンは 180 ms に制限したパルスを送り、必ず停止コマンドを送信します。"};
@@ -1414,7 +1413,6 @@ static constexpr Translations translations = [] {
     result[S_E_HEADERS_TOO_LARGE] = {"Headers too large", "请求头过大", "ヘッダーが大きすぎます"};
     result[S_E_MALFORMED] = {"Malformed HTTP request", "HTTP 请求格式错误", "不正な HTTP リクエストです"};
     result[S_E_LIVE_UNAVAILABLE] = {"Native live video is not available", "原生实时视频不可用", "ネイティブライブ映像を利用できません"};
-    result[S_E_LIVE_H264] = {"This stream must be configured for H.264", "此视频流必须配置为 H.264", "このストリームは H.264 に設定する必要があります"};
     result[S_ZT30_THERMAL_HFOV] = {"Thermal horizontal FOV (0.01 degrees)", "热成像水平视场角（0.01度）", "熱画像の水平画角（0.01度）"};
     result[S_ZT30_THERMAL_HFOV_HELP] = {"Default 2420 assumes the MT11 horizontal FOV of 24.2 degrees. Replace it with a measured ZT30 value when available. 0 disables thermal FOV geometry.", "默认2420假设与MT11相同，即24.2度。可替换为ZT30实测值；0表示禁用热成像视场几何。", "既定値2420はMT11と同じ24.2度と仮定します。ZT30の実測値が得られたら置き換えてください。0は熱画像の画角計算を無効にします。"};
     result[S_ZT30_NATIVE_PARAMETERS] = {"Image controls apply to both RGB lenses without restarting. Overlays and survey settings also apply without restarting. Video formats and network addresses apply after restarting the application.", "图像控制无需重启即可应用于两个 RGB 镜头。叠加和测绘设置也无需重启。视频格式和网络地址在重启应用程序后生效。", "画像調整は再起動せずに両方の RGB レンズへ適用されます。オーバーレイと測量設定も再起動せずに適用されます。映像形式とネットワークアドレスはアプリの再起動後に適用されます。"};

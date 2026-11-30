@@ -21,7 +21,7 @@ Features:
   persistent SSH public keys without restarting Dropbear;
 - a Sensors tab with 2 Hz LiDAR range, thermal extrema and CPU-temperature
   telemetry, authenticated shutter capture, and a recent-photo gallery;
-- a Live tab which plays either H.264 output directly in the browser's native
+- a Live tab which plays either encoded output directly in the browser's native
   video element and provides guarded pan, tilt, centre and zoom controls;
 - a Debug tab showing camera output and refreshing every three seconds;
 - an authenticated filesystem browser with inline image/video viewing,
@@ -100,7 +100,7 @@ for the MT11's isolated management network.
 
 ## Native live video
 
-The ArduPilot camera app feeds its existing encoded H.264 access
+The ArduPilot camera app feeds its existing encoded H.264 or H.265 access
 units to a small in-process fragmented-MP4 writer. Its private TCP service is
 bound only to `127.0.0.1:8555` by default. For Z1-Mini, setting
 `CAMERA_APP_RTSP_PORT` in both the camera app and web server environments moves
@@ -119,10 +119,10 @@ changes close the private feed so the page reconnects with a new MP4
 initialization segment. A viewer waits for an IDR before decoding, so initial
 display can take up to the configured one-second GOP.
 
-This path supports H.264 only. H.265 remains supported by RTSP but is rejected
-with an explicit HTTP error because browser support is not sufficiently
-portable. No MediaMTX, FFmpeg, GStreamer, JavaScript decoder or other target
-runtime is installed.
+H.265 uses an `hvc1` sample entry with VPS/SPS/PPS in the initialization
+segment. Playback depends on the device's native HEVC decoder. See the
+[MT11 HEVC live test](../sitl/README.md#hevc-live-view) to compare it with
+H.264 and open the same HEVC stream over RTSP.
 
 With a 20 Hz terrain SITL stream running, `python3 web/tests/test_live_firefox.py`
 checks pause, automatic catch-up and presented frame rate using a temporary

@@ -1139,7 +1139,7 @@ static void relay_live_video(int fd, unsigned stream)
     }
     if (status != 0U) {
         close(source);
-        send_text_errorf(fd, 415, "Unsupported Media Type", S_E_LIVE_H264);
+        send_text_errorf(fd, 503, "Service Unavailable", S_E_LIVE_UNAVAILABLE);
         return;
     }
     /* Deliver each frame's final chunk without waiting for a delayed ACK. */
