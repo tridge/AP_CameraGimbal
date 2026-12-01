@@ -351,6 +351,16 @@ int APC_Media::_restore_controls(const LiveControls *state)
 
 int APC_Media::configure(const struct ca_config *settings)
 {
+#if APCAM_TARGET == APCAM_TARGET_C13
+    const auto &running = _config.settings;
+    if (_backend && settings && (settings->main_resolution != running.main_resolution ||
+        settings->main_codec != running.main_codec ||
+        settings->sub_codec != running.sub_codec || settings->main_bitrate_kbps != running.main_bitrate_kbps ||
+        settings->sub_bitrate_kbps != running.sub_bitrate_kbps)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+#endif
     if (settings && settings->video_telemetry_format != _config.settings.video_telemetry_format) {
         errno=ENOTSUP; return -1; // A container change requires an app restart.
     }

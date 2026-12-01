@@ -140,6 +140,10 @@ enum string_id {
     S_P_PHOTO_SCOPE,
     S_H_PHOTO_SCOPE,
 #if APCAM_HAVE_VIDEO_BITRATE
+#if APCAM_HAVE_SUB_BITRATE
+    S_P_SUB_BITRATE,
+    S_H_STREAM_BITRATE,
+#endif
     S_P_MAIN_BITRATE,
     S_H_MAIN_BITRATE,
 #endif
@@ -926,7 +930,11 @@ static constexpr Translations translations = [] {
 #endif
 #if APCAM_HAVE_VIDEO_BITRATE
     result[S_P_MAIN_BITRATE] = {"Main RTSP bitrate (kbps)", "主 RTSP 流码率 (kbps)", "メイン RTSP ビットレート (kbps)"};
-#ifdef CAMERA_APP_ZT30_DEV
+#if APCAM_HAVE_SUB_BITRATE
+    result[S_P_SUB_BITRATE] = {"Secondary RTSP bitrate (kbps)", "次 RTSP 流码率 (kbps)", "サブ RTSP ビットレート (kbps)"};
+    result[S_H_STREAM_BITRATE] = {"Encoder bitrate for this stream and its recording.", "此视频流及其录像的编码码率。", "このストリームと録画のエンコーダービットレート。"};
+    result[S_H_MAIN_BITRATE] = result[S_H_STREAM_BITRATE];
+#elif defined(CAMERA_APP_ZT30_DEV)
     /* the native ZT30 sets the RGB stream only, at start-up; recordings keep their own rate */
     result[S_H_MAIN_BITRATE] = {
         "Bitrate in kbps for the RGB video stream, " APCAM_STRING_VALUE(APCAM_MAIN_BITRATE_MIN_KBPS) "–" APCAM_STRING_VALUE(APCAM_MAIN_BITRATE_MAX_KBPS)

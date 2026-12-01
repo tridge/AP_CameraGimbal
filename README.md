@@ -132,6 +132,14 @@ overlay delivered RGB and thermal video after reboot, accepted a web update,
 restored the active version after a failed startup, and automatically activated
 a working update. Stock telnet and both SSH login methods worked after installation.
 
+In **Parameters → Video**, the C13 offers 720p or 1080p RGB and a fixed
+640×512 thermal stream. Each stream has its own H.264/H.265 codec and bitrate.
+Recordings use the same encoders. Use **Save and restart** for encoder changes
+and **Save** for live RGB brightness, contrast and saturation adjustments.
+H.265 browser preview requires native HEVC playback. H.264 is the default.
+The thermal stream contains the displayed thermal image. The Sensors page
+reports the frame's minimum and maximum temperatures.
+
 The C13 uses the stock Ethernet bridge `br0`. In **Parameters → Network**, set
 the primary address, optional secondary address and gateway as on the MT11.
 Leaving the addresses and gateway empty preserves the stock network setup.

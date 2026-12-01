@@ -22,7 +22,6 @@
 
 namespace {
 constexpr unsigned fps = 30;
-constexpr unsigned widths[] = {1280, 640}, heights[] = {720, 512};
 int unsupported() { errno = ENOTSUP; return -1; }
 
 // Rockchip's controller consumes ISP statistics and submits the next frame's
@@ -66,6 +65,18 @@ public:
         }
         return true;
     }
+    bool apply(const ca_config &cfg)
+    {
+        using Setter = int (*)(void *, unsigned);
+        auto set = [&](const char *name, int percent) {
+            auto setter = reinterpret_cast<Setter>(dlsym(lib, name));
+            return setter && setter(ctx, (percent * 255 + 50) / 100) == 0;
+        };
+        bool brightness = set("rk_aiq_uapi2_setBrightness", cfg.brightness);
+        bool contrast = set("rk_aiq_uapi2_setContrast", cfg.contrast);
+        bool saturation = set("rk_aiq_uapi2_setSaturation", cfg.saturation);
+        return brightness && contrast && saturation;
+    }
     ~RgbIsp()
     {
         if (running) stop(ctx, false);
@@ -82,7 +93,10 @@ private:
 class Media final : public APC_Media_Backend {
 public:
     explicit Media(const ca_media_config &cfg) : config(cfg),
-        rotate_image(cfg.settings.orientation != CA_MOUNT_INVERTED) {}
+        rotate_image(cfg.settings.orientation != CA_MOUNT_INVERTED)
+    {
+        ca_video_resolution_size(cfg.settings.main_resolution, &widths[0], &heights[0]);
+    }
     ~Media() override
     {
         running = false;
@@ -100,17 +114,18 @@ public:
             isp.reset();
             ca_log("C13 continuing capture without RGB ISP tuning");
         }
+        if (isp && !isp->apply(config.settings)) ca_log("C13 RGB image settings failed");
         system_started = C13Pipeline::start_media();
         unsigned thermal_id;
-        if (!system_started || ca_rtsp_open(&rtsp, config.rtsp_port, "video1", CA_VIDEO_H264, fps) ||
-            ca_rtsp_add_video(rtsp, "video2", CA_VIDEO_H264, fps, &thermal_id) || thermal_id != 1 ||
+        if (!system_started || ca_rtsp_open(&rtsp, config.rtsp_port, "video1", codec(0), fps) ||
+            ca_rtsp_add_video(rtsp, "video2", codec(1), fps, &thermal_id) || thermal_id != 1 ||
             ca_live_video_server_open(&live, 8555)) return false;
         ca_rtsp_add_config_aliases(rtsp, &config.settings);
         for (unsigned i = 0; i < 2; ++i) {
             auto &s = streams[i];
             s.pipeline.reset(new C13Pipeline);
-            if (!s.pipeline->open(i, widths[i], heights[i], fps, i ? 768 : 2048) ||
-                ca_live_video_server_configure(live, i, widths[i], heights[i], fps, true))
+            if (!open_pipeline(i) ||
+                ca_live_video_server_configure(live, i, widths[i], heights[i], fps, codec(i) == CA_VIDEO_H264))
                 return false;
         }
         running = true;
@@ -151,7 +166,7 @@ public:
             snprintf(filename, sizeof(filename), "/C13_%lld_%09ld_%s.%s",
                      (long long)t.tv_sec, t.tv_nsec, i ? "thermal" : "rgb", ca_video_recording_extension());
             s.path = std::string(config.record_root) + filename;
-            if (ca_mp4_open(&s.writer, s.path.c_str(), widths[i], heights[i], fps)) {
+            if (ca_mp4_open(&s.writer, s.path.c_str(), widths[i], heights[i], fps, codec(i))) {
                 close_recorders();
                 return -1;
             }
@@ -193,8 +208,22 @@ public:
     }
     int exposure(unsigned, ca_exposure *) override { return unsupported(); }
     int apply_overlay(const ca_config *) override { return 0; } // no overlay to update
-    int apply_image(const ca_config *) override { return unsupported(); }
+    int apply_image(const ca_config *cfg) override
+    {
+        if (isp && isp->apply(*cfg)) return 0;
+        errno = EIO;
+        return -1;
+    }
 private:
+    ca_video_codec codec(unsigned i) const
+    {
+        return i ? config.settings.sub_codec : config.settings.main_codec;
+    }
+    bool open_pipeline(unsigned i)
+    {
+        return streams[i].pipeline->open(i, widths[i], heights[i], fps,
+            i ? config.settings.sub_bitrate_kbps : config.settings.main_bitrate_kbps, codec(i) == CA_VIDEO_H265);
+    }
     void stream(unsigned i)
     {
         auto &s = streams[i];
@@ -206,7 +235,7 @@ private:
                 std::lock_guard<std::mutex> guard(s.mutex);
                 if (!s.pipeline) {
                     s.pipeline.reset(new C13Pipeline);
-                    if (!s.pipeline->open(i, widths[i], heights[i], fps, i ? 768 : 2048))
+                    if (!open_pipeline(i))
                         s.pipeline.reset();
                 }
                 if (s.pipeline && !s.pipeline->video(frame, pts, key, rotate_image.load())) {
@@ -250,6 +279,8 @@ private:
     }
     std::unique_ptr<RgbIsp> isp;
     const ca_media_config config;
+    unsigned widths[2]{0, APCAM_THERMAL_STREAM_WIDTH};
+    unsigned heights[2]{0, APCAM_THERMAL_STREAM_HEIGHT};
     std::atomic<bool> rotate_image;
     struct Stream {
         std::unique_ptr<C13Pipeline> pipeline;
