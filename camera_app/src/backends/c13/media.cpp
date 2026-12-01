@@ -121,6 +121,8 @@ public:
             ca_rtsp_add_video(rtsp, "video2", codec(1), fps, &thermal_id) || thermal_id != 1 ||
             ca_live_video_server_open(&live, 8555)) return false;
         ca_rtsp_add_config_aliases(rtsp, &config.settings);
+        if (ca_rtsp_support_proxy(rtsp, &config.settings.support) < 0)
+            ca_log("SupportProxy video startup failed: %s", strerror(errno));
         for (unsigned i = 0; i < 2; ++i) {
             auto &s = streams[i];
             s.pipeline.reset(new C13Pipeline);
