@@ -123,10 +123,16 @@ void APC_Media::_monitor_controls()
     _controls_lock.lock();
     while (!_controls_stop) {
         unsigned generation=_controls_generation;
+        if (_gain_wait) --_gain_wait;
+        if (_palette_wait) --_palette_wait;
+        const bool confirming=_confirming && (!_gain_wait || !_palette_wait);
         _controls_lock.unlock();
         uint8_t gain,palette;
-        bool valid=_backend->get_thermal_gain(&gain)==0 &&
-            _backend->get_thermal_palette(&palette)==0;
+        const bool have_gain=_backend->get_thermal_gain(&gain)==0;
+        const bool have_palette=_backend->get_thermal_palette(&palette)==0;
+        bool valid=have_gain && have_palette;
+        if (confirming && !_confirm_controls(have_gain ? gain : -1,have_palette ? palette : -1))
+            valid=false;
         _controls_lock.lock();
         if (valid && generation==_controls_generation) {
             _cached_gain=gain; _cached_palette=palette;
@@ -142,6 +148,57 @@ void APC_Media::_monitor_controls()
     _controls_lock.unlock();
     return;
 }
+/* The module can ignore a setting made before it is streaming, so check what
+ * it reports against what was asked for and set it again. A value of -1 was
+ * not read. Returns true when the values read can be cached. */
+bool APC_Media::_confirm_controls(int gain, int palette)
+{
+    APC_LockGuard writer(_control_write_lock);
+    _controls_lock.lock();
+    // A live command during the read restarts its control's wait.
+    const int want_gain=_want_gain, want_palette=_want_palette;
+    const bool wrong_gain=!_gain_wait && want_gain>=0 && gain!=want_gain;
+    const bool wrong_palette=!_palette_wait && want_palette>=0 && palette!=want_palette;
+    if (!wrong_gain && !wrong_palette) {
+        if (_gain_wait || _palette_wait) { _controls_lock.unlock(); return true; }
+        _confirming=false;
+        _controls_lock.unlock();
+        ca_log("thermal module confirmed gain=%d palette=%d",gain,palette);
+        return true;
+    }
+    // A read can fail while writes work. Retry each control independently,
+    // allowing the module to settle before checking each write.
+    const bool set_gain=wrong_gain && _gain_sets;
+    const bool set_palette=wrong_palette && _palette_sets;
+    if (set_gain) {
+        _gain_sets--;
+        _gain_wait=8;
+    }
+    if (set_palette) {
+        _palette_sets--;
+        _palette_wait=8;
+    }
+    _confirming=_gain_wait || _palette_wait;
+    _controls_lock.unlock();
+    ca_log("thermal module reports gain=%d palette=%d, wanted gain=%d palette=%d%s",
+           gain,palette,want_gain,want_palette,
+           set_gain || set_palette ? "; setting" : "");
+    if (set_gain) (void)_backend->set_thermal_gain((uint8_t)want_gain);
+    if (set_palette) (void)_backend->set_thermal_palette((uint8_t)want_palette);
+    return !set_gain && !set_palette;
+}
+
+// Start checking the module against the wanted gain and palette.
+void APC_Media::_want_controls(int gain, int palette)
+{
+    APC_LockGuard guard(_controls_lock);
+    if (gain>=0) _want_gain=APCAM_HAVE_THERMAL_GAIN ? gain : -1;
+    if (palette>=0) _want_palette=APCAM_HAVE_THERMAL_PALETTE ? palette : -1;
+    _confirming=true;
+    _gain_sets=_palette_sets=8;
+    _gain_wait=_palette_wait=2;
+}
+
 /* Independent of slow thermal USB reads. The backend is joined before any
  * pipeline teardown, including reconfiguration and rollback. */
 void APC_Media::_monitor_exposure()
@@ -226,10 +283,12 @@ int ca_media_open(struct ca_media **result, const struct ca_media_config *config
 int APC_Media::initialize()
 {
     if (_backend) { errno = EALREADY; return -1; }
-    const int error = _controls_lock.error() ? _controls_lock.error() :
+    const int error = _control_write_lock.error() ? _control_write_lock.error() :
+        _controls_lock.error() ? _controls_lock.error() :
         _controls_wake.error() ? _controls_wake.error() : _exposure_wake.error();
     if (error) { errno = error; return -1; }
     if (_open_backend(&_config) < 0) return -1;
+    _want_controls(_config.settings.thermal_gain, _config.settings.thermal_palette);
     if (_backend->apply_overlay(&_config.settings) < 0) {
         ca_log("initial video overlay could not be applied; camera remains available: %s",
                strerror(errno));
@@ -276,8 +335,14 @@ int APC_Media::_restore_controls(const LiveControls *state)
     if (_camera.has_thermal()) {
         if (_backend->set_thermal_main(state->thermal_main) < 0) result = -1;
         if (_backend->set_side_by_side(state->side_by_side) < 0) result = -1;
-        if (state->gain >= 0 && _backend->set_thermal_gain((uint8_t)state->gain) < 0) result = -1;
-        if (state->palette >= 0 && _backend->set_thermal_palette((uint8_t)state->palette) < 0) result = -1;
+        if (state->gain >= 0 && _backend->set_thermal_gain((uint8_t)state->gain) < 0) {
+            ca_log("thermal gain restore failed: %s", strerror(errno));
+            if (_want_gain < 0) result = -1;
+        }
+        if (state->palette >= 0 && _backend->set_thermal_palette((uint8_t)state->palette) < 0) {
+            ca_log("thermal palette restore failed: %s", strerror(errno));
+            if (_want_palette < 0) result = -1;
+        }
     }
     return result;
 }
@@ -354,10 +419,12 @@ int APC_Media::configure(const struct ca_config *settings)
             if (_open_backend(&_config) < 0 || _restore_controls(&state) < 0 ||
                 _backend->apply_overlay(old) < 0)
                 ca_log("media configuration rollback failed; retry configuration");
+            _want_controls(-1, -1);
             _start_controls_monitor();
             errno = saved_errno ? saved_errno : EIO;
             return -1;
         }
+        _want_controls(-1, -1);
         _start_controls_monitor();
         _config = next;
         return 0;
@@ -601,9 +668,13 @@ int APC_Media::get_thermal_gain(uint8_t *gain)
   }
   return result; }
 int APC_Media::set_thermal_gain(uint8_t gain)
-{ REQUIRE_IMPL; int result=_backend->set_thermal_gain(gain);
+{ REQUIRE_IMPL;
+  APC_LockGuard writer(_control_write_lock);
+  int result=_backend->set_thermal_gain(gain);
   if (!result) {
       APC_LockGuard guard(_controls_lock);
+      if (_want_gain>=0) _want_gain=gain;
+      if (_confirming) _gain_wait=8;
       _cached_gain=gain;
       _controls_generation++;
   }
@@ -617,9 +688,13 @@ int APC_Media::get_thermal_palette(uint8_t *palette)
   }
   return result; }
 int APC_Media::set_thermal_palette(uint8_t palette)
-{ REQUIRE_IMPL; int result=_backend->set_thermal_palette(palette);
+{ REQUIRE_IMPL;
+  APC_LockGuard writer(_control_write_lock);
+  int result=_backend->set_thermal_palette(palette);
   if (!result) {
       APC_LockGuard guard(_controls_lock);
+      if (_want_palette>=0) _want_palette=palette;
+      if (_confirming && !_palette_wait) _palette_wait=1;
       _cached_palette=palette;
       _controls_generation++;
   }

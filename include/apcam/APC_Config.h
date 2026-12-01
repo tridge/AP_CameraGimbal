@@ -145,6 +145,11 @@ private:
         {"medical", CA_PALETTE_MEDICAL}, {"black_hot", CA_PALETTE_BLACK_HOT},
         {"glory_hot", CA_PALETTE_GLORY_HOT},
     };
+#if APCAM_HAVE_THERMAL_GAIN
+    inline static constexpr ca_config_option gain_options[] = {
+        {"low", CA_THERMAL_GAIN_LOW}, {"high", CA_THERMAL_GAIN_HIGH},
+    };
+#endif
     inline static constexpr ca_config_option iso_options[] = {
         {"auto", CA_ISO_AUTO}, {"100", CA_ISO_100}, {"200", CA_ISO_200},
         {"400", CA_ISO_400}, {"800", CA_ISO_800}, {"1600", CA_ISO_1600},
@@ -264,6 +269,11 @@ private:
         {"thermal", "palette", Kind::Enum, offsetof(struct ca_config, thermal_palette),
          sizeof(((struct ca_config *)0)->thermal_palette), palette_options,
          sizeof(palette_options) / sizeof(palette_options[0]), 0, 0, "THERMAL_PALETTE"},
+#if APCAM_HAVE_THERMAL_GAIN
+        {"thermal", "gain", Kind::Enum, offsetof(struct ca_config, thermal_gain),
+         sizeof(((struct ca_config *)0)->thermal_gain), gain_options,
+         sizeof(gain_options) / sizeof(gain_options[0]), 0, 0, "THERMAL_GAIN"},
+#endif
         {"recording", "autorecord", Kind::Enum, offsetof(struct ca_config, autorecord),
          sizeof(((struct ca_config *)0)->autorecord), autorecord_options,
          sizeof(autorecord_options) / sizeof(autorecord_options[0]), 0, 0, "REC_AUTOSTART"},

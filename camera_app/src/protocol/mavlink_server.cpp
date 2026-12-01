@@ -2431,6 +2431,7 @@ static bool live_config_parameter(size_t index)
     if (strcmp(name, "VIDEO_META_FMT") == 0) return false;
     if (strcmp(name, "PHOTO_SCOPE") == 0) return true;
     if (strcmp(name, "THERMAL_PALETTE") == 0) return APCAM_HAVE_THERMAL;
+    if (strcmp(name, "THERMAL_GAIN") == 0) return APCAM_HAVE_THERMAL_GAIN;
     int camera_index = ca_camera_param_find(name);
     struct ca_camera_parameter p;
     return camera_index >= 0 && ca_camera_param_info((size_t)camera_index, &p) &&
@@ -2457,15 +2458,20 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
             (next->autorecord == CA_AUTORECORD_WHILE_ARMED &&
              server->have_vehicle_armed && server->vehicle_armed);
     }
-    if ((next->thermal_palette != previous.thermal_palette && APCAM_HAVE_THERMAL_PALETTE &&
-         ca_media_set_thermal_palette(server->media, next->thermal_palette) < 0) ||
+    // gain is handled as the palette is: set when the saved value changes
+    const bool set_palette = next->thermal_palette != previous.thermal_palette && APCAM_HAVE_THERMAL_PALETTE;
+    const bool palette_failed = set_palette && ca_media_set_thermal_palette(server->media, next->thermal_palette) < 0;
+    const bool set_gain = !palette_failed && next->thermal_gain != previous.thermal_gain && APCAM_HAVE_THERMAL_GAIN;
+    if (palette_failed ||
+        (set_gain && ca_media_set_thermal_gain(server->media, next->thermal_gain) < 0) ||
         (record != was_recording && ca_media_set_recording(server->media, record) < 0) ||
         (strcmp(next->timezone, previous.timezone) != 0 && APC_Timezone::apply(next->timezone) < 0)) {
         int saved_errno = errno;
         if (ca_media_recording(server->media) != was_recording)
             (void)ca_media_set_recording(server->media, was_recording);
-        if (next->thermal_palette != previous.thermal_palette && APCAM_HAVE_THERMAL_PALETTE)
+        if (set_palette)
             (void)ca_media_set_thermal_palette(server->media, previous.thermal_palette);
+        if (set_gain) (void)ca_media_set_thermal_gain(server->media, previous.thermal_gain);
         if (ca_media_configure(server->media, &previous) < 0)
             ca_log("configuration runtime rollback failed");
         errno = saved_errno;

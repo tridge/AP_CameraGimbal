@@ -71,6 +71,7 @@ int main(void)
 {
     struct ca_media *media;
     struct ca_media_config config = {};
+    config.settings.thermal_gain = CA_THERMAL_GAIN_HIGH;
     assert(ca_media_open(&media, &config) == 0);
     pthread_mutex_lock(&lock);
     while (!in_io) pthread_cond_wait(&wake, &lock);

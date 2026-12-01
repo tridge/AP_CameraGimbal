@@ -703,7 +703,7 @@ int APC_Media_SITL::init(const struct ca_media_config *config)
     atomic_store(&media->visible_hfov_deg,
                  APCAM_DEFAULT_RGB_LENS == CA_MEDIA_LENS_ZOOM ? ca_zoom_lens_hfov(1,1) : ca_lens1_hfov(media->zoom));
     media->lens = static_cast<enum ca_media_lens>(APCAM_DEFAULT_RGB_LENS);
-    media->thermal_gain = 1U;
+    media->thermal_gain = config->settings.thermal_gain;
     media->thermal_palette = config->settings.thermal_palette;
     media->capture_root = strdup(config->capture_root);
     if (media->capture_root == NULL) {

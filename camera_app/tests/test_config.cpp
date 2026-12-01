@@ -97,7 +97,7 @@ int main(int argc, char **argv)
                  "[uart]\nprotocol = mavlink\n"
                  "[mavlink]\nposition_targeting = false\ntracking_method = angle\n"
                  "system_id = 42\ntcp_port = 14600\nudp_port = 14601\n"
-                 "[thermal]\npalette = ironbow\n"
+                 "[thermal]\npalette = ironbow\ngain = low\n"
                  "[recording]\nautorecord = true\nresolution = 3840x2160\n"
                  "[stream.main]\nresolution = 3840x2160\ncodec = h265\n"
                  "[stream.sub]\nresolution = 1920x1080\ncodec = h264\n"
@@ -138,6 +138,7 @@ int main(int argc, char **argv)
     assert(config.mavlink_tcp_port == 14600U);
     assert(config.mavlink_udp_port == 14601U);
     assert(config.thermal_palette == CA_PALETTE_IRONBOW);
+    assert(!APCAM_HAVE_THERMAL_GAIN || config.thermal_gain == CA_THERMAL_GAIN_LOW);
     assert(config.autorecord == CA_AUTORECORD_ENABLED);
     assert(config.main_resolution == CA_VIDEO_2160P);
     assert(config.sub_resolution == CA_VIDEO_1080P);
@@ -158,7 +159,7 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.265") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 65U);
+    assert(ca_config_param_count() == 66U);
     const int recording_codec = ca_config_param_find("REC_CODEC");
     assert(ca_config_param_save(&config, path, recording_codec, CA_VIDEO_H264) == 0);
     assert(config.recording_codec == CA_VIDEO_H264 && config.main_codec == CA_VIDEO_H265);

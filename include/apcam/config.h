@@ -84,6 +84,12 @@ enum ca_thermal_palette {
     CA_PALETTE_GLORY_HOT = 11,
 };
 
+// Values follow the thermal module protocol.
+enum ca_thermal_gain {
+    CA_THERMAL_GAIN_LOW = 0,
+    CA_THERMAL_GAIN_HIGH = 1,
+};
+
 enum ca_iso_mode {
     CA_ISO_AUTO = 0,
     CA_ISO_100,
@@ -237,6 +243,7 @@ struct ca_config {
     enum ca_mount_orientation orientation;
     enum ca_uart_protocol uart_protocol;
     enum ca_thermal_palette thermal_palette;
+    enum ca_thermal_gain thermal_gain;
 #ifdef CAMERA_APP_ZT30_DEV
     unsigned thermal_hfov_cd; // 0: geometry disabled, otherwise horizontal FOV in 0.01 degrees.
 #endif
