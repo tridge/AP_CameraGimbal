@@ -135,6 +135,10 @@ a working update. Stock telnet and both SSH login methods worked after installat
 The C13 uses the stock Ethernet bridge `br0`. In **Parameters → Network**, set
 the primary address, optional secondary address and gateway as on the MT11.
 Leaving the addresses and gateway empty preserves the stock network setup.
+For a static network that needs DNS, provision `/oem/apcam-settings/resolv.conf`
+with the LAN resolver. The overlay boot hook uses it when the base OS has not
+supplied a resolver. Existing installations need the updated boot hook for this
+setting.
 
 C13 builds include optional NFSv4.0 media storage by default. Build with
 `make c13 NFS=0` to omit it. To enable the mount, enter a server URL such as
