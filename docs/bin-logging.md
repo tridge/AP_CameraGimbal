@@ -43,7 +43,7 @@ are not logged.
 | TDOT | Otsu score on the hottest 3,277 pixels for the same frame: class mean difference and empty separation in °C, hot class size, pixels in the best window |
 | TDOB | Detection report sent: object ID, flags (1 first, 2 lost), position, peak and gap °C, hot pixel count, image X/Y, image time (ms, monotonic) |
 | TDCF | Detection settings, on each change and every ten seconds while enabled |
-| TDST | Detection counters, 1 Hz while enabled: frames accepted, dropped busy, dropped by rate, scanned, unusable, results dropped or stale, detections not positioned for lack of a pose or field of view, detections whose line of sight found no ground (no ground height, above the horizon or out of range), reports queued, objects tracked, lost reports dropped because too many were waiting |
+| TDST | Detection counters, 1 Hz while enabled: frames accepted, dropped busy, dropped by rate, scanned, unusable or handed over too late to place (Bad counts each late sensor frame before `DET_RATE_HZ` filtering), results dropped or stale, detections not positioned for lack of a pose or field of view, detections whose line of sight found no ground (no ground height, above the horizon or out of range), reports queued, objects tracked, lost reports dropped because too many were waiting |
 | CAM | Photo operation outcome, scope, vehicle position and camera attitude |
 | VID | Recording transitions, outcome and recording path |
 | STAT | Queue depth, cumulative dropped records and storage errors |

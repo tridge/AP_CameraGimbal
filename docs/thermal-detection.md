@@ -57,7 +57,8 @@ weighted towards the latest fifty.
 - A lost object is remembered. When something is detected within `DET_RADIUS_M` of it again,
   minutes or hours later, it is the same object: it is reported under the ID it had, as an
   update without the first-report flag. With `DET_CONFIRM_MS` set it must be confirmed again
-  first.
+  first, by two detections after it was lost.
+- On the MT11 a frame handed over 500 ms or more after it was captured is not scanned.
 - Up to 8192 objects are remembered until the camera restarts, which takes about 1 MiB when
   full. Beyond that a new object takes the place of the lost object unseen longest, whose ID
   is then not used again.
