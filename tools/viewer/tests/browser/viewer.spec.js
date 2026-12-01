@@ -16,10 +16,28 @@ test('thermal review keeps raw values through palettes, rotation, playback and e
   page,
 }, testInfo) => {
   await start(page);
-  await openFile(page, fixture('thermal.mkv'), { chooser: true, kind: 'gray16' });
+  await openFile(page, fixture('thermal.mkv'), { chooser: true, kind: 'gray16', rotation: null });
   await waitIndexed(page);
   expect(await page.evaluate(() => window.fireViewer.state.frames.length)).toBe(12);
-  await expect(page.locator('#rotation')).toHaveValue('0'); // metadata says180; raw display is independent
+  // The default follows the recorded 180; the rest of the test uses raw display.
+  await expect(page.locator('#rotation')).toHaveValue('auto');
+  const rotation = () => page.evaluate(() => window.fireViewer.state.rotation);
+  expect(await rotation()).toBe(180);
+  // Each frame is followed: one recorded the other way up turns the display, and the pixel
+  // under a still pointer changes with it.
+  await pointAt(page, 20, 30);
+  await expect(page.locator('#hover-reading')).toContainText('Raw pixel 619, 481');
+  await page.evaluate(() => {
+    window.fireViewer.state.frames[1].thermalMetadata.rotation_deg = 0;
+  });
+  await seekNumber(page, 1);
+  expect(await rotation()).toBe(0);
+  await expect(page.locator('#hover-reading')).toContainText('Raw pixel 20, 30');
+  await seekNumber(page, 0);
+  expect(await rotation()).toBe(180);
+  await expect(page.locator('#hover-reading')).toContainText('Raw pixel 619, 481');
+  await page.locator('#rotation').selectOption('0');
+  expect(await page.evaluate(() => window.fireViewer.state.rotation)).toBe(0);
   await expect(page.locator('#telemetry-fields')).toContainText('2026-08-28 02:08:32.367 UTC');
   await expect(page.locator('#telemetry-fields')).toContainText('110.85');
   await pointAt(page, 20, 30);

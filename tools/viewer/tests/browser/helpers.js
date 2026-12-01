@@ -55,7 +55,7 @@ export async function start(page) {
 export async function openFile(
   page,
   file,
-  { chooser = false, kind = null, timeout = 60_000 } = {},
+  { chooser = false, kind = null, timeout = 60_000, rotation = '0' } = {},
 ) {
   if (chooser) {
     const choosing = page.waitForEvent('filechooser');
@@ -72,6 +72,8 @@ export async function openFile(
   );
   await expect(page.locator('#video-canvas')).toBeVisible();
   await expect(page.locator('#play')).toBeEnabled();
+  // Most tests address raw detector pixels, so show them unrotated.
+  if (rotation !== null) await page.locator('#rotation').selectOption(rotation);
 }
 
 export async function waitIndexed(page, timeout = 120_000) {

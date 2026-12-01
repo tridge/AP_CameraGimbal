@@ -41,6 +41,8 @@ import {
   sampleRange,
   thermalPeaks,
   rawPixel,
+  savedRotationMode,
+  displayRotation,
 } from './domain/thermal.js';
 
 document.querySelector('#app').innerHTML = layout();
@@ -84,6 +86,7 @@ const state = {
   offset: 0,
   anchors: [],
   rotation: 0,
+  rotationMode: 'auto', // 'auto' follows the recorded rotation, else 0 or 180
   fovOverride: null,
   indexed: false,
   indexPercent: 0,
@@ -433,6 +436,7 @@ function saveReview() {
       offset: state.offset,
       anchors: state.anchors,
       rotation: state.rotation,
+      rotationMode: state.rotationMode,
       fovOverride: state.fovOverride,
       timelineVersion: 2,
       timelineOrigin: state.origin,
@@ -715,8 +719,9 @@ async function openVideo(file, sourceUrl = null, live = null) {
     finite(saved.fovOverride) && saved.fovOverride > 0 && saved.fovOverride < 179
       ? saved.fovOverride
       : null;
-  state.rotation = saved.rotation === 180 ? 180 : 0;
-  $('rotation').value = String(state.rotation);
+  state.rotationMode = savedRotationMode(saved);
+  state.rotation = displayRotation(state.rotationMode, null);
+  $('rotation').value = String(state.rotationMode);
   $('offset').value = state.offset;
   renderFindings();
   status(live ? `Connecting to ${live.url.host}…` : `Opening ${file.name} locally…`);
@@ -942,6 +947,7 @@ function presentFrame() {
   state.pendingFrame = null;
   state.frame = frame;
   state.decoded = decoded;
+  setRotation(displayRotation(state.rotationMode, frame.thermalMetadata));
   state.number =
     state.frames[frame.id] === frame
       ? frame.id
@@ -1258,7 +1264,14 @@ function paint() {
     ctx.stroke();
     ctx.fillStyle = '#ffe66d';
     ctx.font = '12px sans-serif';
-    ctx.fillText(String(i + 1), p.x + 9, p.y - 5);
+    if (state.rotation === 180) {
+      // keep the label upright, up and to the right of the peak as displayed
+      ctx.save();
+      ctx.translate(p.x - 9, p.y + 5);
+      ctx.rotate(Math.PI);
+      ctx.fillText(String(i + 1), 0, 0);
+      ctx.restore();
+    } else ctx.fillText(String(i + 1), p.x + 9, p.y - 5);
   }
   if (state.cursor) {
     const p = state.cursor;
@@ -1366,6 +1379,19 @@ function updateTelemetry() {
   queueVideoInformation();
   if (state.cursor) inspectPixel(state.cursor);
   refreshLog();
+}
+// A hovered pixel stays under the still pointer when the display turns over; a pinned one is
+// a detector pixel and stays where it is.
+function setRotation(rotation) {
+  if (rotation === state.rotation) return;
+  state.rotation = rotation;
+  const d = state.decoded,
+    p = state.cursor;
+  if (!d || !p || p === state.pinned || !state.videoPointerInside) return;
+  if (p.x >= d.width || p.y >= d.height) return; // from a larger frame: cleared by the caller
+  state.cursor = { x: d.width - 1 - p.x, y: d.height - 1 - p.y };
+  $('pixel-x').value = state.cursor.x;
+  $('pixel-y').value = state.cursor.y;
 }
 function displayPoint(event) {
   const d = state.decoded;
@@ -1996,8 +2022,10 @@ for (const id of ['palette', 'stretch', 'stretch-low', 'stretch-high', 'display-
   else $(id).onchange = update;
 }
 $('rotation').onchange = (e) => {
-  state.rotation = Number(e.target.value);
+  state.rotationMode = e.target.value === 'auto' ? 'auto' : Number(e.target.value);
+  setRotation(displayRotation(state.rotationMode, state.frame?.thermalMetadata));
   saveReview();
+  if (state.cursor) inspectPixel(state.cursor);
   paint();
 };
 // Selects a pixel until another is chosen; the pointer passing over the video does not change it.

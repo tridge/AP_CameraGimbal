@@ -203,8 +203,10 @@ Raw thermal review is substantially faster and retains exact sensor values.
    calibration, raw-orientation hypothesis, pose, terrain and clock provenance.
    Add notes and export JSON/GeoJSON. Unmapped observations are retained.
 
-The projection uses raw sensor orientation 0. Display rotation 0/180° changes
-only presentation and pointer conversion. Existing metadata rotation is retained
+The projection uses raw sensor orientation 0. Display rotation changes
+only presentation and pointer conversion. **As recorded**, the default, follows
+each raw thermal frame's recorded `rotation_deg`, so a camera mounted inverted
+is shown upright; **Raw 0°** and **Rotate 180°** override it. Existing metadata rotation is retained
 in findings; it does not silently change the projection hypothesis. Field FOV,
 boresight, timing and elevation calibration still determine ground accuracy.
 A horizontal FOV override is available in Settings and is recorded in findings.
