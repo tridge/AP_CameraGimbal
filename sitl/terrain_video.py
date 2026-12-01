@@ -675,6 +675,8 @@ def main():
     else:
         from thermal_replay import ThermalReplay
     replay = ThermalReplay.from_environment()
+    if replay is not None and not terrain_mode:
+        replay.show(scene)
     # as on MT11, thermal routed to video1 uses the main encoder and its codec
     swap_thermal = Encoder(sizes[1], args.fps, args.codec1) if args.codec1 != args.codec2 else encoders[1]
     try:
@@ -686,6 +688,7 @@ def main():
                 ThreadPoolExecutor(max_workers=4, thread_name_prefix='video-encode') as pool:
             count, started = 0, time.monotonic()
             timings = []
+            presentation_origin = None
             previous_swap = None
             previous_recording = False
             while True:
@@ -696,12 +699,23 @@ def main():
                     raise ValueError('oversized pose request')
                 frame_started = time.monotonic()
                 record = json.loads(line)
+                if isinstance(replay, ThermalReplay) and presentation_origin is None:
+                    # SITL assigns PTS from its monotonic presentation deadline. The first
+                    # request gives the origin before later requests fill the queue.
+                    presentation_origin = frame_started + record['prediction_ms'] / 1000 - record['pts90k'] / 90000
                 # The extra RGB encoding is needed when MT11 routes visible
                 # video to the substream. Keep the RGB recording at main size.
                 visible_sub = record['thermal'][1] and record.get('swap', False)
+                # before the scene is drawn, so the thermal stream shows the frame served with it
+                recorded = replay.frame() if record.get('raw_thermal') and replay is not None else None
                 record['fov'].extend([record['fov'][0], record['fov'][0], record['fov'][1]])
                 record['thermal'].extend([False, False, record['thermal'][1]])
-                valid = scene.update(record)
+                try:
+                    valid = scene.update(record)
+                except Exception as error:
+                    if replay is not None:
+                        replay.failed(error)
+                    raise
                 force_key = record.get('swap') != previous_swap
                 previous_swap = record.get('swap')
                 active = [True, True, visible_sub, bool(record.get('recording')),
@@ -757,7 +771,6 @@ def main():
                                  tracking_pixels.tobytes())
                 if record.get('raw_thermal') and replay is not None:
                     # zero sizes: no recorded frame is due yet, or the recording has ended
-                    recorded = replay.frame()
                     if recorded is None:
                         sock.sendall(struct.pack('!II', 0, 0))
                     else:
@@ -784,6 +797,8 @@ def main():
                     if not ok:
                         raise RuntimeError('SITL photo encoding failed')
                     sock.sendall(struct.pack('!I', jpeg.size) + jpeg.tobytes())
+                if recorded is not None and presentation_origin is not None:
+                    replay.publish_clock(presentation_origin + record['pts90k'] / 90000)
                 previous_recording = active[3]
                 timings.append((time.monotonic() - frame_started) * 1000)
                 count += 1
