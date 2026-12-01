@@ -652,11 +652,19 @@ build/c13/c13-thermal-frame: camera_app/src/backends/c13/thermal_frame.c tools/d
 	@mkdir -p $(@D)
 	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -idirafter $(C13_PNG_HEADERS) -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
 
+NFS ?= 1
+ifeq ($(NFS),1)
+C13_WEB_BINARY := build/c13-web-nfs
+else ifeq ($(NFS),0)
+C13_WEB_BINARY := c13-web
+else
+C13_WEB_BINARY = $(error NFS must be 0 or 1)
+endif
 .PHONY: c13-web
 c13-web: _generated | c13-toolchain-check
-	$(MAKE) -C web c13-web CROSS_COMPILE="$(if $(findstring /,$(C13_UCLIBC_PREFIX)),$(abspath $(C13_UCLIBC_PREFIX)),$(C13_UCLIBC_PREFIX))"
+	$(MAKE) -C web $(C13_WEB_BINARY) CROSS_COMPILE="$(if $(findstring /,$(C13_UCLIBC_PREFIX)),$(abspath $(C13_UCLIBC_PREFIX)),$(C13_UCLIBC_PREFIX))"
 	mkdir -p build/c13
-	cp web/c13-web build/c13/
+	cp web/$(C13_WEB_BINARY) build/c13/c13-web
 
 # Native camera-app uses the same Rockit SONAME as the installed camera runtime.
 .PHONY: c13-camera-app

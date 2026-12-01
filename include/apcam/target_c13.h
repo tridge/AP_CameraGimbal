@@ -1,7 +1,10 @@
 #ifndef APCAM_TARGET_C13_H
 #define APCAM_TARGET_C13_H
-#define APCAM_MEDIA_ROOT "/mnt/sdcard"
-#define APCAM_LOG_ROOT "/mnt/sdcard/logs"
+// The booted web service selects this link once, before media writes are allowed.
+#define APCAM_MEDIA_ROOT "/run/apcam/media"
+#define APCAM_LOG_ROOT "/run/apcam/media/logs"
+#define C13_SD_ROOT "/mnt/sdcard"
+#define C13_NFS_ROOT "/run/c13-nfs-media"
 #define APCAM_NAME "c13"
 #define APCAM_PRODUCT_NAME "C13"
 #define APCAM_MODEL_NAME "SkyDroid C13"
@@ -115,7 +118,7 @@
 #define APP_REQUEST_PATH "/tmp/camera-app.request"
 #define APP_REQUEST_LOCK_PATH "/tmp/camera-app.request.lock"
 #define APP_STARTED_PATH "/tmp/camera-app.started"
-#define MEDIA_ROOT "/mnt/sdcard"
+#define MEDIA_ROOT APCAM_MEDIA_ROOT
 #define CAPTURE_ROOT MEDIA_ROOT "/DCIM/capture"
 #define WEBROOT_PATH APP_DIR "/webroot"
 #define WEB_PATH APP_DIR "/c13-web"

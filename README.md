@@ -136,6 +136,16 @@ The C13 uses the stock Ethernet bridge `br0`. In **Parameters → Network**, set
 the primary address, optional secondary address and gateway as on the MT11.
 Leaving the addresses and gateway empty preserves the stock network setup.
 
+C13 builds include optional NFSv4.0 media storage by default. Build with
+`make c13 NFS=0` to omit it. To enable the mount, enter a server URL such as
+`nfs://192.168.1.10/media` in **Parameters → Network → NFS server URL**, save,
+and reboot the camera. Use a trailing slash for the server's NFSv4 root export.
+With an empty URL, the camera uses microSD. A configured URL selects NFS
+for media even with a card inserted. The card remains mounted at its stock path.
+If the server starts later, the camera waits in the background until the export
+accepts writes. Automatic recording then starts if enabled. Clear the URL and
+reboot to return to microSD.
+
 ## Release packages
 
 Build the hardware installation packages with:

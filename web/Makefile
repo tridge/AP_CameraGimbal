@@ -280,5 +280,6 @@ rpi-web-test: $(RPI_HOST_CHECK)
 	node tests/test_upload_service_ui.js webroot/parameters.js
 
 # C13 uses the factory uClibc runtime and the shared webroot.
-c13-web: mt11-web.cpp c13/upgrade.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) z1mini_mavlink.h ../camera_app/build/mavlink/all/include/all/mavlink.h Makefile
+build/c13-web-nfs: override WEB_CXXFLAGS += -DAPCAM_HAVE_NFS=1
+c13-web build/c13-web-nfs: mt11-web.cpp c13/nfs.h c13/upgrade.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) z1mini_mavlink.h ../camera_app/build/mavlink/all/include/all/mavlink.h Makefile
 	$(CXX) $(WEB_CXXFLAGS) -Os -DAPCAM_TARGET=APCAM_TARGET_C13 -I../include -isystem ../camera_app/build/mavlink/all/include -s -o $@ $< -lm

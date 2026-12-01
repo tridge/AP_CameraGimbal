@@ -617,7 +617,8 @@ int APC_CameraApp::run(int argc, char **argv)
     _manual.media = _media;
     if (ca_manual_control_open(&_manual,_backend,_mavlink_server)<0)
         ca_log("web manual control unavailable: %s",strerror(errno));
-#if defined(CAMERA_APP_ZT30_DEV) || (APCAM_TARGET == APCAM_TARGET_C11 && !defined(CAMERA_APP_SITL))
+#if defined(CAMERA_APP_ZT30_DEV) || APCAM_TARGET == APCAM_TARGET_C13 || \
+    (APCAM_TARGET == APCAM_TARGET_C11 && !defined(CAMERA_APP_SITL))
     // Media (and the SD card) can come up after startup; retry rather than give up.
     if (app_config.autorecord == CA_AUTORECORD_ENABLED) ca_media_defer_autorecord(_media);
 #else

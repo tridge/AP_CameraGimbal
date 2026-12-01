@@ -9,6 +9,7 @@
 #include <thread>
 #include "camera_app/log.h"
 #include "camera_app/binlog.h"
+#include "camera_app/directories.h"
 #include "camera_app/metadata.h"
 #include <string.h>
 #include <stdio.h>
@@ -491,6 +492,15 @@ void APC_Media::periodic(uint64_t now_ms)
     if (set_recording(true)==0) return;
     // Only startup readiness and temporary resource contention are retried.
     // Explicit start/stop calls clear this pending request in set_recording().
+#if APCAM_TARGET == APCAM_TARGET_C13
+    // An SD card or network export can arrive long after the camera is ready.
+    if (errno == ENODEV) {
+        _autorecord_pending = true;
+        _autorecord_next = now_ms + 5000;
+        _autorecord_deadline = 0;
+        return;
+    }
+#endif
     if (errno==ENODATA || errno==EAGAIN || errno==EBUSY || errno==ENODEV) _autorecord_pending=true;
     else ca_log("automatic recording could not start: %s",strerror(errno));
 }
@@ -499,16 +509,23 @@ int APC_Media::set_recording(bool active)
     _autorecord_pending=false;
     REQUIRE_IMPL;
     bool previous=_backend->recording();
-#if APCAM_TARGET == APCAM_TARGET_C13
-    // Finalizing both MP4 files can block the loop that expires gimbal rates.
-    // A gimbal link fault must not keep the files open.
-    if (previous && !active && _photo_prepare && _photo_prepare(_photo_opaque) < 0)
-        ca_log("gimbal stop before recording stop failed: %s", strerror(errno));
-#endif
     struct ca_log_vid r={.time_us=ca_binlog_time_us(),.active=active};
     const char *path=_backend->recording_path();
     if (path) snprintf(r.path,sizeof(r.path),"%s",path);
-    r.result=_backend->set_recording(active);
+    r.result = [&]() {
+#if APCAM_TARGET == APCAM_TARGET_C13
+        if (active && !previous) {
+            // Leave manual motion alone while autorecord waits for streams or storage.
+            if (!ready()) { errno = ENODATA; return -1; }
+            if (ca_c13_media_unmounted(_config.record_root)) { errno = ENODEV; return -1; }
+            if (_photo_prepare && _photo_prepare(_photo_opaque) < 0) return -1;
+        }
+        // A gimbal link fault must not keep the files open.
+        if (previous && !active && _photo_prepare && _photo_prepare(_photo_opaque) < 0)
+            ca_log("gimbal stop before recording stop failed: %s", strerror(errno));
+#endif
+        return _backend->set_recording(active);
+    }();
     int saved_errno=errno;
     if (active) {
         path=_backend->recording_path();

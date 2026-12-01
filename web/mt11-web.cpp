@@ -852,6 +852,9 @@ static const struct parameter replacement_parameters[] = {
      PARAM_TEXT, 0, 31, 1, NULL, 0},
     {"network_secondary_address", "network", "secondary_address", S_P_NETWORK_ADDRESS, S_H_NETWORK_ADDRESS,
      PARAM_TEXT, 0, 31, 1, NULL, 0},
+#if APCAM_HAVE_NFS
+    {"network_nfs_url", "network", "nfs_url", S_P_NFS_URL, S_H_NFS_URL, PARAM_TEXT, 0, 159, 1, NULL, 0},
+#endif
     {"network_gateway", "network", "gateway", S_P_NETWORK_GATEWAY, S_H_NETWORK_GATEWAY,
      PARAM_TEXT, 0, 15, 1, NULL, 0},
 #if APCAM_HAVE_VPN
@@ -1014,7 +1017,11 @@ static const char *replacement_defaults[] = {
 #if APCAM_HAVE_RAW_THERMAL
     "0", "Raw Thermal (16-bit)",
 #endif
-    "", "false", "false", "false", APCAM_DEFAULT_NETWORK_INTERFACE, "", "", "",
+    "", "false", "false", "false", APCAM_DEFAULT_NETWORK_INTERFACE, "", "",
+#if APCAM_HAVE_NFS
+    "",
+#endif
+    "",
 #if APCAM_HAVE_VPN
     "false", "zerotier", "",
 #endif
@@ -2015,7 +2022,8 @@ static bool span_equal(const char *start, const char *end, const char *text)
 #endif
 
 static bool ini_get_value(const char *config, const char *wanted_section,
-                          const char *wanted_key, char *output, size_t output_size)
+                          const char *wanted_key, char *output, size_t output_size,
+                          bool *too_long = nullptr)
 {
     const char *p = config;
     char section[80] = "";
@@ -2059,7 +2067,10 @@ static bool ini_get_value(const char *config, const char *wanted_section,
                             trim_span(&value_start, &value_end);
                     }
                     length = (size_t)(value_end - value_start);
-                    if (length >= output_size) return false;
+                    if (length >= output_size) {
+                        if (too_long) *too_long = true;
+                        return false;
+                    }
                     memcpy(output, value_start, length);
                     output[length] = '\0';
                     return true;
@@ -2323,6 +2334,19 @@ static bool valid_lut_value(const char *text)
     return true;
 }
 
+#if APCAM_TARGET == APCAM_TARGET_C13
+static bool select_c13_media(const char *root)
+{
+    if (!symlink(root, MEDIA_ROOT)) return true;
+    char current[PATH_MAX];
+    ssize_t n = readlink(MEDIA_ROOT, current, sizeof(current));
+    return n == (ssize_t)strlen(root) && !memcmp(current, root, n);
+}
+#endif
+#if APCAM_HAVE_NFS
+#include "c13/nfs.h"
+#endif
+
 static bool valid_text_parameter(const struct parameter *parameter,
                                  const char *text)
 {
@@ -2337,6 +2361,13 @@ static bool valid_text_parameter(const struct parameter *parameter,
             return length && strspn(text, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == length;
         if (!strcmp(parameter->key, "vpn_network_id")) return apcam_vpn_network_id_valid(text);
         if (!length) return true;
+#if APCAM_HAVE_NFS
+        if (!strcmp(parameter->key, "nfs_url")) {
+            char host[160];
+            const char *path;
+            return parse_nfs_url(text, host, &path);
+        }
+#endif
         if (!strcmp(parameter->key, "gateway")) return apcam_ipv4_host(text, &address);
         if (!strncmp(parameter->key, "video", 5) && !strcmp(parameter->key + 6, "_uri"))
             return apcam_video_uri_valid(text);
@@ -3969,7 +4000,9 @@ static bool local_capture(unsigned action, char *error, size_t error_size)
     if (!send_local_command(packet, reply, error, error_size)) return false;
     if (!reply.result) return true;
 #if APCAM_TARGET == APCAM_TARGET_C13
-    if (reply.result == -ENODEV) snprintf(error, error_size, T(S_E_FW_MICROSD), strerror(ENODEV));
+    char media[PATH_MAX];
+    const bool nfs = realpath(MEDIA_ROOT, media) && !strcmp(media, C13_NFS_ROOT);
+    if (reply.result == -ENODEV && !nfs) snprintf(error, error_size, T(S_E_FW_MICROSD), strerror(ENODEV));
     else snprintf(error, error_size, "%s", strerror(-reply.result));
 #else
     snprintf(error, error_size, "%s", T(S_E_CAPTURE_FAILED));
@@ -4533,7 +4566,9 @@ static void append_filesystem_status(APC_StringBuffer *page,
     char used[32];
     char total[32];
     unsigned percent = 0;
-    bool mounted = !WEB_MEDIA_IS_MOUNT || strcmp(path, MEDIA_ROOT) != 0 || is_mounted(path);
+    char resolved[PATH_MAX];
+    bool mounted = !WEB_MEDIA_IS_MOUNT || strcmp(path, MEDIA_ROOT) != 0 ||
+        (realpath(path, resolved) && is_mounted(resolved));
 
     snprintf(used, sizeof(used), "%s", T(S_UNAVAILABLE));
     snprintf(total, sizeof(total), "%s", T(S_UNAVAILABLE));
@@ -5053,7 +5088,7 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
     if (strcmp(parameter->section, "support_proxy") == 0 ||
         (strcmp(parameter->section, "network") == 0 && strcmp(parameter->key, "capture") != 0 &&
          strcmp(parameter->key, "video1_uri") != 0 && strcmp(parameter->key, "video2_uri") != 0 &&
-         strcmp(parameter->key, "video3_uri") != 0) ||
+         strcmp(parameter->key, "video3_uri") != 0 && strcmp(parameter->key, "nfs_url") != 0) ||
         strcmp(parameter->form_name, "orientation") == 0 ||
         strcmp(parameter->form_name, "uart_protocol") == 0 ||
         strcmp(parameter->form_name, "mavlink_system_id") == 0 ||
@@ -5266,7 +5301,13 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
     append_filesystem_status(&page, T(S_STORAGE_SETTINGS), SETTINGS_STORAGE_PATH);
 #endif
 #if WEB_MEDIA_IS_MOUNT
+#if APCAM_HAVE_NFS
+    char selected_media[PATH_MAX];
+    const bool nfs = realpath(MEDIA_ROOT, selected_media) && !strcmp(selected_media, C13_NFS_ROOT);
+    append_filesystem_status(&page, nfs ? "NFS" : T(S_STORAGE_MICROSD), MEDIA_ROOT);
+#else
     append_filesystem_status(&page, T(S_STORAGE_MICROSD), MEDIA_ROOT);
+#endif
 #else
     append_filesystem_status(&page, T(S_STORAGE_RECORDINGS), MEDIA_ROOT);
 #endif
@@ -8735,6 +8776,11 @@ int main(int argc, char **argv)
     signal(SIGCHLD, SIG_IGN);
     signal(SIGTERM, handle_signal);
     signal(SIGINT, handle_signal);
+#if APCAM_HAVE_NFS
+    start_nfs_media();
+#elif APCAM_TARGET == APCAM_TARGET_C13
+    select_c13_media(C13_SD_ROOT);
+#endif
     listen_fd = create_listener(port);
     if (listen_fd < 0) {
         perror("Cannot listen");
