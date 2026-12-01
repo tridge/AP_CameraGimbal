@@ -39,7 +39,7 @@ EXPECTED = {
     "SURV_DWELL_MS", "SURV_SETTLE_MS", "SURV_ERROR_CD", "SURV_RATE_CD", "SURV_TERR_MS",
     "SURV_TERR_M", "SURV_TERR_TOL", "SURV_MIN_SPEED", "SURV_TURN_DEG", "SURV_AIM",
     "LOG_DISARMED", "OSD_CROSS", "OSD_THERMAL_FOV", "OSD_RECORD",
-    "PHOTO_SCOPE", "MOUNT_ORIENT", "UART_PROTOCOL", "THERMAL_PALETTE",
+    "PHOTO_SCOPE", "MOUNT_ORIENT", "UART_PROTOCOL", "THERMAL_PALETTE", "THERMAL_GAIN",
     "RAW_STREAM_FPS", "RAW_RECORD_FPS",
     "DET_ENABLE", "DET_GAP", "DET_ALLOW", "DET_RATE_HZ", "DET_CONFIRM_MS", "DET_LOST_MS", "DET_RADIUS_M", "DET_LOG",
     "REC_AUTOSTART", "REC_CODEC", "REC_RESOLUTION", "VIDEO_META_FMT", "VIDEO_MAIN_RES", "VIDEO_MAIN_CODEC",
@@ -113,6 +113,15 @@ def write(link, name, value, system=42, param_type=M.MAV_PARAM_TYPE_REAL32):
     assert response.get_srcSystem() == system
     assert response.get_srcComponent() == CAMERA
     return response.param_value
+
+
+def read_live_gain(link, system=42):
+    from MAVProxy.modules.mavproxy_camera.definition import decode_value
+
+    link.mav.param_ext_request_read_send(system, CAMERA, b"CAM_THERM_GAIN", -1)
+    response = receive(link, "PARAM_EXT_VALUE", lambda m: m.param_id == "CAM_THERM_GAIN")
+    assert response.param_type == M.MAV_PARAM_EXT_TYPE_INT32
+    return decode_value(response)
 
 
 def check_recording_codec(link, directory, rtsp_port):
@@ -225,7 +234,8 @@ def main():
     parser.add_argument("--output", type=pathlib.Path)
     args = parser.parse_args()
     if args.backend != "mt11":
-        EXPECTED.difference_update({"REC_CODEC", "OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT"})
+        EXPECTED.difference_update({"REC_CODEC", "OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT",
+                                    "THERMAL_GAIN"})
         EXPECTED.difference_update({name for name in EXPECTED if name.startswith("DET_")})
     repo = pathlib.Path(__file__).resolve().parents[1]
     build = (args.build or repo / "build" / ("sitl" if args.backend == "mt11" else "a8-sitl")).resolve()
@@ -313,14 +323,20 @@ def main():
                 assert link.recv_match(type="PARAM_VALUE", blocking=True, timeout=0.2) is None
             for name, invalid in (("IMG_BRIGHTNESS", 101), ("IMG_BRIGHTNESS", 1.5),
                                   ("IMG_BRIGHTNESS", float("nan")), ("IMG_BRIGHTNESS", float("inf")),
-                                  ("REC_AUTOSTART", 3), ("THERMAL_PALETTE", 1),
+                                  ("REC_AUTOSTART", 3), ("THERMAL_PALETTE", 1), ("THERMAL_GAIN", 2),
                                   ("MAV_SYSID", -1), ("MAV_SYSID", 256),
                                   ("MAV_CAM_COMP_ID", 99), ("MAV_CAM_COMP_ID", 106),
                                   ("MAV_CAM_COMP_ID", 100.5)):
+                if name not in EXPECTED:
+                    continue
                 original = read(link, name).param_value
                 before = config.read_bytes()
                 assert write(link, name, invalid) == original
                 assert config.read_bytes() == before
+            if args.backend == "mt11":
+                assert read_live_gain(link) == 1
+                assert write(link, "THERMAL_GAIN", 0) == 0
+                assert read_live_gain(link) == 0
             assert write(link, "IMG_BRIGHTNESS", 70, param_type=M.MAV_PARAM_TYPE_UINT8) == 50
             assert write(link, "REC_AUTOSTART", 2) == 2
             assert read(link, "REC_AUTOSTART").param_value == 2
@@ -353,6 +369,9 @@ def main():
             camera = start_camera()
             link = connect(endpoint)
             check_identity(link, 77)  # fixed ID is usable without a flight controller
+            if args.backend == "mt11":
+                assert read(link, "THERMAL_GAIN", system=77).param_value == 0
+                assert read_live_gain(link, system=77) == 0
             assert read(link, "MAV_SYSID", system=77).param_value == 77
             assert read(link, "IMG_BRIGHTNESS", system=77).param_value == 63
             assert read(link, "IMG_EXPOSURE", system=77).param_value == -4
