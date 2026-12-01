@@ -620,6 +620,11 @@ static const struct option palette_options[] = {
     {"medical", S_OPT_PAL_MEDICAL}, {"black_hot", S_OPT_PAL_BLACK_HOT},
     {"glory_hot", S_OPT_PAL_GLORY_HOT},
 };
+#if APCAM_HAVE_THERMAL_GAIN
+static const struct option gain_options[] = {
+    {"low", S_OPT_GAIN_LOW}, {"high", S_OPT_GAIN_HIGH},
+};
+#endif
 static const struct option replacement_iso_options[] = {
     {"auto", S_OPT_AUTO}, {"100", S_OPT_ISO_100}, {"200", S_OPT_ISO_200},
     {"400", S_OPT_ISO_400}, {"800", S_OPT_ISO_800}, {"1600", S_OPT_ISO_1600},
@@ -718,6 +723,11 @@ static const struct parameter replacement_parameters[] = {
     {"thermal_palette", "thermal", "palette", S_P_THERMAL_PALETTE, S_H_THERMAL_PALETTE,
      PARAM_ENUM, 0, 0, 0, palette_options,
      sizeof(palette_options) / sizeof(palette_options[0])},
+#if APCAM_HAVE_THERMAL_GAIN
+    {"thermal_gain", "thermal", "gain", S_P_THERMAL_GAIN, S_H_THERMAL_GAIN,
+     PARAM_ENUM, 0, 0, 0, gain_options,
+     sizeof(gain_options) / sizeof(gain_options[0])},
+#endif
 #if APCAM_HAVE_RAW_THERMAL
     {"raw_stream_fps", "thermal", "stream_fps", S_P_RAW_STREAM_FPS, S_H_RAW_STREAM_FPS,
      PARAM_INTEGER, 1, 25, 1, NULL, 0},
@@ -927,6 +937,9 @@ static const char *replacement_defaults[] = {
     "2420",
 #endif
     "white_hot",
+#if APCAM_HAVE_THERMAL_GAIN
+    "high",
+#endif
 #if APCAM_HAVE_RAW_THERMAL
     "5", "5",
 #endif

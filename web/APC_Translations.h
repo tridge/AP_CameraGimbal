@@ -123,6 +123,8 @@ enum string_id {
     S_OPT_PAL_MEDICAL,
     S_OPT_PAL_BLACK_HOT,
     S_OPT_PAL_GLORY_HOT,
+    S_OPT_GAIN_LOW,
+    S_OPT_GAIN_HIGH,
     S_P_BRIGHTNESS,
     S_P_SATURATION,
     S_P_CONTRAST,
@@ -177,6 +179,8 @@ enum string_id {
     S_H_POSITION_TARGETING,
     S_P_THERMAL_PALETTE,
     S_H_THERMAL_PALETTE,
+    S_P_THERMAL_GAIN,
+    S_H_THERMAL_GAIN,
     S_PARAMS_SURVEY,
     S_SURV_PATTERN,
     S_SURV_PATTERN_HELP,
@@ -799,6 +803,8 @@ static constexpr Translations translations = [] {
     result[S_OPT_PAL_MEDICAL] = {"Medical", "医疗", "メディカル"};
     result[S_OPT_PAL_BLACK_HOT] = {"Black hot", "黑热", "ブラックホット"};
     result[S_OPT_PAL_GLORY_HOT] = {"Glory hot", "辉光", "グローリーホット"};
+    result[S_OPT_GAIN_LOW] = {"Low gain", "低增益", "低ゲイン"};
+    result[S_OPT_GAIN_HIGH] = {"High gain (default)", "高增益（默认）", "高ゲイン（既定）"};
     result[S_P_BRIGHTNESS] = {"Brightness", "亮度", "明るさ"};
     result[S_P_SATURATION] = {"Saturation", "饱和度", "彩度"};
     result[S_P_CONTRAST] = {"Contrast", "对比度", "コントラスト"};
@@ -895,6 +901,8 @@ static constexpr Translations translations = [] {
     result[S_H_POSITION_TARGETING] = {"When enabled, advertise and handle geographic ROI targets in the camera. Disable to make ArduPilot calculate and send angle targets. Changes apply when saved; the updated capability is advertised to the flight controller.", "启用时，由相机宣告并处理地理 ROI 目标。禁用时，由 ArduPilot 计算并发送角度目标。保存后生效。", "有効にすると、カメラが地理 ROI ターゲットを通知して処理します。無効にすると、ArduPilot が角度ターゲットを計算して送信します。保存時に反映します。"};
     result[S_P_THERMAL_PALETTE] = {"Thermal palette", "热成像调色板", "サーマルパレット"};
     result[S_H_THERMAL_PALETTE] = {"Pseudo-colour palette applied by the thermal module to video and still images.", "热成像模块应用于视频和照片的伪彩调色板。", "サーマルモジュールが映像と静止画に適用する疑似カラーパレット。"};
+    result[S_P_THERMAL_GAIN] = {"Thermal gain", "热成像增益", "サーマルゲイン"};
+    result[S_H_THERMAL_GAIN] = {"High gain gives the most sensitivity for ordinary scenes. Low gain covers hotter scenes with less sensitivity.", "高增益对普通场景灵敏度最高。低增益可覆盖更高温的场景，但灵敏度较低。", "高ゲインは通常のシーンで最も高感度です。低ゲインはより高温のシーンに対応しますが、感度は下がります。"};
     result[S_PARAMS_SURVEY] = {"Survey", "Survey", "Survey"};
     result[S_SURV_PATTERN] = {"Survey pattern", "Survey pattern", "Survey pattern"};
     result[S_SURV_PATTERN_HELP] = {"Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid."};
