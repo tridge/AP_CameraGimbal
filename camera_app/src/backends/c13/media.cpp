@@ -25,19 +25,6 @@ constexpr unsigned fps = 30;
 constexpr unsigned widths[] = {1280, 640}, heights[] = {720, 512};
 int unsupported() { errno = ENOTSUP; return -1; }
 
-bool writable_root(const char *path)
-{
-    if (!path) return false;
-    if (!strncmp(path, "/mnt/sdcard/", 12)) {
-        struct stat card{}, parent{};
-        if (stat("/mnt/sdcard", &card) || stat("/mnt", &parent) || card.st_dev == parent.st_dev) {
-            errno = ENODEV;
-            return false;
-        }
-    }
-    return ca_mkdir_p_mounted(path, 0755) == 0;
-}
-
 // Rockchip's controller consumes ISP statistics and submits the next frame's
 // exposure, white balance and colour parameters. Start it before STREAMON.
 class RgbIsp {
@@ -133,7 +120,8 @@ public:
     bool ready() const override { return running && streams[0].healthy && streams[1].healthy; }
     int capture_photo(ca_photo_scope scope) override
     {
-        if (!running || !writable_root(config.capture_root)) return -1;
+        if (!running) { errno = ENODATA; return -1; }
+        if (ca_mkdir_p_mounted(config.capture_root, 0755) < 0) return -1;
         timespec t{};
         clock_gettime(CLOCK_REALTIME, &t);
         for (unsigned i = (scope == CA_PHOTO_SCOPE_THERMAL); i < 2; ++i) {
@@ -153,7 +141,8 @@ public:
         std::lock_guard<std::mutex> lock(record_mutex);
         if (!on) return close_recorders();
         if (streams[0].writer) return 0;
-        if (!ready() || !writable_root(config.record_root)) return -1;
+        if (!ready()) { errno = ENODATA; return -1; }
+        if (ca_mkdir_p_mounted(config.record_root, 0755) < 0) return -1;
         timespec t{};
         clock_gettime(CLOCK_REALTIME, &t);
         for (unsigned i = 0; i < 2; ++i) {

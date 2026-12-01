@@ -446,6 +446,9 @@ enum string_id {
     S_H_NETWORK_ADDRESS,
     S_P_NETWORK_GATEWAY,
     S_H_NETWORK_GATEWAY,
+#if APCAM_HAVE_NFS
+    S_P_NFS_URL, S_H_NFS_URL,
+#endif
     S_STATUS_FIRMWARE_VERSION,
     S_STATUS_CAMERA_APP,
     S_STATUS_PID_RSS,
@@ -1265,6 +1268,10 @@ static constexpr Translations translations = [] {
     result[S_P_NETWORK_ADDRESS] = {"Secondary IPv4 address/prefix", "附加 IPv4 地址/前缀", "追加 IPv4 アドレス/プレフィックス"};
     result[S_H_NETWORK_ADDRESS] = {"Optional second address, for example 192.168.20.25/24. Leave blank to remove the secondary address previously set here.", "可选次地址，例如 192.168.20.25/24。留空删除先前在此设置的次地址。", "任意のセカンダリアドレス（例：192.168.20.25/24）。空欄にすると以前ここで設定したアドレスを削除します。"};
     result[S_P_NETWORK_GATEWAY] = {"Default gateway", "默认网关", "デフォルトゲートウェイ"};
+#if APCAM_HAVE_NFS
+    result[S_P_NFS_URL] = {"NFS server URL", "NFS 服务器 URL", "NFS サーバー URL"};
+    result[S_H_NFS_URL] = {"NFSv4 media export, e.g. nfs://192.168.1.10/media. Leave blank to disable. Reboot the camera after saving.", "NFSv4 存储路径，例如 nfs://192.168.1.10/media。留空禁用。保存后重启相机。", "NFSv4 の保存先（例 nfs://192.168.1.10/media）。空欄で無効。保存後にカメラを再起動してください。"};
+#endif
     result[S_H_NETWORK_GATEWAY] = {"Optional IPv4 gateway, independent of SupportProxy. Leave blank to remove the gateway previously set here.", "可选 IPv4 网关，独立于 SupportProxy。留空删除先前在此设置的网关。", "任意の IPv4 ゲートウェイ。SupportProxy とは独立しています。空欄にすると以前ここで設定したゲートウェイを削除します。"};
     result[S_STATUS_FIRMWARE_VERSION] = {"Firmware version", "固件版本", "ファームウェアバージョン"};
     result[S_STATUS_CAMERA_APP] = {"Camera app", "相机应用", "カメラアプリ"};
@@ -1340,7 +1347,11 @@ static constexpr Translations translations = [] {
     result[S_SENSORS_RECENT] = {"Recent photos", "最近的照片", "最近の写真"};
     result[S_SENSORS_NO_PHOTOS] = {"No JPEG photos were found beneath <code>%s</code>.", "在 <code>%s</code> 下未找到 JPEG 照片。", "<code>%s</code> 配下に JPEG 写真が見つかりませんでした。"};
     result[S_SENSORS_BROWSE] = {"Browse all captures", "浏览全部拍摄文件", "撮影ファイルをすべて表示"};
+#if APCAM_HAVE_NFS
+    result[S_PHOTO_CAPTURED] = {"Photo captured and saved", "照片已拍摄并保存", "写真を撮影し、保存しました"};
+#else
     result[S_PHOTO_CAPTURED] = {"Photo captured and saved to the microSD card", "照片已拍摄并保存到 microSD 卡", "写真を撮影し、microSD カードに保存しました"};
+#endif
     result[S_E_LIDAR_ACTION] = {"Unknown LiDAR action", "未知的激光测距操作", "不明な LiDAR 操作です"};
     result[S_LIDAR_ENABLED] = {"LiDAR enabled", "激光测距已启用", "LiDAR を有効にしました"};
     result[S_LIDAR_DISABLED] = {"LiDAR disabled", "激光测距已禁用", "LiDAR を無効にしました"};

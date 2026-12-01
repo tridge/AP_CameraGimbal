@@ -15,6 +15,7 @@
 #include "camera_app/backend.h"
 #include "camera_app/camera_definition.h"
 #include "camera_app/camera_ftp.h"
+#include "camera_app/directories.h"
 #include "camera_app/siyi.h"
 #include "camera_app/external_uart.h"
 #include "camera_app/log.h"
@@ -846,7 +847,12 @@ static float storage_available(const struct ca_mavlink_server *server,
                                float *total, float *used, uint8_t *status)
 {
     struct statvfs info;
-    if (statvfs(server->capture_root, &info) < 0) {
+    const char *path = server->capture_root;
+#if APCAM_TARGET == APCAM_TARGET_C13
+    if (!strncmp(path, APCAM_MEDIA_ROOT "/", sizeof(APCAM_MEDIA_ROOT)))
+        path = ca_c13_media_mounted() ? APCAM_MEDIA_ROOT : nullptr;
+#endif
+    if (!path || statvfs(path, &info) < 0) {
         *total = NAN;
         *used = NAN;
         *status = STORAGE_STATUS_NOT_SUPPORTED;
@@ -870,11 +876,17 @@ static void send_storage_information(struct ca_mavlink_server *server,
     storage.write_speed = NAN;
     storage.storage_id = 1U;
     storage.storage_count = 1U;
-    storage.type = STORAGE_TYPE_MICROSD;
+    bool nfs = false;
+#if APCAM_TARGET == APCAM_TARGET_C13
+    char selected[PATH_MAX];
+    nfs = !strncmp(server->capture_root, APCAM_MEDIA_ROOT "/", sizeof(APCAM_MEDIA_ROOT)) &&
+          realpath(APCAM_MEDIA_ROOT, selected) && !strcmp(selected, C13_NFS_ROOT);
+#endif
+    storage.type = nfs ? STORAGE_TYPE_OTHER : STORAGE_TYPE_MICROSD;
     storage.available_capacity = storage_available(
         server, &storage.total_capacity, &storage.used_capacity,
         &storage.status);
-    put_text(storage.name, sizeof(storage.name), "Camera microSD");
+    put_text(storage.name, sizeof(storage.name), nfs ? "NFS export" : "Camera microSD");
     (void)mavlink_msg_storage_information_encode_status(
         server->system_id, server->camera_component_id,
         &server->encode_status, &message, &storage);
@@ -2513,6 +2525,12 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
         record = next->autorecord == CA_AUTORECORD_ENABLED ||
             (next->autorecord == CA_AUTORECORD_WHILE_ARMED &&
              server->have_vehicle_armed && server->vehicle_armed);
+#if APCAM_TARGET == APCAM_TARGET_C13
+        if (!was_recording && next->autorecord == CA_AUTORECORD_ENABLED) {
+            ca_media_defer_autorecord(server->media);
+            record = false;
+        }
+#endif
     }
     // gain is handled as the palette is: set when the saved value changes
     const bool set_palette = next->thermal_palette != previous.thermal_palette && APCAM_HAVE_THERMAL_PALETTE;
