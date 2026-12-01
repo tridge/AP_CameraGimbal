@@ -123,10 +123,10 @@ class ThermalReplay(Replay):
             # the empty packet at the end drains the decoder
             for frame in packet.decode():
                 meta = waiting.pop(frame.pts, None)
-                pixels = frame.to_ndarray()
-                if meta is None or pixels.shape != (512, 640) or pixels.dtype.itemsize != 2:
+                if meta is None or (frame.width, frame.height) != (640, 512) or not frame.format.name.startswith('gray16'):
                     raise ValueError('recorded frame is not a 16 bit 640x512 image with its metadata')
-                yield float((frame.pts - self.first_pts) * self.stream.time_base), pixels.astype('<u2', copy=False), meta
+                yield (float((frame.pts - self.first_pts) * self.stream.time_base),
+                       frame.to_ndarray().astype('<u2', copy=False), meta)
 
     def _next(self):
         if self.pending is None:
