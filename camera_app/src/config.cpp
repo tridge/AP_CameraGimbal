@@ -111,8 +111,8 @@ void ca_config_defaults(struct ca_config *config)
     strcpy(config->support.video1_name, "video1");
     strcpy(config->support.video2_name, "video2");
     strcpy(config->support.video3_name, "Raw Thermal (16-bit)");
-    strcpy(config->support.network_interface, "eth0");
-    strcpy(config->network.interface, "eth0");
+    strcpy(config->support.network_interface, APCAM_DEFAULT_NETWORK_INTERFACE);
+    strcpy(config->network.interface, APCAM_DEFAULT_NETWORK_INTERFACE);
     config->upload_service = CA_UPLOAD_SERVICE_GDRIVE;
     config->upload_what = CA_UPLOAD_WHAT_BOTH;
     config->upload_after = CA_UPLOAD_AFTER_KEEP;

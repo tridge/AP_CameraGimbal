@@ -78,8 +78,10 @@ static const struct ca_camera_parameter parameters[] = {
     CONFIG("VIDEO_MAIN_KBPS", "Main RTSP bitrate (kbps)"),
 #endif
 #if APCAM_NUM_STREAMS >= 2
+#if APCAM_SUB_RESOLUTIONS
     CONFIG("VIDEO_SUB_RES", "Secondary RGB stream resolution"),
-    CONFIG("VIDEO_SUB_CODEC", "Secondary RGB stream codec"),
+#endif
+    CONFIG("VIDEO_SUB_CODEC", "Secondary stream codec"),
 #endif
 #if APCAM_HAVE_RECORDING_RESOLUTION
     CONFIG("REC_RESOLUTION", "Recording resolution"),

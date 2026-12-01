@@ -31,7 +31,8 @@
 #define APCAM_HAVE_SSH_KEYS 1
 #define APCAM_HAVE_SOC_TEMPERATURE 0
 #define APCAM_HAVE_SITL 0
-#define APCAM_HAVE_NETWORK_CONFIG 0
+#define APCAM_HAVE_NETWORK_CONFIG 1
+#define APCAM_DEFAULT_NETWORK_INTERFACE "br0"
 #define APCAM_VENDOR_PORT 0
 #define APCAM_WEB_PORT 80
 #define APCAM_LENS1_TYPE APCAM_LENS_TYPE_RGB
@@ -100,6 +101,7 @@
 #define FIRMWARE_SUFFIX ".c13"
 #define FIRMWARE_PREFIX "C13-"
 #define APP_DIR "/run/apcam"
+#define APP_LIB_DIR "/usr/lib:/oem/usr/lib:/oem/lib"
 #define APP_SELECTION_DIR "/oem/apcam-settings"
 #define RUNTIME_DIR "/tmp"
 #define SESSION_PATH "/tmp/apcam-web-sessions"
