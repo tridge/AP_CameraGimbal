@@ -1,18 +1,24 @@
 /** Live APCG Matroska as SupportProxy relays it: a prefix, then one complete Cluster per frame. */
-import { parseMatroskaHead, parseMatroskaCluster } from './containers.js';
+import { parseMatroskaHead, parseMatroskaCluster, sampleTelemetry } from './containers.js';
 
 const EBML = 0x1a45dfa3,
   SEGMENT = 0x18538067,
   INFO = 0x1549a966,
   TRACKS = 0x1654ae6b,
+  TRACK_ENTRY = 0xae,
+  TRACK_UID = 0x73c5,
+  VOID = 0xec,
+  CRC32 = 0xbf,
   CLUSTER = 0x1f43b675,
   TIMESTAMP = 0xe7,
-  DURATION = 0x4489;
+  DURATION = 0x4489,
+  SEGMENT_UID = 0x73a4;
 // the relay's own limits (videomkv.h)
 export const MAX_HEAD_ELEMENT = 65536,
   MAX_PREFIX = 131072,
   MAX_CLUSTER = 4 * 1024 * 1024;
-const SAME_EPOCH_SLACK_MS = 10000,
+const PAIR_SECONDS = 1, // how old a thermal frame may be and still go with a video frame
+  SAME_EPOCH_SLACK_MS = 10000,
   MIN_EPOCH_GAP_MS = 40;
 
 export class LiveError extends Error {
@@ -135,6 +141,39 @@ export function withoutDuration(info) {
   return element(INFO, concat(parts));
 }
 
+// Track numbers address the stored blocks. A restarted publisher can assign new UIDs.
+function trackFormat(tracks) {
+  let trackUid = null;
+  const parts = [];
+  for (const child of children(tracks)) {
+    if (child.id === CRC32 || child.id === VOID) continue;
+    const entry = tracks.subarray(child.at, child.end);
+    if (child.id === TRACK_ENTRY) {
+      const fields = [];
+      for (const field of children(entry)) {
+        if (field.id === TRACK_UID) {
+          let start = field.data;
+          while (start < field.end && entry[start] === 0) start++;
+          trackUid = entry.subarray(start, field.end).join('.');
+        } else if (field.id !== CRC32 && field.id !== VOID)
+          fields.push(entry.subarray(field.at, field.end));
+      }
+      parts.push(element(TRACK_ENTRY, concat(fields)));
+    } else parts.push(entry);
+  }
+  return { formatBytes: concat(parts), trackUid };
+}
+
+/** The SegmentUID as hex, or null: SupportProxy's combined stream names each run of its mux. */
+export function segmentUid(info) {
+  for (const child of children(info))
+    if (child.id === SEGMENT_UID)
+      return [...info.subarray(child.data, child.end)]
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+  return null;
+}
+
 /** Frames top-level elements from arbitrary chunks of one connection. */
 export class MatroskaLiveDemuxer {
   constructor() {
@@ -212,7 +251,9 @@ export class LiveRecorder {
     this.now = now;
     this.tracks = null;
     this.tracksBytes = null;
-    this.frames = 0;
+    this.counts = new Map(); // frames stored, by track
+    this.keyed = new Set(); // inter-frame tracks decodable from here
+    this.uid = this.storedUid = null;
     this.epoch = 0;
     this.offsetTicks = 0;
     this.lastRaw = null;
@@ -226,9 +267,12 @@ export class LiveRecorder {
   beginConnection() {
     this.demuxer = new MatroskaLiveDemuxer();
     this.joining = true;
+    this.fresh = true;
+    this.overlapped = false;
   }
   /**
-   * Resolves to out = {frames, tracks?}; frames are in presentation order with id = index.
+   * Resolves to out = {frames, tracks?}; each track's frames are in presentation order
+   * with id = its index among that track's frames.
    * If it rejects, a caller's out still holds what was stored before the failure.
    */
   async feed(chunk, out = { frames: [] }) {
@@ -240,9 +284,14 @@ export class LiveRecorder {
     return out;
   }
   async head({ ebml, segment, info, tracks }) {
-    const parsed = await parseMatroskaHead(info, tracks);
+    const parsed = await parseMatroskaHead(info, tracks),
+      { formatBytes, trackUid } = trackFormat(tracks);
+    this.trackUid = parsed.tracks.length === 1 ? trackUid : null;
+    // Only the proxy's combined stream names its runs. A recording replayed as a
+    // single-track stream carries the same SegmentUID every time round.
+    this.uid = parsed.tracks.length > 1 ? segmentUid(info) : null;
     if (this.tracks) {
-      if (!same(tracks, this.tracksBytes) || parsed.scale !== this.scale)
+      if (!same(formatBytes, this.tracksBytes) || parsed.scale !== this.scale)
         throw new LiveError(
           'tracks',
           'The stream restarted with a different video format; open it again.',
@@ -250,10 +299,17 @@ export class LiveRecorder {
         );
       return false;
     }
-    if (parsed.tracks[0].codec !== 'ffv1')
-      throw new LiveError('codec', 'Only raw thermal (FFV1) live streams are supported.', true);
-    this.tracks = [parsed.tracks[0]];
-    this.tracksBytes = tracks;
+    // raw thermal, alone or with the camera's RGB video as a second track
+    const thermal = parsed.tracks.find((t) => t.codec === 'ffv1'),
+      video = parsed.tracks.find((t) => t.codec === 'avc' || t.codec === 'hevc');
+    if (!thermal)
+      throw new LiveError(
+        'codec',
+        'Live Matroska streams require a raw thermal (FFV1) track and may include AVC or HEVC video.',
+        true,
+      );
+    this.tracks = parsed.tracks.filter((t) => t === thermal || t === video);
+    this.tracksBytes = formatBytes;
     this.scale = parsed.scale;
     this.msPerTick = parsed.scale / 1e6;
     await this.store.append(concat([ebml, segment, withoutDuration(info), tracks]));
@@ -262,19 +318,40 @@ export class LiveRecorder {
   async cluster(bytes) {
     const raw = clusterTicks(bytes),
       wall = this.now();
-    const joined = this.joining;
-    // the relay starts a viewer at its newest complete Cluster, which may be one we hold;
-    // the next one is then the first of this connection
-    if (joined && this.lastCluster && same(bytes, this.lastCluster)) return [];
-    this.joining = false;
+    const joined = this.joining,
+      named = this.uid !== null && this.uid === this.storedUid,
+      changedTrack = this.trackUid !== this.storedTrackUid;
+    if (named) {
+      // one run of the proxy's mux: its timestamps strictly increase, so until this
+      // connection has stored a Cluster, anything at or before the last one stored is
+      // the replay a rejoin starts with
+      if (this.fresh && raw <= this.lastRaw) {
+        this.overlapped = true;
+        return [];
+      }
+    } else if (
+      this.uid === null &&
+      !changedTrack &&
+      joined &&
+      this.lastCluster &&
+      same(bytes, this.lastCluster)
+    )
+      // the relay starts a viewer at its newest complete Cluster, which may be one we hold;
+      // the next one is then the first of this connection
+      return [];
     let epoch = this.epoch,
       offsetTicks = this.offsetTicks;
     if (this.lastRaw !== null) {
       const advance = (raw - this.lastRaw) * this.msPerTick,
         elapsed = wall - this.lastWall;
-      // a later timestamp on a new connection is the same publisher only if its clock
-      // advanced about as far as ours
-      if (raw <= this.lastRaw || (joined && Math.abs(advance - elapsed) > SAME_EPOCH_SLACK_MS)) {
+      // another run of the mux is another stream. Otherwise a later timestamp on a new
+      // connection is the same publisher only if its clock advanced about as far as ours
+      if (
+        changedTrack ||
+        (this.uid !== null && !named) ||
+        (this.uid === null &&
+          (raw <= this.lastRaw || (joined && Math.abs(advance - elapsed) > SAME_EPOCH_SLACK_MS)))
+      ) {
         epoch++;
         const gap = Math.max(MIN_EPOCH_GAP_MS, elapsed) / this.msPerTick;
         offsetTicks = this.lastStored + Math.max(1, Math.round(gap)) - raw;
@@ -284,20 +361,57 @@ export class LiveRecorder {
     const ticks = raw + offsetTicks,
       stored = offsetTicks ? retimeCluster(bytes, ticks) : bytes,
       base = this.store.size,
-      track = this.tracks[0],
-      frames = (await parseMatroskaCluster(this.tracks, stored, base)).filter(
-        (frame) => frame.trackId === track.id,
+      frames = (await parseMatroskaCluster(this.tracks, stored, base)).filter((frame) =>
+        this.tracks.some((track) => track.id === frame.trackId),
       );
+    // pictures carry on from those held only where a replay overlapped them
+    const cut = epoch !== this.epoch || (this.fresh && !this.overlapped),
+      inter = (frame) => this.tracks.find((t) => t.id === frame.trackId).codec !== 'ffv1';
+    // A picture whose references were lost is not kept: the saved recording would
+    // offer it as decodable from the keyframe before the gap.
+    if (
+      frames.length &&
+      frames.every((f) => inter(f) && !f.keyframe && (cut || !this.keyed.has(f.trackId)))
+    )
+      return [];
+    for (const frame of frames) {
+      const track = this.tracks.find((t) => t.id === frame.trackId);
+      if (track.codec !== 'ffv1')
+        frame.telemetry = await sampleTelemetry(track, stored, base, frame).catch(() => null);
+    }
     if ((await this.store.append(stored)) !== base)
       throw new LiveError('store', 'Live recording offsets are inconsistent', true);
+    if (cut) this.keyed.clear();
+    // only a Cluster that is stored ends the join
+    this.fresh = this.joining = false;
     this.epoch = epoch;
     this.offsetTicks = offsetTicks;
     for (const frame of frames) {
-      frame.id = this.frames++;
+      const track = this.tracks.find((t) => t.id === frame.trackId),
+        count = this.counts.get(track.id) || 0;
+      // ids count each track on its own: a track's frames are indexed by id
+      frame.id = count;
+      this.counts.set(track.id, count + 1);
       frame.epoch = this.epoch;
       frame.sourceTimestampTicks = frame.timestampTicks - this.offsetTicks;
       frame.received = wall;
-      frame.decodable = frame.presentable = true;
+      if (track.codec === 'ffv1') {
+        frame.decodable = true;
+        this.thermal = frame;
+      } else {
+        if (frame.keyframe) this.keyed.add(track.id);
+        frame.decodable = this.keyed.has(track.id);
+        // the map track is coloured by temperature whichever track is on show
+        const thermal = this.thermal,
+          maximum = thermal?.thermalMetadata?.maximum_c;
+        if (
+          Number.isFinite(maximum) &&
+          thermal.epoch === frame.epoch &&
+          frame.pts - thermal.pts <= PAIR_SECONDS
+        )
+          frame.thermalMaximumC = maximum;
+      }
+      frame.presentable = true;
       frame.telemetry ??= null;
       frame.thermalMetadata ??= null;
     }
@@ -305,6 +419,8 @@ export class LiveRecorder {
     this.lastStored = ticks;
     this.lastWall = wall;
     this.lastCluster = bytes;
+    this.storedUid = this.uid;
+    this.storedTrackUid = this.trackUid;
     return frames;
   }
 }

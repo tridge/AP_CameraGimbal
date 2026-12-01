@@ -4,6 +4,7 @@ import { ThermalWorkbench } from './ui/thermal-workbench.js';
 import { VideoViewport } from './ui/video-viewport.js';
 import { ProjectionScheduler } from './ui/projection-scheduler.js';
 import { SplatPanel } from './ui/splat-panel.js';
+import { InsetView } from './ui/inset-view.js';
 import { sourceKind, splatUnavailable, timingCorrected } from './domain/splat-request.js';
 import { projectionPose } from './domain/projection-pose.js';
 import {
@@ -34,6 +35,7 @@ import {
   correctedUtc,
   validateTiePoints,
   frameAt,
+  frameAfterTrackSwitch,
   utcText,
   finite,
   rebaseReviewTime,
@@ -264,9 +266,13 @@ function syncFrameNavigation() {
     ? `Frame ${(state.number + 1).toLocaleString()} / ${state.frames.length.toLocaleString()}${state.indexFailed ? ' · incomplete recording' : state.indexed ? '' : '+'}`
     : 'Frame —';
 }
-function fileKey() {
+function fileKey(trackId = state.source?.selectedTrackId) {
   // a live recording grows and is renamed when it ends; its stream and start identify it
-  if (state.live) return `fire-review:live:${state.live.url}:${state.live.started}`;
+  // Findings hold a pixel and a time of one track's pictures, so in a recording with video
+  // and thermal each track has its own review.
+  const { thermal, video } = trackKinds(),
+    track = thermal && video ? `:track${trackId}` : '';
+  if (state.live) return `fire-review:live:${state.live.url}:${state.live.started}${track}`;
   return reviewKey(state.file, state.sourceUrl);
 }
 function setCalibration(c) {
@@ -464,28 +470,29 @@ function inspectClockLabels(frames) {
     state.timeQuality = { pts: frame.pts, utc, since };
   }
 }
-function saveReview() {
-  if (state.file && !finite(state.origin)) {
-    state.pendingReviewSave = true;
-    return;
-  }
-  state.pendingReviewSave = false;
-  if (state.file)
-    storage.set(fileKey(), {
-      schema: 'fire.review.session.v1',
-      findings: state.findings,
-      offset: state.offset,
-      anchors: state.anchors,
-      rotation: state.rotation,
-      rotationMode: state.rotationMode,
-      fovOverride: state.fovOverride,
-      calibration: reviewCalibration(state.calibration),
-      timelineVersion: 2,
-      timelineOrigin: state.origin,
-    });
+function saveReview({ switching = false } = {}) {
+  if (!state.file) return;
+  state.pendingReviewSave = !finite(state.origin);
+  if (state.pendingReviewSave && !switching) return;
+  const review = {
+    schema: 'fire.review.session.v1',
+    findings: state.findings,
+    offset: state.offset,
+    anchors: state.anchors,
+    rotation: state.rotation,
+    rotationMode: state.rotationMode,
+    fovOverride: state.fovOverride,
+    calibration: reviewCalibration(state.calibration),
+    timelineVersion: 2,
+    timelineOrigin: state.origin,
+  };
+  // kept here too: a View change reads it back, and storage may be full
+  state.live?.reviews.set(fileKey(), review);
+  if (!state.pendingReviewSave) storage.set(fileKey(), review);
 }
 function pause() {
   state.playEpoch++;
+  if (state.resuming) state.resuming.playing = state.resuming.following = false;
   state.playing = false;
   if (state.live) state.live.following = false;
   syncLive();
@@ -530,7 +537,8 @@ function queueLiveTrack() {
         liveTrack.busy = false;
         liveTrack.ended = performance.now();
         liveTrack.ms = liveTrack.ended - started;
-        if (liveTrack.wanted && liveNow()) queueLiveTrack();
+        // an ended recording too: a View change hands its frames over again
+        if (liveTrack.wanted && state.live) queueLiveTrack();
       }
     },
     Math.max(0, wait),
@@ -551,16 +559,24 @@ function syncLive() {
   go.textContent = following ? '● LIVE' : `Go live${behind >= 1 ? ' · −' + clock(behind) : ''}`;
   go.title = following ? 'Showing the newest frame' : 'Jump to the newest frame';
   $('live-end').hidden = !now;
-  $('live-save').disabled = !state.frames.length;
+  // the track on show may be empty when the other is not
+  $('live-save').disabled = !state.frames.length && !source.frameCount;
   const parts = [];
-  if (!now) parts.push('Live ended');
-  else if (source.state === 'live') parts.push(`Live from ${live.url.host}`);
+  if (!now) {
+    parts.push('Live ended');
+    if (!source.frames.length && source.frameCount)
+      parts.push('No frames in this view; choose another');
+  } else if (source.state === 'live') parts.push(`Live from ${live.url.host}`);
   else
     parts.push(
       { connecting: 'Connecting', waiting: 'Waiting for the camera', reconnecting: 'Reconnecting' }[
         source.state
       ] || source.state,
     );
+  if (now && state.resuming && !state.frame) {
+    const thermal = source.selectedTrackId === trackKinds().thermal?.id;
+    parts.push(thermal ? 'Waiting for a thermal frame' : 'Waiting for an RGB frame');
+  }
   if (now && source.detail) parts.push(source.detail);
   parts.push(`${((live.bytes || 0) / 1e6).toFixed(1)} MB received`);
   if (now && newest) {
@@ -597,6 +613,8 @@ function openLive(text, password = null) {
     following: true,
     bytes: 0,
     finalised: false,
+    reviews: new Map(),
+    displays: new Map(),
   };
   // name and time are set from the source; size stays 0 while the recording grows
   const promise = openVideo(
@@ -610,7 +628,7 @@ function openLive(text, password = null) {
 function goLive() {
   if (!liveNow()) return;
   state.live.following = true;
-  if (!state.playing) play();
+  if (!state.playing && !(state.resuming && !state.frame)) play();
   syncLive();
 }
 // Stops receiving and turns what was recorded into an ordinary indexed recording.
@@ -620,6 +638,8 @@ async function endLive() {
   if (!live || live.finalised) return;
   live.finalised = true;
   live.following = false;
+  // a View change still showing its first picture does not start playing again
+  if (state.resuming) state.resuming.playing = state.resuming.following = false;
   let file = null;
   try {
     file = await state.source.end();
@@ -627,7 +647,8 @@ async function endLive() {
     if (own === state.generation) error(e);
   }
   if (own !== state.generation) return;
-  if (file && state.frames.length) state.file = file;
+  // the track on show may be empty when the other is not
+  if (file && (state.frames.length || state.source.frameCount)) state.file = file;
   state.indexed = true;
   $('index-progress').hidden = true;
   updateVideoTrack();
@@ -637,8 +658,9 @@ async function endLive() {
   syncSplatButton();
   syncLive();
   status(
-    `Live ended · ${state.frames.length.toLocaleString()} frames recorded · ${state.frames.length ? 'ready for review' : 'nothing was received'}`,
+    `Live ended · ${state.source.frameCount.toLocaleString()} frames recorded · ${state.frames.length ? 'ready for review' : state.source.frameCount ? 'none of this view; choose another' : 'nothing was received'}`,
   );
+  applyTrackMode();
 }
 async function saveLive() {
   try {
@@ -653,7 +675,87 @@ async function saveLive() {
     error(e);
   }
 }
-async function openVideo(file, sourceUrl = null, live = null) {
+// A recording with RGB video and raw thermal: which is shown, and whether thermal is inset.
+const inset = new InsetView($('thermal-inset'), {
+  onError: (e) => status(`Thermal inset: ${e.message}`),
+});
+function trackKinds(source = state.source) {
+  const tracks = source?.framesOf ? source.tracks : [];
+  return {
+    thermal: tracks.find((t) => t.codec === 'ffv1'),
+    video: tracks.find((t) => t.codec !== 'ffv1'),
+  };
+}
+function syncInset() {
+  const source = state.source,
+    { thermal, video } = trackKinds(),
+    both = !!(thermal && video);
+  $('track-mode-label').hidden = !both;
+  const want = both && $('track-mode').value === 'pip' && source.selectedTrackId === video.id;
+  if (!want) {
+    if (inset.source) inset.setSource(null, null);
+  } else if (inset.source?.owner !== source) {
+    const key = fileKey(thermal.id);
+    inset.setSource(state.file, {
+      owner: source,
+      rotationMode: savedRotationMode(state.live.reviews.get(key) ?? storage.get(key, {})),
+      tracks: source.tracks,
+      frames: source.framesOf(thermal.id),
+      format: source.format,
+      readPacket: (frame, options) => source.readPacket(frame, options),
+    });
+  }
+  updateInset();
+}
+// The palette for a video (not thermal) picture. In a recording that has raw thermal as
+// well, the Palette control is for the thermal picture and the video keeps its colours.
+function videoPalette() {
+  const { thermal, video } = trackKinds();
+  return thermal && video ? 'Original' : $('palette').value;
+}
+function updateInset() {
+  if (!inset.source || !state.frame) return;
+  const palette = $('palette').value;
+  inset.update(state.frame, palette === 'Original' ? 'White hot' : palette, (metadata) =>
+    displayRotation(inset.source.rotationMode, metadata),
+  );
+}
+// Shows the track the View control asks for, at the time now on screen.
+function applyTrackMode() {
+  const { thermal, video } = trackKinds();
+  if (!thermal || !video) return syncInset();
+  const want = ($('track-mode').value === 'thermal' ? thermal : video).id,
+    source = state.source;
+  // End live also releases a switch waiting for a frame from the final epoch.
+  const wasWaiting =
+    state.indexed && state.resuming && !state.resuming.indexed && state.initialFrameId === null;
+  if (source.selectedTrackId === want && !wasWaiting) return syncInset();
+  // endLive applies the selected view once the recording is ready.
+  if (state.live?.finalised && !state.indexed) return;
+  // Switching tracks can show an earlier frame. Keep seeking from the original playhead.
+  const before = state.frame ? null : state.resuming,
+    position = (state.live.viewPosition ??= state.frame) ?? before,
+    resume = {
+      source,
+      pts: position?.pts ?? null,
+      epoch: position?.epoch ?? null,
+      playing: state.playing || !!before?.playing,
+      following: !!state.live?.following || !!before?.following,
+      indexed: state.indexed,
+    };
+  state.live.displays.set(source.selectedTrackId, {
+    units: state.contrastUnits,
+    valid: state.validDisplay,
+    mode: $('stretch').value,
+    low: $('stretch-low').value,
+    high: $('stretch-high').value,
+    gamma: $('display-gamma').value,
+  });
+  if (state.pendingReviewSave) saveReview({ switching: true });
+  source.selectTrack(want);
+  return openVideo(state.file, state.sourceUrl, state.live, resume).catch(error);
+}
+async function openVideo(file, sourceUrl = null, live = null, resume = null) {
   if (!file) return;
   pause();
   projectionScheduler.reset();
@@ -663,22 +765,27 @@ async function openVideo(file, sourceUrl = null, live = null) {
   state.controller?.abort();
   state.decoder?.close();
   const held = handoverHolds.get(state.file);
-  if (held?.live) {
+  inset.setSource(null, null);
+  if (resume) {
+    // the same source, showing another of its tracks
+  } else if (held?.live) {
     // WebSplat is still copying the ended recording: keep its storage until it has
     const old = state.source;
     held.closeLive = () => old.close();
   } else state.source?.close();
   state.decoder = null;
-  state.source = null;
+  // the review is kept for each track of a source that has two: fileKey() looks at it
+  state.source = resume ? resume.source : null;
   state.file = file;
   state.sourceUrl = sourceUrl;
   state.live = live;
+  state.resuming = resume;
+  if (live && resume) live.following = resume.following;
   clearTimeout(liveTrack.timer);
   liveTrack.timer = null;
   liveTrack.wanted = false;
   poseTimeline.rebuild([]);
   state.origin = null;
-  state.pendingReviewSave = false;
   $('anchors-button').disabled = true;
   state.frames = [];
   state.frame = state.presentedFrame = state.pendingFrame = null;
@@ -689,15 +796,17 @@ async function openVideo(file, sourceUrl = null, live = null) {
   state.videoPointerInside = false;
   state.peaks = [];
   state.image = null;
-  videoViewport.reset();
+  if (!resume) videoViewport.reset();
   $('frame-input').value = '';
   $('seek').value = 0;
   $('elapsed').textContent = $('duration').textContent = clock(0);
   syncFrameNavigation();
-  state.contrastUnits = null;
-  state.contrastMode = 'auto';
-  state.validDisplay = null;
-  state.indexed = false;
+  const display = resume && live.displays.get(resume.source.selectedTrackId);
+  state.contrastUnits = display?.units ?? null;
+  state.contrastMode = display?.mode ?? 'auto';
+  state.validDisplay = display?.valid ?? null;
+  // an ended recording stays one while another of its tracks is opened
+  state.indexed = !!resume?.indexed;
   state.indexPercent = 0;
   state.indexFailed = false;
   state.indexError = null;
@@ -708,9 +817,16 @@ async function openVideo(file, sourceUrl = null, live = null) {
   state.warnings = [];
   state.timeQuality = null;
   state.dirtyPose = !live;
-  $('palette').value = 'Original';
-  $('stretch').value = 'auto';
-  $('display-gamma').value = '2';
+  // the same recording keeps its thermal palette when the other track is shown
+  if (!resume) {
+    $('palette').value = 'Original';
+    $('track-mode').value = 'pip';
+    $('track-mode-label').hidden = true;
+  }
+  $('stretch').value = state.contrastMode;
+  $('stretch-low').value = display?.low ?? '';
+  $('stretch-high').value = display?.high ?? '';
+  $('display-gamma').value = display?.gamma ?? '2';
   $('hover-reading').textContent = 'Hover over a frame to inspect a pixel.';
   $('peak-list').replaceChildren();
   $('telemetry-fields').replaceChildren(...field('Recorded UTC', '—'), ...field('Position', '—'));
@@ -721,7 +837,7 @@ async function openVideo(file, sourceUrl = null, live = null) {
   updateVideoProjection();
   updateTrackLegend();
   $('video-canvas').hidden = true;
-  $('empty-video').hidden = false;
+  $('empty-video').hidden = !!resume;
   $('source-name').textContent = file.name;
   $('video-info').disabled = false;
   queueVideoInformation();
@@ -731,7 +847,8 @@ async function openVideo(file, sourceUrl = null, live = null) {
   clearErrors('log');
   for (const id of ['seek', 'previous', 'next', 'play', 'scan-peaks']) $(id).disabled = true;
   syncMarkFinding();
-  const saved = storage.get(fileKey(), {});
+  const saved = (resume && live?.reviews.get(fileKey())) ?? storage.get(fileKey(), {});
+  state.pendingReviewSave = saved.timelineOrigin === null;
   state.findings = Array.isArray(saved.findings)
     ? saved.findings
         .filter(
@@ -771,11 +888,49 @@ async function openVideo(file, sourceUrl = null, live = null) {
   $('rotation').value = String(state.rotationMode);
   $('offset').value = state.offset;
   renderFindings();
-  status(live ? `Connecting to ${live.url.host}…` : `Opening ${file.name} locally…`);
+  if (!resume) status(live ? `Connecting to ${live.url.host}…` : `Opening ${file.name} locally…`);
   let restoredOrigin = false;
   $('index-progress').hidden = !!live;
   $('index-progress').value = 0;
   syncLive();
+  let retryFrom = 0;
+  async function showInitialFrame() {
+    while (state.decoder && state.initialFrameId === null && !state.frame && !state.decoding) {
+      let decodable = retryFrom;
+      while (decodable < state.frames.length && state.frames[decodable].decodable === false)
+        decodable++;
+      if (decodable >= state.frames.length) return;
+      const first = resume
+        ? frameAfterTrackSwitch(
+            state.frames,
+            decodable,
+            resume,
+            liveNow() && !live.finalised ? state.source.epochs - 1 : null,
+            live?.following,
+          )
+        : decodable;
+      if (first < 0) return;
+      state.initialFrameId = state.frames[first].id;
+      if (
+        retryFrom === 0 &&
+        decodable > 0 &&
+        !state.warnings.includes(
+          'Opening at the first decodable frame; earlier frames lack a keyframe',
+        )
+      )
+        state.warnings.push('Opening at the first decodable frame; earlier frames lack a keyframe');
+      const shown = await showFrame(first, { follow: true });
+      if (own !== state.generation) return;
+      if (shown === false && live && !state.frame) {
+        // Include frames that arrived while this picture was decoding.
+        retryFrom = first + 1;
+        state.initialFrameId = null;
+        continue;
+      }
+      if (shown && (live?.following || resume?.playing) && !state.playing) play();
+      break;
+    }
+  }
   const handlers = {
     onLive: () => {
       if (own === state.generation) syncLive();
@@ -785,11 +940,13 @@ async function openVideo(file, sourceUrl = null, live = null) {
     },
     onBatch: (batch) => {
       if (own !== state.generation) return;
-      state.frames.push(...batch.frames);
+      // not push(...frames): a track switch hands over everything received so far
+      for (const frame of batch.frames) state.frames.push(frame);
+      if (batch.tracks) syncInset();
       if (live) {
         // live frames arrive in presentation order with id equal to index: nothing moves
         live.bytes = batch.progress.bytes;
-        if (file.name !== state.source.name) {
+        if (!(file instanceof File) && file.name !== state.source.name) {
           // the kind of stream, and so the recording's name, is known from its first bytes
           file.name = state.source.name;
           $('source-name').textContent = file.name;
@@ -848,27 +1005,7 @@ async function openVideo(file, sourceUrl = null, live = null) {
         syncFrameNavigation();
       }
       for (const id of ['seek', 'previous', 'next']) $(id).disabled = !state.frames.length;
-      if (state.decoder && state.initialFrameId === null && !state.frame && !state.decoding) {
-        const first = state.frames.findIndex((frame) => frame.decodable !== false);
-        if (first >= 0) {
-          state.initialFrameId = state.frames[first].id;
-          if (
-            first > 0 &&
-            !state.warnings.includes(
-              'Opening at the first decodable frame; earlier frames lack a keyframe',
-            )
-          )
-            state.warnings.push(
-              'Opening at the first decodable frame; earlier frames lack a keyframe',
-            );
-          showFrame(first, { follow: true })
-            .then(() => {
-              // a live stream starts playing at its newest frame
-              if (own === state.generation && live?.following && !state.playing) play();
-            })
-            .catch(error);
-        }
-      }
+      showInitialFrame().catch(error);
       if (live) {
         queueLiveTrack();
         syncLive();
@@ -920,6 +1057,13 @@ async function openVideo(file, sourceUrl = null, live = null) {
       }
     },
   };
+  if (resume) {
+    state.source = resume.source;
+    state.indexed = resume.indexed;
+    $('index-progress').hidden = true;
+    resume.source.attach(handlers);
+    return;
+  }
   state.source = live
     ? new LiveSource(live.url, { ...handlers, password: live.password })
     : new LocalSource(file, handlers);
@@ -932,7 +1076,10 @@ async function openVideo(file, sourceUrl = null, live = null) {
 async function showFrame(number, { follow = false } = {}) {
   if (!state.decoder || !state.frames.length) return;
   // any other frame request leaves the live edge
-  if (state.live && !follow) state.live.following = false;
+  if (state.live && !follow) {
+    state.live.viewPosition = null;
+    state.live.following = false;
+  }
   number = Math.max(0, Math.min(state.frames.length - 1, number));
   if (state.frames[number].decodable === false) {
     const next = state.frames.findIndex((frame, i) => i >= number && frame.decodable !== false);
@@ -974,9 +1121,12 @@ async function showFrame(number, { follow = false } = {}) {
     decoderStatus(`${state.decoder.mode} · ${Math.round(state.renderMs)} ms/frame`);
     presenting = true;
     presentFrame();
+    return true;
   } catch (e) {
-    if (e.name !== 'AbortError' && own === state.generation && seek === state.seekGeneration) {
-      pause();
+    const failed =
+      e.name !== 'AbortError' && own === state.generation && seek === state.seekGeneration;
+    if (failed) {
+      if (!(follow && state.live && !state.frame)) pause();
       state.requestedNumber = null;
       state.requestedFrameId = null;
       state.decoding = false;
@@ -986,6 +1136,7 @@ async function showFrame(number, { follow = false } = {}) {
     // a failed presentation is reported once, not retried here
     if (!presenting) presentUndrawnFrame();
     syncMarkFinding();
+    if (failed) return false;
   }
 }
 // Shows the pending frame with its controls; the only place state.frame and presentedFrame are set.
@@ -1031,10 +1182,12 @@ function presentFrame() {
   thermalWorkbench.activity();
   renderImageSafely();
   state.presentedFrame = frame;
+  state.resuming = null;
   syncMarkFinding();
   syncSplatButton();
   updateTelemetry();
   renderPeaks();
+  updateInset();
   syncLive();
 }
 // A superseded follow seek can leave a frame pending once its analysis ends.
@@ -1077,7 +1230,7 @@ function syncContrastControls() {
   $('stretch-units').textContent =
     units === 'celsius' ? '°C' : units === 'counts' ? 'raw counts' : 'intensity (0–255)';
   $('stretch').querySelector('[value="auto"]').textContent =
-    units === 'intensity' && $('palette').value === 'Original' ? 'Original levels' : 'Auto 1–99%';
+    units === 'intensity' && videoPalette() === 'Original' ? 'Original levels' : 'Auto 1–99%';
 }
 function displaySamples() {
   const d = state.decoded;
@@ -1107,7 +1260,7 @@ function displaySettings(samples) {
     gamma = mode === 'gamma' ? $('display-gamma').valueAsNumber : 1;
   if (mode === 'auto') {
     const limits =
-      state.decoded.kind !== 'gray16' && $('palette').value === 'Original'
+      state.decoded.kind !== 'gray16' && videoPalette() === 'Original'
         ? [0, 255]
         : stretch(samples);
     window = setDisplayLimits(limits);
@@ -1190,8 +1343,8 @@ function makeImage() {
       thermalWorkbench.plane ? thermalWorkbench.limits : settings.limits,
       thermalWorkbench.plane ? { gamma: 1 } : settings,
     );
-  } else if ($('palette').value !== 'Original') {
-    rgba = colorize(samples, $('palette').value, settings.limits, settings);
+  } else if (videoPalette() !== 'Original') {
+    rgba = colorize(samples, videoPalette(), settings.limits, settings);
   } else
     rgba = $('stretch').value === 'auto' ? d.data : adjustRgba(d.data, settings.limits, settings);
   const image = new OffscreenCanvas(d.width, d.height);
@@ -1476,7 +1629,9 @@ function renderPeaks() {
 }
 async function markFinding() {
   if (!canMark()) return;
-  const generation = state.generation;
+  const generation = state.generation,
+    source = state.source,
+    key = fileKey();
   const d = state.decoded,
     point = state.cursor || { x: Math.floor(d.width / 2), y: Math.floor(d.height / 2) },
     raw = d.kind === 'gray16' ? d.data[point.y * d.width + point.x] : null,
@@ -1484,9 +1639,10 @@ async function markFinding() {
     pose = alignedRecord();
   const finding = {
     id: crypto.randomUUID(),
-    label: `F${String(1 + Math.max(0, ...state.findings.map((f) => Number(/^F(\d+)$/.exec(f.label)?.[1]) || 0))).padStart(3, '0')}`,
     source: { name: state.file.name, size: state.file.size, lastModified: state.file.lastModified },
     frameId: state.frame.id,
+    // frames are numbered within their track
+    trackId: state.frame.trackId,
     frameNumber: state.number,
     originalPts: state.frame.pts,
     ...(state.live
@@ -1535,14 +1691,23 @@ async function markFinding() {
   try {
     let projection = elevation.project(pose, point.x, point.y, d.width, d.height);
     if (projection.status === 'loading') {
+      // A View change can leave this track's review off screen before terrain resolves.
+      if (state.live) saveReview();
       status('Resolving terrain for the marked pixel…');
       projection = await elevation.resolve(pose, point.x, point.y, d.width, d.height);
     }
-    if (state.generation !== generation) return;
+    if (state.source !== source || state.closed) return;
+    const other = key !== fileKey();
+    const review = other && state.live.reviews.get(key);
+    const findings = other ? review.findings : state.findings;
     finding.ground = projection.point;
     finding.groundUnavailableReason = projection.reason;
-    finding.label = `F${String(1 + Math.max(0, ...state.findings.map((f) => Number(/^F(\d+)$/.exec(f.label)?.[1]) || 0))).padStart(3, '0')}`;
-    state.findings.push(finding);
+    finding.label = `F${String(1 + Math.max(0, ...findings.map((f) => Number(/^F(\d+)$/.exec(f.label)?.[1]) || 0))).padStart(3, '0')}`;
+    findings.push(finding);
+    if (other) {
+      storage.set(key, review);
+      return;
+    }
   } finally {
     if (state.generation === generation) {
       state.markingGeneration = null;
@@ -1650,6 +1815,7 @@ async function play() {
     pause();
     return;
   }
+  if (state.live) state.live.viewPosition = null;
   state.playing = true;
   if (!thermalWorkbench.following)
     thermalWorkbench.invalidate('Playback started. Original pixels shown.');
@@ -1894,7 +2060,15 @@ function syncSplatButton() {
   const key = `${state.generation}:${state.indexed}:${state.indexFailed}:${state.decoded?.kind}:${state.fovOverride}`;
   if (key === splatKey) return;
   splatKey = key;
-  const track = state.source?.tracks?.find((t) => t.id === state.frames[0]?.trackId);
+  const track = state.source?.tracks?.find((t) => t.id === state.frames[0]?.trackId),
+    { thermal, video } = trackKinds();
+  if (thermal && video) {
+    // WebSplat is given the whole file, and reads one video track from it
+    splatPanel.setAvailability(
+      'A recording with both video and thermal cannot be sent to WebSplat.',
+    );
+    return;
+  }
   splatPanel.setAvailability(
     splatUnavailable({
       frames: state.frames,
@@ -1991,6 +2165,24 @@ $('log-file').onchange = (e) => {
 };
 $('play').onclick = play;
 $('go-live').onclick = goLive;
+$('track-mode').onchange = applyTrackMode;
+// the stage scrolls when the picture is zoomed in: keep the inset in its corner
+$('video-stage').addEventListener('scroll', () => {
+  const stage = $('video-stage');
+  $('thermal-inset').style.transform = `translate(${stage.scrollLeft}px, ${stage.scrollTop}px)`;
+});
+$('thermal-inset').onclick = () => {
+  $('track-mode').value = 'thermal';
+  applyTrackMode();
+};
+$('thermal-inset').onkeydown = (event) => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    // not also the page's Space, which plays and pauses
+    event.stopPropagation();
+    $('thermal-inset').click();
+  }
+};
 $('live-end').onclick = () => {
   pause();
   endLive();
@@ -2050,6 +2242,7 @@ for (const id of ['palette', 'stretch', 'stretch-low', 'stretch-high', 'display-
   const update = () => {
     try {
       syncContrastControls();
+      if (id === 'palette') updateInset();
       if (!state.decoded) return;
       if (id === 'stretch' && $('stretch').value === 'gamma' && state.contrastMode === 'auto')
         setDisplayLimits(
@@ -2069,6 +2262,7 @@ for (const id of ['palette', 'stretch', 'stretch-low', 'stretch-high', 'display-
 $('rotation').onchange = (e) => {
   state.rotationMode = e.target.value === 'auto' ? 'auto' : Number(e.target.value);
   setRotation(displayRotation(state.rotationMode, state.frame?.thermalMetadata));
+  updateInset();
   saveReview();
   if (state.cursor) inspectPixel(state.cursor);
   paint();

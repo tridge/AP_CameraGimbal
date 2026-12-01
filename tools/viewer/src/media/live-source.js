@@ -38,7 +38,8 @@ export function liveName(url, started, format = 'matroska') {
 export class LiveSource {
   /**
    * onLive({state, detail}) with state connecting | waiting | live | reconnecting | ended |
-   * failed. Frames arrive in presentation order with id equal to their index.
+   * failed. Each track's frames arrive in presentation order with id equal to their index.
+   * frames, and the batches, are those of the selected track; framesOf() has any track's.
    */
   constructor(
     url,
@@ -59,6 +60,7 @@ export class LiveSource {
     this.callbacks = { onBatch, onStatus, onError, onLive };
     this.WebSocket = WebSocket;
     this.frames = [];
+    this.byTrack = new Map();
     this.tracks = [];
     this.format = 'matroska';
     this.live = true;
@@ -102,9 +104,15 @@ export class LiveSource {
     else if (data.type === 'batch') {
       if (data.tracks) {
         this.tracks = data.tracks;
-        this.selectedTrackId = data.tracks[0]?.id;
+        // a combined stream opens on its RGB video
+        if (!data.tracks.some((t) => t.id === this.selectedTrackId))
+          this.selectTrack((data.tracks.find((t) => t.codec !== 'ffv1') || data.tracks[0])?.id);
       }
-      this.frames.push(...data.frames);
+      for (const frame of data.frames) this.framesOf(frame.trackId).push(frame);
+      const selected =
+        this.byTrack.size > 1
+          ? data.frames.filter((frame) => frame.trackId === this.selectedTrackId)
+          : data.frames;
       if (data.progress.format !== this.format) {
         // known from the first bytes: raw thermal Matroska, or H.264/HEVC in MPEG-TS
         this.format = data.progress.format;
@@ -121,7 +129,12 @@ export class LiveSource {
         data.connection === this.connection
       )
         this.set('live');
-      this.callbacks.onBatch?.({ ...data, tracks: this.tracks, warnings: [] });
+      this.callbacks.onBatch?.({
+        ...data,
+        frames: selected,
+        tracks: this.tracks,
+        warnings: [],
+      });
     } else if (data.type === 'error') {
       if (data.terminal) this.fail(new Error(data.message));
       else if (data.connection === this.connection) {
@@ -135,6 +148,35 @@ export class LiveSource {
       if (data.error) request?.reject(new Error(data.error));
       else request?.resolve(data);
     }
+  }
+  /** The frames of one track; the array grows as the stream does. */
+  framesOf(trackId) {
+    let frames = this.byTrack.get(trackId);
+    if (!frames) this.byTrack.set(trackId, (frames = []));
+    return frames;
+  }
+  get frameCount() {
+    let count = 0;
+    for (const frames of this.byTrack.values()) count += frames.length;
+    return count;
+  }
+  selectTrack(trackId) {
+    this.selectedTrackId = trackId;
+    this.frames = this.framesOf(trackId);
+  }
+  /** New listeners, which are first given everything the selected track holds. */
+  attach(callbacks) {
+    this.callbacks = callbacks;
+    queueMicrotask(() => {
+      if (this.closed || this.callbacks !== callbacks) return;
+      callbacks.onLive?.({ state: this.state, detail: this.detail });
+      callbacks.onBatch?.({
+        frames: [...this.frames],
+        tracks: this.tracks,
+        progress: { live: true, bytes: this.size, epochs: this.epochs, format: this.format },
+        warnings: [],
+      });
+    });
   }
   // capture is over; what was received stays readable
   fail(error) {
@@ -183,12 +225,12 @@ export class LiveSource {
     }
     socket.binaryType = 'arraybuffer';
     this.socket = socket;
-    if (!this.frames.length) this.set('connecting');
+    if (!this.frameCount) this.set('connecting');
     socket.onopen = () => {
       opened = true;
       this.worker.postMessage({ type: 'connect', connection });
       this.set(
-        this.frames.length ? 'reconnecting' : 'waiting',
+        this.frameCount ? 'reconnecting' : 'waiting',
         'Connected; waiting for the camera to send video',
       );
     };
@@ -282,6 +324,7 @@ export class LiveSource {
     this.requests.clear();
     // releases the recording's storage lock; the next live stream deletes it
     this.worker.terminate();
+    for (const frames of this.byTrack.values()) frames.length = 0;
     this.frames.length = 0;
   }
 }

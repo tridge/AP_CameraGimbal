@@ -15,6 +15,8 @@ export function frameMaximumC(frame) {
   // Read temperatures from the image's metadata, never the time-aligned pose.
   if (frame.thermalMetadata)
     return finite(frame.thermalMetadata.maximum_c) ? frame.thermalMetadata.maximum_c : null;
+  // a video frame of a combined stream: the thermal frame that goes with it
+  if (finite(frame.thermalMaximumC)) return frame.thermalMaximumC;
   const maximum = frame.telemetry?.thermal?.maximum_c;
   if (finite(maximum)) return maximum;
   const item = frame.telemetry?.named_values?.TMAX;

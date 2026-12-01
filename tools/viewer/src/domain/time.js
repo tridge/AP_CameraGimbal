@@ -61,6 +61,29 @@ export function frameAt(frames, seconds, origin = frames[0]?.pts || 0) {
   }
   return Math.max(0, lo - 1);
 }
+/** Pick the destination picture, waiting only if the requested epoch can still receive frames. */
+export function frameAfterTrackSwitch(
+  frames,
+  firstDecodable,
+  resume,
+  waitingEpoch,
+  following = false,
+) {
+  if (following && finite(waitingEpoch)) {
+    for (let i = frames.length - 1; i >= firstDecodable && frames[i].epoch === waitingEpoch; i--)
+      if (frames[i].decodable !== false) return i;
+    return -1;
+  }
+  if (!finite(resume.pts)) return firstDecodable;
+  let index = Math.max(firstDecodable, frameAt(frames, resume.pts, 0));
+  while (index > firstDecodable && frames[index].decodable === false) index--;
+  if (finite(resume.epoch) && frames.at(-1).epoch >= resume.epoch)
+    while (frames[index].epoch < resume.epoch) index++;
+  if (finite(resume.epoch) && resume.epoch === waitingEpoch && frames[index].epoch !== resume.epoch)
+    return -1;
+  while (index < frames.length && frames[index].decodable === false) index++;
+  return index < frames.length ? index : -1;
+}
 /** Rebase saved review seconds without changing the source frame or UTC fit.
  * Negative anchors retain calibration before an edited clip. Findings outside
  * its presentation interval remain exportable but cannot seek a hidden frame.

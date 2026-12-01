@@ -1635,6 +1635,13 @@ async function readSampleSEI(source, frame, track, signal) {
   return records;
 }
 
+/** Telemetry from the SEI of one AVC/HEVC sample of a Cluster held in memory (live streams). */
+export async function sampleTelemetry(track, bytes, base, frame) {
+  const source = { metadataReader: memoryReader(bytes, base), warnings: [] },
+    record = (await readSampleSEI(source, frame, track)).at(-1);
+  return normalizeTelemetry(record, { format: 'apcg-sei', container: 'matroska' });
+}
+
 export async function openMedia(file, options = {}) {
   if (
     !file ||

@@ -1158,3 +1158,22 @@ dialog details {
   background: #c62828;
   border-color: #c62828;
 }
+
+/* raw thermal picture-in-picture; main.js moves it with the stage's scroll position */
+.video-stage .thermal-inset {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 30%;
+  height: auto;
+  max-width: none;
+  max-height: 45%;
+  object-fit: contain;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+  z-index: 3;
+}
+.video-stage .thermal-inset.stale {
+  opacity: 0.45;
+}
