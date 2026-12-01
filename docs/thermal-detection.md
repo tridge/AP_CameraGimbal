@@ -141,6 +141,21 @@ camera would leave it out, so those frames get no position. The ground height is
 terrain data where it has any and otherwise the take-off height; `--ground` sets a height to use
 instead.
 
+To see a flight in a ground station as it was flown, add the flight's telemetry log and visible
+video:
+
+    sitl/replay_thermal_detect.py flight_thermal.raw.mkv --tlog flight.tlog --rgb flight_rgb.ts \
+        --gcs 127.0.0.1:14550 --hold
+    mavproxy.py --master udp:127.0.0.1:14550 --map --console
+
+`--gcs` sends the camera's MAVLink to that UDP address. `--tlog` adds the autopilot's messages
+from the log, timed by matching the positions in the log to those stored with the frames. The
+camera's field of view status and the gimbal's attitude also come from the log, in place of the
+simulated ones. If several cameras report pose, use `--camera-component-id` to identify the
+camera that made the recording. `--rgb` shows the visible video on the visible stream, placed in
+time by its MISB KLV timestamps, and the thermal stream shows the replayed frames. `--hold` waits
+for Enter, giving time to set up the ground station.
+
 `camera_app/build/thermal_detect_replay` runs the detector alone on raw frames from standard
 input, and `tools/check_thermal_detect.py` compares it frame by frame with saved reference
 results.
