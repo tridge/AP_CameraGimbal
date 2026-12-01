@@ -122,15 +122,19 @@ password (the factory credential on stock units) or a public key. An existing
 RAM setup needs its `authorized_keys` and Ed25519 host key migrated into
 `/oem/apcam-settings/` when provisioning. The web UI defaults to **admin / ardupilot** on first install.
 
-The Status page stages an update alongside the active package. Reboot to try it,
-test the camera, then select **Keep this C13 update**. Rebooting an unconfirmed
-trial restores the previous application. If web startup fails, use SSH or telnet
-to reboot. Application updates preserve settings, host identity and recovery
-services. The flash must fit both application packages, the independent tools
+The Status page stages an update alongside the active package. Reboot to activate
+it. Once the web server is listening and the camera app reports ready, the update
+becomes the active package automatically. If startup fails before activation,
+reboot via SSH or telnet to return to the previous package. Application updates
+preserve settings, host identity and recovery services. The flash must fit both application packages, the independent tools
 and space for settings. On a HW 1.0.0 unit running stock 0.3.0, the installed
 overlay delivered RGB and thermal video after reboot, accepted a web update,
-restored the active version after an unconfirmed trial, and kept a confirmed
-update. Stock telnet and both SSH login methods worked after installation.
+restored the active version after a failed startup, and automatically activated
+a working update. Stock telnet and both SSH login methods worked after installation.
+
+The C13 uses the stock Ethernet bridge `br0`. In **Parameters → Network**, set
+the primary address, optional secondary address and gateway as on the MT11.
+Leaving the addresses and gateway empty preserves the stock network setup.
 
 ## Release packages
 

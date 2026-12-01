@@ -65,20 +65,35 @@ static void handle_c13_upgrade(int fd, const APC_HTTPRequest *request)
         unlink(path);
         send_text_error(fd, 500, "Update failed", "Could not durably publish the application.", nullptr); return;
     }
-    send_text_error(fd, 201, "Created", "C13 application verified. Reboot to try it.", nullptr);
+    send_text_error(fd, 201, "Created", "C13 application verified. Reboot to activate it.", nullptr);
 }
 
-static void confirm_c13_upgrade(int fd)
+// The installed boot hook marks a candidate after starting the services. A
+// healthy boot promotes it automatically, including on earlier installations.
+// A live camera-app that has delivered frames on both streams.
+static bool c13_candidate_healthy()
 {
-    APC_FileDescriptor directory(open("/oem/apcam-update", O_DIRECTORY|O_NOFOLLOW|O_RDONLY|O_CLOEXEC));
+    size_t length = 0;
+    char *ready = read_file(CAMERA_READY_PATH, 4096, &length);
+    const char *line = ready ? strstr(ready, "\npid=") : nullptr;
+    const long pid = line ? strtol(line + 5, nullptr, 10) : 0;
+    free(ready);
+    if (pid <= 1 || kill(pid_t(pid), 0)) return false;
+    char *streams = read_file(CAMERA_READY_PATH ".streams", 32, &length);
+    const bool healthy = streams && strtol(streams, nullptr, 10) == pid;
+    free(streams);
+    return healthy;
+}
+
+static void activate_ready_c13_update()
+{
+    if (access("/run/apcam-trial", F_OK) || access("/run/apcam-overlay", F_OK) ||
+        !c13_candidate_healthy()) return;
     APC_FileDescriptor lock(open(UPGRADE_LOCK_PATH, O_RDWR|O_CREAT|O_CLOEXEC, 0600));
-    if (directory.get() < 0 || lock.get() < 0 || flock(lock.get(), LOCK_EX|LOCK_NB) ||
-        access("/run/apcam-trial", F_OK) || access("/run/apcam-overlay", F_OK)) {
-        send_text_error(fd, 409, "Conflict", "No running trial is ready to keep.", nullptr); return;
-    }
-    if (renameat(directory.get(), "trial.c13", directory.get(), "active.c13") ||
-        fsync(directory.get()) || unlink("/run/apcam-trial")) {
-        send_text_error(fd, 500, "Update failed", "Could not confirm the trial application.", nullptr); return;
-    }
-    send_redirect(fd, "/");
+    if (lock.get() < 0 || flock(lock.get(), LOCK_EX|LOCK_NB)) return;
+    APC_FileDescriptor directory(open("/oem/apcam-update", O_DIRECTORY|O_NOFOLLOW|O_RDONLY|O_CLOEXEC));
+    if (directory.get() < 0) return;
+    if (renameat(directory.get(), "trial.c13", directory.get(), "active.c13") && errno != ENOENT) return;
+    if (!fsync(directory.get()) && !unlink("/run/apcam-trial"))
+        log_message("Activated C13 application update");
 }

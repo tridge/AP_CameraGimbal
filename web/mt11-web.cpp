@@ -331,7 +331,9 @@ static int portable_paths_init(void)
     return 0;
 }
 #else
+#ifndef APP_LIB_DIR
 #define APP_LIB_DIR APP_DIR "/libs"
+#endif
 #endif
 
 #include "APC_Translations.h"
@@ -1012,7 +1014,7 @@ static const char *replacement_defaults[] = {
 #if APCAM_HAVE_RAW_THERMAL
     "0", "Raw Thermal (16-bit)",
 #endif
-    "", "false", "false", "false", "eth0", "", "", "",
+    "", "false", "false", "false", APCAM_DEFAULT_NETWORK_INTERFACE, "", "", "",
 #if APCAM_HAVE_VPN
     "false", "zerotier", "",
 #endif
@@ -2387,6 +2389,7 @@ static bool parameter_shown(const struct parameter *parameter)
     if (APCAM_NUM_STREAMS < 2 && (!strcmp(parameter->section, "stream.sub") ||
         !strcmp(parameter->form_name, "proxy_video2_port") ||
         !strcmp(parameter->form_name, "proxy_video2_name"))) return false;
+    if (!APCAM_SUB_RESOLUTIONS && !strcmp(parameter->form_name, "sub_resolution")) return false;
     if (!APCAM_HAVE_RECORDING_RESOLUTION && !strcmp(parameter->form_name, "recording_resolution")) return false;
 #ifdef CAMERA_APP_ZT30_DEV
     const auto *field = APC_Config::find(parameter->section, parameter->key);
@@ -3114,7 +3117,14 @@ done:
 }
 #endif
 
-#if (APCAM_TARGET == APCAM_TARGET_MT11) || (defined(MT11_WEB_SITL) && !defined(WEB_SUPERVISED_TEST)) || defined(ZT30_WEB_NATIVE)
+// These cameras launch camera-app directly; other targets notify a supervisor.
+#if APCAM_TARGET == APCAM_TARGET_MT11 || APCAM_TARGET == APCAM_TARGET_C13 || (defined(MT11_WEB_SITL) && !defined(WEB_SUPERVISED_TEST))
+#define WEB_DIRECT_CAMERA_RESTART 1
+#else
+#define WEB_DIRECT_CAMERA_RESTART 0
+#endif
+
+#if WEB_DIRECT_CAMERA_RESTART || defined(ZT30_WEB_NATIVE)
 static bool line_has_timestamp(const char *line, size_t length)
 {
     return length >= 6U && line[0] == '[' &&
@@ -3259,7 +3269,7 @@ static bool save_config(const char *config_path, const char *backup_path,
 #endif
     bool existing = stat(config_path, &st) == 0;
     if (!existing) {
-#if defined(CAMERA_APP_ZT30_DEV) || defined(ZT30_WEB_DEV)
+#if defined(CAMERA_APP_ZT30_DEV) || defined(ZT30_WEB_DEV) || APCAM_TARGET == APCAM_TARGET_C13
         if (errno == ENOENT) {
             st = {}; st.st_mode = 0644; st.st_uid = geteuid(); st.st_gid = getegid();
         } else
@@ -3325,7 +3335,7 @@ static const char *config_backup_path(enum camera_kind kind)
     return REPLACEMENT_CONFIG_BACKUP_PATH;
 }
 
-#if (APCAM_TARGET == APCAM_TARGET_MT11) || (defined(MT11_WEB_SITL) && !defined(WEB_SUPERVISED_TEST))
+#if WEB_DIRECT_CAMERA_RESTART
 static const char *camera_path(enum camera_kind kind)
 {
     (void)kind;
@@ -4145,7 +4155,7 @@ static int lock_restart(char *error, size_t error_size, bool nonblocking = false
     return lock;
 }
 
-#if (APCAM_TARGET == APCAM_TARGET_MT11) || (defined(MT11_WEB_SITL) && !defined(WEB_SUPERVISED_TEST))
+#if WEB_DIRECT_CAMERA_RESTART
 static pid_t start_camera(enum camera_kind kind)
 {
     int output_pipe[2];
@@ -4205,6 +4215,9 @@ static pid_t start_camera(enum camera_kind kind)
         signal(SIGINT, SIG_DFL);
         (void)setsid();
         if (chdir(APP_DIR) < 0) _exit(127);
+#if APCAM_TARGET == APCAM_TARGET_C13
+        if (setenv("CAMERA_APP_CONFIG", REPLACEMENT_CONFIG_PATH, 1) < 0) _exit(127);
+#endif
         if (setenv("LD_LIBRARY_PATH", APP_LIB_DIR, 1) < 0 ||
             setenv("TMP", RUNTIME_DIR, 1) < 0) _exit(127);
         execl(camera_path(kind), camera_path(kind), (char *)NULL);
@@ -4218,7 +4231,7 @@ static pid_t start_camera(enum camera_kind kind)
 
 static bool restarted_config_ok(char *error, size_t error_size);
 
-#if (APCAM_TARGET == APCAM_TARGET_MT11) || (defined(MT11_WEB_SITL) && !defined(WEB_SUPERVISED_TEST))
+#if WEB_DIRECT_CAMERA_RESTART
 static bool stop_camera(char *error, size_t error_size)
 {
     pid_t pids[16];
@@ -4238,7 +4251,7 @@ static bool stop_camera(char *error, size_t error_size)
 }
 #endif
 
-#if (APCAM_TARGET == APCAM_TARGET_MT11) || (defined(MT11_WEB_SITL) && !defined(WEB_SUPERVISED_TEST))
+#if WEB_DIRECT_CAMERA_RESTART
 static bool restart_camera_direct(char *error, size_t error_size)
 {
     if (!stop_camera(error, error_size)) return false;
@@ -5267,11 +5280,7 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
 #endif
 #if WEB_HAVE_FIRMWARE_UPLOAD
 #if APCAM_TARGET == APCAM_TARGET_C13
-    if (!access("/run/apcam-trial", F_OK)) {
-        page.appendf("<form method=post action=/upgrade/confirm><input type=hidden name=csrf value=\"%s\">"
-                     "<button>Keep this C13 update</button></form>"
-                     "<p>Reboot before confirming to return to the previous application.</p>", csrf_token);
-    } else if (!access("/run/apcam-overlay", F_OK)) {
+    if (!access("/run/apcam-overlay", F_OK)) {
 #endif
     page.appendf("<form id=firmware-upload method=post action=/upgrade>"
                       "<input id=firmware type=file accept=" FIRMWARE_ACCEPT " hidden>"
@@ -8120,8 +8129,8 @@ static void handle_request(int fd, const char *peer)
     if (strcmp(request.method, "POST") == 0 && !login_route &&
         strcmp(request.path, "/logout") != 0 && strcmp(request.path, "/language") != 0 &&
 #if APCAM_TARGET == APCAM_TARGET_C13
-        !(!strcmp(request.path, "/reboot") && !access("/run/apcam-overlay", F_OK)) &&
-        strcmp(request.path, "/upgrade") != 0 && strcmp(request.path, "/upgrade/confirm") != 0 &&
+        access("/run/apcam-overlay", F_OK) != 0 &&
+        strcmp(request.path, "/upgrade") != 0 &&
         strcmp(request.path, "/users/keys/add") != 0 && strcmp(request.path, "/users/keys/remove") != 0 &&
         strcmp(request.path, "/time/sync") != 0 &&
         !(current_camera_kind() == CAMERA_REPLACEMENT &&
@@ -8385,10 +8394,6 @@ static void handle_request(int fd, const char *peer)
             free(action);
 #endif
 #if APCAM_TARGET == APCAM_TARGET_C11 || APCAM_TARGET == APCAM_TARGET_C13
-#if APCAM_TARGET == APCAM_TARGET_C13
-        } else if (!strcmp(request.path, "/upgrade/confirm")) {
-            confirm_c13_upgrade(fd);
-#endif
         } else if (strcmp(request.path, "/sensors/record/start") == 0 ||
                    strcmp(request.path, "/sensors/record/stop") == 0) {
             bool start = strcmp(request.path, "/sensors/record/start") == 0;
@@ -8501,6 +8506,10 @@ static void handle_request(int fd, const char *peer)
             if (!old_config && errno==ENOENT) old_config=strdup("");
 #endif
             (void)old_length;
+#if APCAM_TARGET == APCAM_TARGET_C13
+            // A fresh overlay has no camera.ini until the first parameter save.
+            if (!old_config && errno == ENOENT) old_config = strdup("");
+#endif
             if (old_config == NULL) {
                 snprintf(error, sizeof(error), T(S_E_CANNOT_READ), path, strerror(errno));
                 send_parameter_page(fd, error, true, &request);
@@ -8671,7 +8680,7 @@ int main(int argc, char **argv)
     }
     unsigned port = DEFAULT_PORT;
 
-#if (APCAM_TARGET == APCAM_TARGET_MT11) || (defined(MT11_WEB_SITL) && !defined(WEB_SUPERVISED_TEST)) || defined(ZT30_WEB_NATIVE)
+#if WEB_DIRECT_CAMERA_RESTART || defined(ZT30_WEB_NATIVE)
     if (argc == 2 && strcmp(argv[1], "--capture-app-log") == 0) {
         return capture_app_log(REPLACEMENT_LOG_PATH, REPLACEMENT_LOG_OLD_PATH, true);
     }
@@ -8743,6 +8752,11 @@ int main(int argc, char **argv)
     while (listen_fd >= 0) {
 #if APCAM_HAVE_VPN && !defined(MT11_WEB_TEST)
         ensure_vpn_worker();
+#endif
+#if APCAM_TARGET == APCAM_TARGET_C13
+        activate_ready_c13_update();
+#endif
+#if (APCAM_HAVE_VPN && !defined(MT11_WEB_TEST)) || APCAM_TARGET == APCAM_TARGET_C13
         struct pollfd incoming={listen_fd,POLLIN,0};
         int ready=poll(&incoming,1,1000);
         if (ready==0 || (ready<0 && errno==EINTR)) continue;

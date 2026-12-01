@@ -325,10 +325,12 @@ private:
          sizeof(((struct ca_config *)0)->main_frame_rate), NULL, 0U,
          APCAM_MAIN_FPS_MIN, APCAM_FRAME_RATE, "VIDEO_MAIN_FPS"},
 #endif
+#if APCAM_SUB_RESOLUTIONS
         {"stream.sub", "resolution", Kind::Enum,
          offsetof(struct ca_config, sub_resolution),
          sizeof(((struct ca_config *)0)->sub_resolution), sub_resolution_options,
          sizeof(sub_resolution_options) / sizeof(sub_resolution_options[0]), 0, 0, "VIDEO_SUB_RES"},
+#endif
         {"stream.sub", "codec", Kind::Enum, offsetof(struct ca_config, sub_codec),
          sizeof(((struct ca_config *)0)->sub_codec), codec_options,
          sizeof(codec_options) / sizeof(codec_options[0]), 0, 0, "VIDEO_SUB_CODEC"},

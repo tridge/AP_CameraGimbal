@@ -37,6 +37,12 @@ class Definitions(unittest.TestCase):
                 self.assertEqual('VIDEO_SUB_RES' in params, target != 'rpi_libcam_caddx')
                 self.assertEqual('VIDEO_SUB_CODEC' in params, target != 'rpi_libcam_caddx')
 
+    def test_c13_fixed_thermal_stream(self):
+        root = ET.parse(ROOT / 'build/camera-definitions/c13.xml')
+        names = {p.get('name') for p in root.findall('parameters/parameter')}
+        self.assertIn('VIDEO_SUB_CODEC', names)
+        self.assertNotIn('VIDEO_SUB_RES', names)
+
     def test_target_capabilities(self):
         for target in ('mt11', 'a8', 'zr10', 'zt30', 'z1mini'):
             with self.subTest(target=target):
