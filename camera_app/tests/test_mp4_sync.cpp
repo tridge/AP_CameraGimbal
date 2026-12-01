@@ -91,6 +91,33 @@ static void release_sync(void)
     pthread_mutex_unlock(&lock);
 }
 
+/* Every indexed fragment of a pts-timed recording spans one pts step, or the
+ * nominal frame time for the first frame and for each resume after a drop. */
+static void check_pts_durations(const char *path, uint32_t step, uint32_t nominal)
+{
+    struct stat st;
+    assert(stat(path, &st) == 0);
+    uint8_t *file = (uint8_t*)(malloc((size_t)st.st_size));
+    int fd = open(path, O_RDONLY);
+    assert(file != NULL && fd >= 0 && read(fd, file, (size_t)st.st_size) == st.st_size);
+    close(fd);
+    const auto be32 = [](const uint8_t *p) {
+        return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+    };
+    size_t pos = 0;
+    while (pos + 8 <= (size_t)st.st_size && memcmp(file + pos + 4, "sidx", 4)) pos += be32(file + pos);
+    assert(pos + 40 <= (size_t)st.st_size);
+    const uint8_t *sidx = file + pos;
+    unsigned count = ((unsigned)sidx[38] << 8) | sidx[39], resumed = 0, timed = 0;
+    for (unsigned i = 0; i < count; i++) {
+        uint32_t duration = be32(sidx + 40 + i * 12 + 4);
+        assert(duration == step || duration == nominal);
+        if (duration == nominal) resumed++; else timed++;
+    }
+    assert(resumed >= 2 && timed > 50);
+    free(file);
+}
+
 int main(int argc, char **argv)
 {
     struct stat st;
@@ -194,11 +221,17 @@ int main(int argc, char **argv)
     }
     assert(headers_length > 8 && picture_length > 8);
     assert(ca_mp4_open(&writer, path, 320, 240, 10) == 0);
+    /* With pts timing the frames lost to the stall must not be charged to
+     * the frame that resumes: it restarts at the nominal duration. */
+    const bool pts_timing = argc == 2;
+    uint64_t pts = 0;
+    if (pts_timing) ca_mp4_use_pts_timing(writer);
     assert(ca_mp4_write_video(writer, data, frame_length, 0, true, fov(88)) == 0);
     wait_for_sync();
     for (unsigned i = 0; i < 150; i++) {
-        assert(ca_mp4_write_video(writer, headers, headers_length, 0, false, fov(88)) == 0);
-        assert(ca_mp4_write_video(writer, picture, picture_length, 0, true, fov(88)) == 0);
+        pts += 20000;
+        assert(ca_mp4_write_video(writer, headers, headers_length, pts, false, fov(88)) == 0);
+        assert(ca_mp4_write_video(writer, picture, picture_length, pts, true, fov(88)) == 0);
         nanosleep(&delay, NULL);
     }
     release_sync();
@@ -206,11 +239,13 @@ int main(int argc, char **argv)
     const struct timespec settle = {.tv_sec = 1, .tv_nsec = 300000000};
     nanosleep(&settle, NULL);
     for (unsigned i = 0; i < 5; i++) {
-        assert(ca_mp4_write_video(writer, headers, headers_length, 0, false, fov(88)) == 0);
-        assert(ca_mp4_write_video(writer, picture, picture_length, 0, true, fov(88)) == 0);
+        pts += 20000;
+        assert(ca_mp4_write_video(writer, headers, headers_length, pts, false, fov(88)) == 0);
+        assert(ca_mp4_write_video(writer, picture, picture_length, pts, true, fov(88)) == 0);
     }
     free(headers); free(picture);
     assert(ca_mp4_close(writer) == 0);
+    if (pts_timing) check_pts_durations(path, 1800, 9000);
     /* about 1.5 s of the 3 s stall was kept, then the last five frames */
     assert(stat(path, &st) == 0 && st.st_size > (off_t)(60 * frame_length) &&
            st.st_size < (off_t)(120 * frame_length));

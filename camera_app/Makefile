@@ -820,6 +820,7 @@ test: tests/test_misb survey-test rpi_libcam_caddx-test timezone-test system-sta
 		-pix_fmt yuv420p -f h264 -y tests/test.h264
 	./$(LIVE_VIDEO_SERVER_TEST_TARGET) tests/test.h264
 	./$(MP4_TEST_TARGET) tests/test.h264 tests/test.mp4
+	./$(MP4_TEST_TARGET) tests/test.h264 tests/test.mp4 pts
 	./$(MP4_SYNC_TEST_TARGET) tests/test.h264
 	./$(MP4_SYNC_TEST_TARGET) tests/test.h264 misb
 	python3 tests/test_mp4_rollover.py

@@ -58,7 +58,7 @@ static int stream_write(void *opaque, const void *buffer, size_t length)
 
 /* The closed file must carry a sidx after the moov that covers it to the
  * end, and headers with the final duration, so players need not scan it. */
-static void check_index(const char *path, unsigned frames)
+static void check_index(const char *path, uint64_t ticks)
 {
     struct stat st;
     assert(stat(path, &st) == 0);
@@ -95,12 +95,11 @@ static void check_index(const char *path, unsigned frames)
         duration += be32(entry + 4);
     }
     assert(covered == (uint64_t)st.st_size);
-    /* the final access unit is written after the AUD loop counted frames */
-    assert(duration == (uint64_t)(frames + 1U) * 9000U);
+    assert(duration == ticks);
     /* mvhd duration in its 1 kHz timescale */
     const uint8_t *mvhd = file + 24 + 8;
     assert(!memcmp(mvhd + 4, "mvhd", 4) && be32(mvhd + 20) == 1000U);
-    assert(be32(mvhd + 24) == (frames + 1U) * 100U);
+    assert(be32(mvhd + 24) == ticks / 90U);
     free(file);
 }
 
@@ -116,6 +115,9 @@ int main(int argc, char **argv)
     char fragmented_path[4096];
     if ((argc != 3 && argc != 4) || stat(argv[1], &st) < 0 || st.st_size <= 0) return 2;
     const bool misb = argc == 4 && !strcmp(argv[3], "misb");
+    /* "pts": samples span the 50 ms pts interval, not the nominal 100 ms */
+    const bool pts_timing = argc == 4 && !strcmp(argv[3], "pts");
+    const uint64_t pts_step = pts_timing ? 50000U : 9000U;
     ca_video_metadata_set_format(misb ? CA_VIDEO_TELEMETRY_MISB : CA_VIDEO_TELEMETRY_APCG);
     uint8_t *data = (uint8_t*)(malloc((size_t)st.st_size));
     int fd = open(argv[1], O_RDONLY);
@@ -123,6 +125,7 @@ int main(int argc, char **argv)
     close(fd);
     unlink(argv[2]);
     if (ca_mp4_open(&writer, argv[2], 320, 240, 10) < 0) return 4;
+    if (pts_timing) ca_mp4_use_pts_timing(writer);
     if (snprintf(fragmented_path, sizeof(fragmented_path), "%s.fragmented",
                  argv[2]) >= (int)sizeof(fragmented_path)) return 5;
     unlink(fragmented_path);
@@ -140,7 +143,7 @@ int main(int argc, char **argv)
         ca_metadata_set_vehicle_attitude(0.1f, -0.2f, 0.3f);
         ca_metadata_set_gimbal_attitude(0.0f, -0.5f, 0.25f);
         ca_metadata_set_zoom(2.0f);
-        if (ca_mp4_write_video(writer, data + start, end - start, frames * 9000U, frames == 0U, fov(hfov_deg)) < 0 ||
+        if (ca_mp4_write_video(writer, data + start, end - start, frames * pts_step, frames == 0U, fov(hfov_deg)) < 0 ||
             ca_fmp4_write_video(fragmented, data + start, end - start, capture_us(frames), frames == 0U, fov(hfov_deg)) < 0) return 7;
         start = end;
         frames++;
@@ -152,7 +155,7 @@ int main(int argc, char **argv)
     }
     ca_metadata_set_position(-353632610 + (int32_t)frames, 1491652300,
                               620.25f, 36.5f, 1.25f);
-    if (ca_mp4_write_video(writer, data + start, (size_t)st.st_size - start, frames * 9000U, false, fov(hfov_deg)) < 0 ||
+    if (ca_mp4_write_video(writer, data + start, (size_t)st.st_size - start, frames * pts_step, false, fov(hfov_deg)) < 0 ||
         ca_fmp4_write_video(fragmented, data + start, (size_t)st.st_size - start, capture_us(frames), false, fov(hfov_deg)) < 0 ||
         ca_mp4_write_video(writer, standalone_sei, sizeof(standalone_sei), 0, false, fov(hfov_deg)) < 0) return 8;
     if (getenv("CA_TEST_MP4_PAUSE") != NULL) {
@@ -165,8 +168,10 @@ int main(int argc, char **argv)
     assert(output.fragments == frames + 1);
     assert(frames > 0U); /* fixture must contain per-frame AUDs */
     free(data);
-    if (!misb) check_index(argv[2], frames);
-    puts(misb ? "PASS MISB MPEG-TS and compatible fragmented-MP4 preview muxing" :
+    /* the final access unit is written after the AUD loop counted frames;
+     * with pts timing only the first sample keeps the nominal duration */
+    if (!misb) check_index(argv[2], pts_timing ? 9000U + frames * 4500ULL : (frames + 1ULL) * 9000U);
+    puts(pts_timing ? "PASS H.264 MP4 pts-timed sample durations" : misb ? "PASS MISB MPEG-TS and compatible fragmented-MP4 preview muxing" :
                 "PASS H.264 MP4 and fragmented-MP4 muxing");
     return 0;
 }
