@@ -212,9 +212,9 @@ These override the text above where they differ.
    connection (reconnect resumes at the newest frame).
 5. Epochs keep raw ticks, the presentation offset and the last committed
    Cluster separately. A join Cluster identical to the last committed one
-   is dropped. Same epoch needs byte-identical Tracks, raw ticks later than
-   the last raw ticks, and a raw advance within 10 s of the wall-clock
-   advance; otherwise a new epoch starts. Different Tracks end the session.
+   is dropped. TrackUIDs may change on restart. Other changes to Tracks end
+   the session. For a single-track stream, the same epoch needs later raw
+   ticks and a raw advance within 10 s of the wall-clock advance.
 6. Clusters of later epochs are rewritten before they are parsed, so frame
    `offset` and `extents` come from the stored bytes. The Info Duration
    element is removed from the stored prefix.

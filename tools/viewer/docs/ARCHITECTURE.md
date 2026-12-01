@@ -69,11 +69,27 @@ order with id equal to index, which the live batch path relies on to avoid
 sorting and searching a long index. Nothing is evicted; when storage runs out
 capture stops and what was received stays readable.
 
-A connection whose first Cluster repeats the last one held is the relay's join
-point and is dropped. It continues the same epoch if its Tracks are identical
-and its timestamp advanced by about the wall-clock time since the last frame;
-otherwise a new epoch starts, placed after the frames held by the wall-clock
-gap, with its Cluster Timestamp elements rewritten before parsing. Frames keep
+SupportProxy's combined stream is the same live Matroska with a second track:
+the camera's H.264/HEVC video, remuxed by the proxy, beside the FFV1 thermal
+track, one frame to a Cluster. `LiveRecorder` indexes both, numbering each
+track's frames from zero, reads the video frames' telemetry from their SEI
+while the Cluster is in memory, and does not keep video frames that precede a
+keyframe after a gap, as a saved file would offer them as decodable. The stream's
+SegmentUID names one run of the proxy's mux: within a run timestamps strictly
+increase, so on a rejoin anything at or before the last Cluster stored is
+replay; another run is a new epoch.
+`LiveSource` keeps a frame list per track. `frames`, and the batches it emits,
+are the selected track's, so `main.js` and the decoders see one track as
+before; `selectTrack()` and `attach()` let `openVideo()` show the other track
+of the same source without reconnecting. The picture-in-picture inset
+(`ui/inset-view.js`) has its own decoder over the thermal track's list and
+never delays the video.
+
+On a single-track connection, a first Cluster identical to the last one held
+is relay replay and is dropped. A compatible stream continues the same epoch
+if its timestamp advances by about the elapsed wall-clock time. A format change
+ends capture. A new epoch starts after the frames held, separated by the
+wall-clock gap, with its Cluster Timestamp elements rewritten before parsing. Frames keep
 `epoch` and `sourceTimestampTicks`. Following the live edge is a mode of the
 single play loop, never a second presenter. End live keeps the `LiveSource` as
 the packet source and swaps `state.file` for a snapshot `File`; the session's

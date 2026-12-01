@@ -67,6 +67,25 @@ that video port; the viewer uses the port's TLS WebSocket. If the proxy entry ha
 dialog, or append `#pw=PASSWORD` to a `?live=` link (the fragment is not sent
 to the web server and is removed from the address bar).
 
+SupportProxy can also serve a camera's video and its raw thermal stream as one
+stream, at `/mux/A,B` on the video slot's port (for an MT11,
+`?live=wss://HOST:PORT/mux/1,3`; percent-encode the address in a link). A
+**View** control then appears beside Video zoom:
+
+- **RGB + thermal** (the default): the video, with the raw thermal picture
+  inset at the lower right. The inset shows the newest thermal frame at or
+  before the video frame, paired by the stream's timestamps, and fades when
+  that frame is more than a second old. Click it to see thermal alone.
+- **RGB**: the video alone.
+- **Thermal**: the raw thermal picture alone, with the thermal tools.
+
+Changing the view shows the other track of the same recording at the same
+time; the stream is not reopened, and following the live edge carries on. The
+timeline, map and telemetry follow the track on show, and each track has its
+own findings and review settings. The Palette
+control colours the thermal picture only. **Save recording** writes one `.mkv`
+with both tracks; opened again as a file it shows the video track only for now.
+
 The image shows the newest frame and the map path grows as the flight goes
 on. Everything received since the page connected is kept in the browser
 (origin-private file storage, or up to 512 MiB of memory without it), so:
@@ -79,9 +98,8 @@ on. Everything received since the page connected is kept in the browser
   straight to the newest frame.
 - **Save recording** downloads what has been received so far, as a raw thermal
   MKV or an MPEG-TS file, which opens in this viewer like any other recording.
-- **End live** stops receiving. The recording stays open and is then an
-  ordinary indexed recording, so Create splat and everything else that needs a
-  complete file works.
+- **End live** stops receiving. The recording stays open for indexed review.
+  **Create splat** is unavailable for combined RGB and thermal recordings.
 
 Palettes, pixel readings, findings, Project video, 2D/3D, Follow, flight logs
 and (for raw thermal) the thermal workbench work on a live stream as they do
