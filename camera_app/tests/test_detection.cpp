@@ -221,6 +221,40 @@ static void test_tracker()
         assert(t.active() == 1 && t.next(1100, r));
         assert(abs(abs(r.last.lon_e7)-1800000000) <= 1);
     }
+    {   // with confirmation turned off, a lost object is back at its next sighting
+        ca_detection_tracker t;
+        ca_tracker_config c; c.confirm_ms = 500; c.lost_ms = 1000;
+        t.configure(c);
+        t.add(at(1000));
+        t.add(at(1200));
+        assert(t.next(1200, r) && r.flags == CA_DETECTION_FIRST_REPORT);
+        t.tick(3000);
+        assert(t.next(3000, r) && r.flags == CA_DETECTION_LOST);
+        t.add(at(5000));
+        assert(!t.next(5000, r) && t.active() == 0);
+        c.confirm_ms = 0;
+        t.configure(c);
+        // the sighting already made does not count: the next one does
+        assert(t.active() == 0 && !t.next(5000, r));
+        t.add(at(5200));
+        assert(t.active() == 1 && t.next(5200, r) && r.id == 1 && r.flags == 0);
+    }
+    {   // a sighting before detection was turned off does not confirm one after
+        ca_detection_tracker t;
+        ca_tracker_config c; c.confirm_ms = 500; c.lost_ms = 1000;
+        t.configure(c);
+        t.add(at(1000));
+        t.add(at(1200));
+        assert(t.next(1200, r));
+        t.tick(3000);
+        assert(t.next(3000, r) && r.flags == CA_DETECTION_LOST);
+        t.add(at(5000));
+        t.clear();
+        t.add(at(5200));
+        assert(!t.next(5200, r));
+        t.add(at(5400));
+        assert(t.next(5400, r) && r.id == 1 && r.flags == 0);
+    }
     {   // enabling confirmation while a first report is pending
         ca_detection_tracker t;
         t.add(at(1000));

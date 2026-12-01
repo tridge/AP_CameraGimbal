@@ -54,6 +54,7 @@ static void *run_scans(void *opaque)
         guard.unlock();
         uint64_t start = monotonic_us();
         sample.scan = ca_thermal_detect(w.pixels, config, w.scratch);
+        sample.log_otsu = config.log_otsu;
         sample.scan_us = monotonic_us() - start;
         guard.lock();
         if (sample.generation == w.generation) {
@@ -64,6 +65,8 @@ static void *run_scans(void *opaque)
                 w.queue[index % w.capacity] = sample;
                 w.write_index.store(index + 1, std::memory_order_release);
             }
+        } else {
+            ++w.dropped;
         }
         if (sample.scan.bad) ++w.bad;
         w.reserved = false;
@@ -106,7 +109,8 @@ bool ca_thermal_worker_configure(ca_thermal_worker &w, const ca_scan_config &c)
     w.config = c;
     ++w.generation;
     w.have_last = false;
-    w.read_index.store(w.write_index.load(std::memory_order_acquire), std::memory_order_release);
+    const unsigned end = w.write_index.load(std::memory_order_relaxed);
+    w.dropped += end - w.read_index.exchange(end, std::memory_order_release);
     return true;
 }
 
