@@ -94,7 +94,7 @@ void ca_detection_tracker::configure(const ca_tracker_config &c)
 {
     const bool enabling_confirmation = !config.confirm_ms && c.confirm_ms;
     config = c;
-    // with confirmation off nothing may stay tentative
+    // with confirmation off nothing may stay tentative: a lost object is back at its next sighting
     for (auto &o : objects) {
         if (!o.used) continue;
         if (!c.confirm_ms) o.confirmed = true;
@@ -193,7 +193,7 @@ void ca_detection_tracker::add(const ca_detection &d)
         o.again = o.lost;
         if (o.lost && o.confirmed) {
             // back in view under the ID it had
-            o.lost = false;
+            o.lost = o.again = false;
             live.push_back(uint32_t(best-objects.data()));
         }
         return;
@@ -264,6 +264,8 @@ void ca_detection_tracker::clear()
         else retire(slot);
     }
     live.clear();
+    // a sighting from before this confirms nothing after it
+    for (auto &o : objects) o.again = false;
 }
 
 void ca_detection_encode(const ca_detection_report &r, uint32_t boot_ms, uint8_t p[96])

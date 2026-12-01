@@ -5,6 +5,7 @@
 
 static std::atomic<ca_thermal_worker *> detector{nullptr};
 static std::atomic<bool> detector_enabled{false};
+static std::atomic<uint32_t> late_frames{0};
 
 bool ca_detector_start()
 {
@@ -18,6 +19,7 @@ void ca_detector_stop()
 {
     detector_enabled.store(false);
     ca_thermal_worker_close(detector.exchange(nullptr));
+    late_frames.store(0);
 }
 
 bool ca_detector_configure(const ca_detect_config &c)
@@ -36,6 +38,9 @@ bool ca_detector_configure(const ca_detect_config &c)
     scan.rate_hz = c.rate_hz;
     scan.detector.gap_bins = c.gap;
     static_assert(int(ca_detect_allowance::fixed) == CA_DETECT_FIXED &&
+                  int(ca_detect_allowance::capped) == CA_DETECT_CAPPED &&
+                  int(ca_detect_allowance::square_root) == CA_DETECT_ROOT &&
+                  int(ca_detect_allowance::fixed_then_root) == CA_DETECT_FIXED_ROOT &&
                   int(ca_detect_allowance::proportional) == CA_DETECT_PROPORTIONAL, "allowance order");
     scan.detector.allowance = ca_detect_allowance(c.allow);
     scan.detector.log_otsu = c.log;
@@ -77,6 +82,11 @@ void ca_detector_submit(const uint16_t *pixels, unsigned width, unsigned height,
     (void)ca_thermal_worker_submit(*worker, pixels, width, height, mono_us, utc_us, &context);
 }
 
+void ca_detector_late()
+{
+    if (ca_detector_enabled()) late_frames.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool ca_detector_poll(ca_scan_sample &sample)
 {
     auto *worker = detector.load();
@@ -86,5 +96,7 @@ bool ca_detector_poll(ca_scan_sample &sample)
 ca_scan_counters ca_detector_counters()
 {
     auto *worker = detector.load();
-    return worker ? ca_thermal_worker_counters(*worker) : ca_scan_counters{};
+    auto counters = worker ? ca_thermal_worker_counters(*worker) : ca_scan_counters{};
+    counters.bad_frames += late_frames.load(std::memory_order_relaxed);
+    return counters;
 }

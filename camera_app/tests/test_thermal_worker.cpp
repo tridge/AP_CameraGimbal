@@ -64,19 +64,25 @@ int main()
     pixels[0] = pixels[1] = pixels[2] = 18000;
     wait_for(w, 10);
     assert(ca_thermal_worker_poll(w, sample) && sample.scan.detected);
+    assert(!sample.log_otsu);
     assert(sample.scan.peak == 20000);
     assert(submit(w, 2200000));
+    wait_for(w, 11);
+    assert(submit(w, 2400000));
     c.enabled = false;
     assert(ca_thermal_worker_configure(w, c));
-    wait_for(w, 11);
+    wait_for(w, 12);
+    assert(ca_thermal_worker_counters(w).result_drops == 3);
     assert(!ca_thermal_worker_poll(w, sample));
     assert(!submit(w, 2400000));
     c.enabled = true;
+    c.detector.log_otsu = true;
     assert(ca_thermal_worker_configure(w, c));
     assert(submit(w, 2200000));
-    wait_for(w, 12);
+    wait_for(w, 13);
     assert(ca_thermal_worker_poll(w, sample));
     assert(sample.generation == first_generation+2);
+    assert(sample.log_otsu);
     assert(submit(w, 2400000));
     ca_thermal_worker_close(worker);
 }

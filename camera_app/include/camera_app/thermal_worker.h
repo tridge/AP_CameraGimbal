@@ -23,6 +23,7 @@ struct ca_scan_context {
 
 struct ca_scan_sample {
     ca_thermal_detect_result scan;
+    bool log_otsu;
     uint64_t mono_us, utc_us, generation, scan_us;
     ca_scan_context context;
 };

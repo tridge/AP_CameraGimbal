@@ -57,7 +57,7 @@ static void detect_scan(struct ca_mavlink_server *s, uint64_t now, const ca_scan
         } else if(status==CA_PROJECT_NO_POSE || status==CA_PROJECT_NO_GEOMETRY) d.no_pose++;
         else d.no_terrain++;
     }
-    if(!s->settings.detect.log) return;
+    if(!sample.log_otsu) return;
     CA_BINLOG(CA_LOG_TDET,ca_log_tdet,.frame_us=sample.mono_us,.flags=flags,.position=status,
         .gap=uint16_t(r.gap_bins),.hot=r.hot_count,.threshold=r.split?r.threshold/64.0f-273.15f:NAN,.mask=r.mask_count,
         .window=r.window_count,.x=r.x,.y=r.y,.peak=peak,.scan_us=uint32_t(sample.scan_us));
@@ -95,6 +95,11 @@ static void update_detection(struct ca_mavlink_server *s, uint64_t now)
     // settings that could not be applied are tried again every few seconds, not every loop
     if(d.configured ? !same_detect_config(cfg,d.applied) : now-d.retry_ms>=5000 || !d.retry_ms) {
         d.retry_ms=now;
+        // What was scanned under the old settings is counted first, then what is still in view
+        // is judged at this tick.
+        ca_scan_sample scanned;
+        while(ca_detector_poll(scanned)) detect_scan(s,now,scanned);
+        if(now>250) d.tracker.tick(now-250);
         if(d.applied.enable && !cfg.enable) d.tracker.clear();
         ca_tracker_config t;
         // Both windows must span more than one scan, or a steady source could never be confirmed
