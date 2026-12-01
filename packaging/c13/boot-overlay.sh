@@ -24,6 +24,11 @@ fi
 # Exit 2: nothing was started, so the launcher falls back to the factory application.
 if ! "$trial"; then prepare "$store/active.c13" || exit 2; fi
 (umask 077 && mkdir -p /oem/apcam-settings)
+# Stock /etc/resolv.conf points into tmpfs. Preserve any resolver provided by
+# the base OS; static camera networks can provision one alongside camera.ini.
+if [ -s /oem/apcam-settings/resolv.conf ] && [ ! -e /tmp/resolv.conf ]; then
+    (set -C; cat /oem/apcam-settings/resolv.conf > /tmp/resolv.conf) || echo "C13 resolver setup failed" >&2
+fi
 export CAMERA_APP_CONFIG=/oem/apcam-settings/camera.ini
 sh "$store/S99apcam" thermal /run/apcam || echo "C13 thermal startup failed" >&2
 /sbin/start-stop-daemon -S -o -b -x "$(readlink -f /run/apcam/camera-app)"
