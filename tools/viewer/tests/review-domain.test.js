@@ -7,7 +7,15 @@ import {
   frameAt,
   rebaseReviewTime,
 } from '../src/domain/time.js';
-import { celsius, stretch, colorize, rawPixel, thermalPeaks } from '../src/domain/thermal.js';
+import {
+  celsius,
+  stretch,
+  colorize,
+  rawPixel,
+  thermalPeaks,
+  savedRotationMode,
+  displayRotation,
+} from '../src/domain/thermal.js';
 import { ElevationModel, cameraRay, validPose } from '../src/domain/geometry.js';
 
 test('piecewise clocks preserve labels, refuse extrapolation and reject ambiguous dates', () => {
@@ -217,4 +225,18 @@ test('pose longitude interpolation crosses the antimeridian along the short arc'
   assert.ok(Math.abs(Math.abs(timeline.at(1.5e6).position.lon_e7 / 1e7) - 180) < 1e-8);
   assert.ok(timeline.at(1.25e6).position.lon_e7 > 179.9e7);
   assert.ok(timeline.at(1.75e6).position.lon_e7 < -179.9e7);
+});
+
+test('display rotation follows the recording unless a review chose otherwise', () => {
+  assert.equal(savedRotationMode({}), 'auto');
+  assert.equal(savedRotationMode({ rotation: 0 }), 'auto'); // the old default, not a choice
+  assert.equal(savedRotationMode({ rotation: 180 }), 180); // an old chosen 180
+  assert.equal(savedRotationMode({ rotation: 180, rotationMode: 'auto' }), 'auto');
+  assert.equal(savedRotationMode({ rotation: 180, rotationMode: 0 }), 0);
+  assert.equal(savedRotationMode({ rotationMode: 90 }), 'auto');
+  assert.equal(displayRotation('auto', { rotation_deg: 180 }), 180);
+  assert.equal(displayRotation('auto', { rotation_deg: 0 }), 0);
+  assert.equal(displayRotation('auto', null), 0);
+  assert.equal(displayRotation(0, { rotation_deg: 180 }), 0);
+  assert.equal(displayRotation(180, { rotation_deg: 0 }), 180);
 });

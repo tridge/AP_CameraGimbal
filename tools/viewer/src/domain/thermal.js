@@ -205,6 +205,17 @@ export function thermalPeaks(pixels, width, height, count = 6) {
   }
   return selected;
 }
+// Display rotation mode of a saved review: 'auto', 0 or 180. Reviews saved
+// before the automatic mode only recorded a chosen 180.
+export function savedRotationMode(saved) {
+  if ([0, 180, 'auto'].includes(saved?.rotationMode)) return saved.rotationMode;
+  return saved?.rotation === 180 ? 180 : 'auto';
+}
+// Display rotation in degrees; 'auto' follows the frame's recorded rotation.
+export function displayRotation(mode, metadata) {
+  if (mode !== 'auto') return mode === 180 ? 180 : 0;
+  return metadata?.rotation_deg === 180 ? 180 : 0;
+}
 export function rawPixel(displayX, displayY, width, height, rotation) {
   const x = Math.floor(displayX),
     y = Math.floor(displayY);
