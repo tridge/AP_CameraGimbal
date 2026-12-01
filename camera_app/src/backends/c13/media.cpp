@@ -229,7 +229,9 @@ private:
             if (!s.healthy) {
                 {
                     std::lock_guard<std::mutex> lock(record_mutex);
-                    close_recorders();
+                    // Capture will reopen. Keep both files open and resume this
+                    // encoder at the next independently decodable frame.
+                    s.wait_key = true;
                 }
                 usleep(500000);
                 continue;
