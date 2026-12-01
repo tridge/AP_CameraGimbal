@@ -752,6 +752,7 @@ try:
         "osd_thermal_fov": "true",
         "log_disarmed": "false",
         "thermal_palette": "white_hot",
+        "thermal_gain": "low",
         "raw_stream_fps": "8",
         "raw_record_fps": "3",
         "autorecord": "while_armed",
@@ -838,6 +839,7 @@ try:
     assert 'autorecord = while_armed' in saved_config
     assert 'stream_fps = 8' in saved_config
     assert 'record_fps = 3' in saved_config
+    assert 'gain = low' in saved_config
     assert '[detect]' in saved_config and 'enable = true' in saved_config and 'gap = 40' in saved_config
     assert 'allow = fixed_root' in saved_config and 'radius_m = 20' in saved_config
     assert 'alias = main.264' in saved_config and 'alias = ""' in saved_config
