@@ -46,7 +46,7 @@ class Camera:
         self.config.write_text('[mavlink]\nsystem_id=1\n[recording]\nautorecord=false\n[logging]\ndisarmed=true\n' + detect)
         gp, mp = port(socket.SOCK_DGRAM), port()
         env = dict(os.environ, CAMERA_APP_BACKEND=backend, CAMERA_APP_UART=f'udp://127.0.0.1:{gp}',
-                   CAMERA_APP_PORT=str(port()), CAMERA_APP_RTSP_PORT=str(port()), CAMERA_APP_RAW_THERMAL_PORT=str(port()),
+                   CAMERA_APP_PORT=str(port()), CAMERA_APP_RTSP_PORT=str(port(count=2)), CAMERA_APP_RAW_THERMAL_PORT=str(port()),
                    CAMERA_APP_MAVLINK_TCP_PORT=str(mp), CAMERA_APP_MAVLINK_UDP_PORT='0',
                    CAMERA_APP_CONFIG=str(self.config), CAMERA_APP_READY_PATH=str(root/'camera.ready'),
                    CAMERA_APP_RECORD_STATE=str(root/'recording.state'), CAMERA_APP_RECORD_ROOT=str(root/'record'),

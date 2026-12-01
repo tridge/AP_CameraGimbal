@@ -47,20 +47,28 @@ def decode(message):
     return report
 
 
-def port(kind=None):
-    """a port free for the given kind of socket, or for both when not given"""
-    while True:
+taken = set()
+
+
+def port(kind=None, count=1):
+    """the first of count ports free for the given kind of socket, or for both when not given"""
+    for _ in range(100):
         with socket.socket(socket.AF_INET, kind or socket.SOCK_STREAM) as s:
-            s.bind(('127.0.0.1', 0))
+            s.bind(('', 0))
             number = s.getsockname()[1]
-            if kind:
-                return number
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
-                    u.bind(('127.0.0.1', number))
-                return number
-            except OSError:
-                continue
+        wanted = set(range(number, number + count))
+        if wanted & taken:
+            continue
+        try:
+            for n in wanted:
+                for k in ((kind,) if kind else (socket.SOCK_STREAM, socket.SOCK_DGRAM)):
+                    with socket.socket(socket.AF_INET, k) as s:
+                        s.bind(('', n))
+            taken.update(wanted)
+            return number
+        except (OSError, OverflowError):
+            continue
+    raise RuntimeError('no free port found')
 
 
 class Telemetry:
@@ -376,7 +384,9 @@ def main():
                       f'camera_component_id={flight.camera if flight else args.camera_component_id or 100}\n'
                       '[recording]\nautorecord=false\n[logging]\ndisarmed=true\n[detect]\n' +
                       ''.join(f'{k}={v}\n' for k, v in settings.items()))
-    gp, mp, rp = port(socket.SOCK_DGRAM), args.mavlink_port or port(), port()
+    if args.mavlink_port:
+        taken.add(args.mavlink_port)
+    gp, mp, rp = port(socket.SOCK_DGRAM), args.mavlink_port or port(), port(count=2)
     env = dict(os.environ, CAMERA_APP_BACKEND=args.backend, CAMERA_APP_UART=f'udp://127.0.0.1:{gp}',
                CAMERA_APP_PORT=str(port()), CAMERA_APP_RTSP_PORT=str(rp), CAMERA_APP_RAW_THERMAL_PORT=str(port()),
                CAMERA_APP_MAVLINK_TCP_PORT=str(mp), CAMERA_APP_MAVLINK_UDP_PORT='0',
