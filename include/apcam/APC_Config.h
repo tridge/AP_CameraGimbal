@@ -331,6 +331,10 @@ private:
          sizeof(((struct ca_config *)0)->sub_resolution), sub_resolution_options,
          sizeof(sub_resolution_options) / sizeof(sub_resolution_options[0]), 0, 0, "VIDEO_SUB_RES"},
 #endif
+#if APCAM_HAVE_SUB_BITRATE
+        {"stream.sub", "bitrate_kbps", Kind::Uint, offsetof(struct ca_config, sub_bitrate_kbps),
+         sizeof(((struct ca_config *)0)->sub_bitrate_kbps), NULL, 0U, 128, 8000, "VIDEO_SUB_KBPS"},
+#endif
         {"stream.sub", "codec", Kind::Enum, offsetof(struct ca_config, sub_codec),
          sizeof(((struct ca_config *)0)->sub_codec), codec_options,
          sizeof(codec_options) / sizeof(codec_options[0]), 0, 0, "VIDEO_SUB_CODEC"},
@@ -354,6 +358,7 @@ private:
          sizeof(((struct ca_config *)0)->saturation), NULL, 0U, 0, 100, "IMG_SATURATION"},
         {"image", "contrast", Kind::Int, offsetof(struct ca_config, contrast),
          sizeof(((struct ca_config *)0)->contrast), NULL, 0U, 0, 100, "IMG_CONTRAST"},
+#if APCAM_HAVE_EXPOSURE_CONTROLS
         {"image", "exposure_compensation", Kind::Int,
          offsetof(struct ca_config, exposure_compensation),
          sizeof(((struct ca_config *)0)->exposure_compensation), NULL, 0U, -10, 10, "IMG_EXPOSURE"},
@@ -370,6 +375,7 @@ private:
          offsetof(struct ca_config, white_balance),
          sizeof(((struct ca_config *)0)->white_balance), wb_options,
          sizeof(wb_options) / sizeof(wb_options[0]), 0, 0, "IMG_WHITE_BAL"},
+#endif
         {"mavlink", "position_targeting", Kind::Bool,
          offsetof(struct ca_config, position_targeting),
          sizeof(((struct ca_config *)0)->position_targeting), NULL, 0U, 0, 0, "MAV_POS_TARGET"},

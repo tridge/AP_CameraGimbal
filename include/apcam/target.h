@@ -47,6 +47,12 @@
 #ifndef APCAM_HAVE_RECORDING_RESOLUTION
 #define APCAM_HAVE_RECORDING_RESOLUTION 1
 #endif
+#ifndef APCAM_HAVE_EXPOSURE_CONTROLS
+#define APCAM_HAVE_EXPOSURE_CONTROLS 1
+#endif
+#ifndef APCAM_HAVE_SUB_BITRATE
+#define APCAM_HAVE_SUB_BITRATE 0
+#endif
 /* Main stream encoder settings. A target opts in to each separately:
  *   APCAM_HAVE_VIDEO_BITRATE     VIDEO_MAIN_KBPS    ([stream.main] bitrate_kbps)
  *   APCAM_HAVE_VIDEO_FRAME_RATE  VIDEO_MAIN_FPS     ([stream.main] frame_rate)

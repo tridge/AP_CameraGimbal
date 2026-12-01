@@ -28,22 +28,24 @@ bool ctl(int fd, unsigned long request, void *arg)
 
 class Encoder {
 public:
-    bool open(int id, bool jpeg, unsigned w, unsigned h, unsigned fps, unsigned kbps)
+    bool open(int id, bool jpeg, unsigned w, unsigned h, unsigned fps, unsigned kbps, bool use_hevc)
     {
+        hevc = use_hevc;
         VENC_CHN_ATTR_S c{};
         static_assert(sizeof(c) == 136 && sizeof(VENC_PACK_S) == 136, "C13 Rockit ABI");
         auto &a = c.stVencAttr;
-        a.enType = jpeg ? RK_VIDEO_ID_JPEG : RK_VIDEO_ID_AVC;
+        a.enType = jpeg ? RK_VIDEO_ID_JPEG : (hevc ? RK_VIDEO_ID_HEVC : RK_VIDEO_ID_AVC);
         a.enPixelFormat = RK_FMT_YUV420SP;
         a.u32MaxPicWidth = a.u32PicWidth = a.u32VirWidth = w;
-        a.u32MaxPicHeight = a.u32PicHeight = a.u32VirHeight = h;
+        a.u32MaxPicHeight = a.u32PicHeight = h;
+        a.u32VirHeight = (h + 15U) & ~15U;
         a.bByFrame = RK_TRUE;
         a.u32StreamBufCnt = 2;
         a.u32BufSize = w*h*3/2;
         if (!jpeg) {
-            a.u32Profile = 66;
-            c.stRcAttr.enRcMode = VENC_RC_MODE_H264CBR;
-            auto &rc = c.stRcAttr.stH264Cbr;
+            a.u32Profile = hevc ? 0 : 66;
+            c.stRcAttr.enRcMode = hevc ? VENC_RC_MODE_H265CBR : VENC_RC_MODE_H264CBR;
+            auto &rc = hevc ? c.stRcAttr.stH265Cbr : c.stRcAttr.stH264Cbr;
             // This Rockit version rejects on-demand IDRs. Bound the time a
             // recorder or a newly connected viewer waits for a decodable frame.
             rc.u32Gop = 5;
@@ -75,7 +77,9 @@ public:
         key = false;
         if (ok) {
             for (size_t i = 2; i+1 < out.size(); ++i) {
-                if (out[i-2] == 0 && out[i-1] == 0 && out[i] == 1 && (out[i+1]&31) == 5) {
+                if (out[i-2] || out[i-1] || out[i] != 1) continue;
+                unsigned type = hevc ? (out[i+1] >> 1) & 63 : out[i+1] & 31;
+                if (hevc ? (type >= 16 && type <= 21) : type == 5) {
                     key = true;
                     break;
                 }
@@ -94,7 +98,7 @@ public:
     }
 private:
     int channel{-1};
-    bool receiving{};
+    bool hevc{}, receiving{};
 };
 }
 
@@ -137,7 +141,7 @@ struct C13Pipeline::State {
                 dst[x] = row[sx*(stream ? 2 : 1)];
             }
             if (y & 1) continue;
-            dst = pixels + (height+dy/2)*width;
+            dst = pixels + (input.stVFrame.u32VirHeight+dy/2)*width;
             if (!stream) row = src + (sh+sy/2)*pitch;
             for (unsigned x = 0; x < width; x += 2) {
                 unsigned pos = xmap[rotate ? width - 2 - x : x] & ~1U;
@@ -153,7 +157,7 @@ C13Pipeline::~C13Pipeline() = default;
 bool C13Pipeline::start_media() { return sdk("SYS_Init", RK_MPI_SYS_Init()); }
 void C13Pipeline::stop_media() { RK_MPI_SYS_Exit(); }
 
-bool C13Pipeline::open(unsigned stream, unsigned w, unsigned h, unsigned fps, unsigned kbps)
+bool C13Pipeline::open(unsigned stream, unsigned w, unsigned h, unsigned fps, unsigned kbps, bool hevc)
 {
     State &v = *s;
     v.stream = stream; v.width = w; v.height = h; v.fps = fps;
@@ -193,13 +197,19 @@ bool C13Pipeline::open(unsigned stream, unsigned w, unsigned h, unsigned fps, un
     if (!ctl(v.fd, VIDIOC_STREAMON, &v.type)) return false;
     v.streaming = true;
     auto &in = v.input.stVFrame;
-    if (!sdk("MmzAlloc", RK_MPI_SYS_MmzAlloc(&in.pMbBlk, nullptr, nullptr, w*h*3/2))) return false;
+    in.u32VirHeight = (h + 15U) & ~15U;
+    if (!sdk("MmzAlloc", RK_MPI_SYS_MmzAlloc(&in.pMbBlk, nullptr, nullptr, w*in.u32VirHeight*3/2))) return false;
     v.pixels = static_cast<uint8_t *>(RK_MPI_MB_Handle2VirAddr(in.pMbBlk));
+    if (!v.pixels) return false;
+    if (in.u32VirHeight != h) {
+        memset(v.pixels + w*h, 16, w*(in.u32VirHeight-h));
+        memset(v.pixels + w*(in.u32VirHeight+h/2), 128, w*(in.u32VirHeight-h)/2);
+    }
     in.u32Width = in.u32VirWidth = w;
-    in.u32Height = in.u32VirHeight = h;
+    in.u32Height = h;
     in.enPixelFormat = RK_FMT_YUV420SP;
     in.enField = VIDEO_FIELD_FRAME;
-    return v.pixels && v.encoder.open(stream, false, w, h, fps, kbps);
+    return v.encoder.open(stream, false, w, h, fps, kbps, hevc);
 }
 
 
@@ -229,6 +239,6 @@ bool C13Pipeline::photo(std::vector<uint8_t> &jpeg)
     State &v = *s;
     Encoder encoder;
     bool key;
-    return v.have_image && encoder.open(2 + v.stream, true, v.width, v.height, v.fps, 0) &&
+    return v.have_image && encoder.open(2 + v.stream, true, v.width, v.height, v.fps, 0, false) &&
            encoder.encode(v.input, jpeg, key);
 }

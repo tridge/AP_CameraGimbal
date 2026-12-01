@@ -46,6 +46,9 @@ void ca_config_defaults(struct ca_config *config)
 #if APCAM_HAVE_VIDEO_BITRATE
     config->main_bitrate_kbps = APCAM_DEFAULT_MAIN_BITRATE_KBPS;
 #endif
+#if APCAM_HAVE_SUB_BITRATE
+    config->sub_bitrate_kbps = APCAM_DEFAULT_SUB_BITRATE_KBPS;
+#endif
 #if APCAM_HAVE_VIDEO_FRAME_RATE
     config->main_frame_rate = APCAM_FRAME_RATE;
 #endif

@@ -81,6 +81,9 @@ static const struct ca_camera_parameter parameters[] = {
 #if APCAM_SUB_RESOLUTIONS
     CONFIG("VIDEO_SUB_RES", "Secondary RGB stream resolution"),
 #endif
+#if APCAM_HAVE_SUB_BITRATE
+    CONFIG("VIDEO_SUB_KBPS", "Secondary stream bitrate (kbps)"),
+#endif
     CONFIG("VIDEO_SUB_CODEC", "Secondary stream codec"),
 #endif
 #if APCAM_HAVE_RECORDING_RESOLUTION
@@ -103,11 +106,13 @@ static const struct ca_camera_parameter parameters[] = {
     CONFIG("IMG_BRIGHTNESS", "Brightness"),
     CONFIG("IMG_SATURATION", "Saturation"),
     CONFIG("IMG_CONTRAST", "Contrast"),
+#if APCAM_HAVE_EXPOSURE_CONTROLS
     CONFIG("IMG_EXPOSURE", "Exposure compensation"),
     CONFIG("IMG_ISO", "ISO"),
     CONFIG("IMG_SHUTTER", "Shutter speed"),
     CONFIG("IMG_METERING", "Exposure metering"),
     CONFIG("IMG_WHITE_BAL", "White balance"),
+#endif
 #endif
     CONFIG("OSD_CROSS", "Targeting cross"),
 #if APCAM_HAVE_OVERLAY_RECORDING_SELECT

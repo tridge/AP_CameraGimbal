@@ -772,6 +772,10 @@ static const struct parameter replacement_parameters[] = {
     {"sub_resolution", "stream.sub", "resolution", S_P_SUB_RESOLUTION,
      TARGET_TEXT(S_H_SUB_RESOLUTION_MT11, S_H_SUB_RESOLUTION_A8),
      PARAM_ENUM, 0, 0, 0, sub_resolution_options, sizeof(sub_resolution_options) / sizeof(sub_resolution_options[0])},
+#if APCAM_HAVE_SUB_BITRATE
+    {"sub_bitrate", "stream.sub", "bitrate_kbps", S_P_SUB_BITRATE, S_H_STREAM_BITRATE,
+     PARAM_INTEGER, 128, 8000, 1, NULL, 0},
+#endif
     {"sub_codec", "stream.sub", "codec", S_P_SUB_CODEC, S_H_SUB_CODEC,
      PARAM_ENUM, 0, 0, 0, replacement_codec_options, sizeof(replacement_codec_options) / sizeof(replacement_codec_options[0])},
     {"main_alias", "stream.main", "alias", S_P_MAIN_ALIAS, S_H_MAIN_ALIAS,
@@ -801,6 +805,7 @@ static const struct parameter replacement_parameters[] = {
     {"contrast", "image", "contrast", S_P_CONTRAST,
      TARGET_TEXT(S_H_CONTRAST_MT11, S_H_CARDV_CONTRAST),
      PARAM_INTEGER, 0, 100, 1, NULL, 0},
+#if APCAM_HAVE_EXPOSURE_CONTROLS
     {"exposure_compensation", "image", "exposure_compensation",
      S_P_EXPOSURE_COMP, S_H_EXPOSURE_COMP_APP,
      PARAM_INTEGER, -10, 10, 1, NULL, 0},
@@ -812,6 +817,7 @@ static const struct parameter replacement_parameters[] = {
      PARAM_ENUM, 0, 0, 0, replacement_metering_options, 3},
     {"white_balance", "image", "white_balance", S_P_WHITE_BALANCE, S_H_WB_APP,
      PARAM_ENUM, 0, 0, 0, replacement_wb_options, 5},
+#endif
     {"proxy_enabled", "support_proxy", "enabled", S_P_PROXY_ENABLED, S_H_PROXY_ENABLED,
      PARAM_ENUM, 0, 0, 1, replacement_boolean_options, 2},
     {"proxy_host", "support_proxy", "host", S_P_PROXY_HOST, S_H_PROXY_HOST,
@@ -1002,7 +1008,11 @@ static const char *replacement_defaults[] = {
 #if APCAM_HAVE_VIDEO_FRAME_RATE
     APCAM_STRING_VALUE(APCAM_FRAME_RATE),
 #endif
-    APCAM_RESOLUTION_NAME(APCAM_DEFAULT_SUB_RESOLUTION), "h264",
+    APCAM_RESOLUTION_NAME(APCAM_DEFAULT_SUB_RESOLUTION),
+#if APCAM_HAVE_SUB_BITRATE
+    APCAM_STRING_VALUE(APCAM_DEFAULT_SUB_BITRATE_KBPS),
+#endif
+    "h264",
     APCAM_DEFAULT_MAIN_ALIAS, APCAM_DEFAULT_SUB_ALIAS,
 #if APCAM_TARGET == APCAM_TARGET_MT11
     "h265",
@@ -1011,8 +1021,10 @@ static const char *replacement_defaults[] = {
 #if APCAM_HAVE_PHOTO_RESOLUTION
     "video",
 #endif
-    "50", "50", "50", "0",
-    "auto", "auto", "average", "auto",
+    "50", "50", "50",
+#if APCAM_HAVE_EXPOSURE_CONTROLS
+    "0", "auto", "auto", "average", "auto",
+#endif
     "false", "", "10001", "false", "", "1", "0", "video1", "0", "video2",
 #if APCAM_HAVE_RAW_THERMAL
     "0", "Raw Thermal (16-bit)",
@@ -5085,7 +5097,13 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
     free(submitted_value);
     page->append("<div class=help>");
     if (strcmp(parameter->section,"calibration")) page->append_html(T(parameter->help));
-    if (strcmp(parameter->section, "support_proxy") == 0 ||
+    if (
+#if APCAM_TARGET == APCAM_TARGET_C13
+        !strcmp(parameter->form_name, "main_resolution") || !strcmp(parameter->form_name, "main_codec") ||
+        !strcmp(parameter->form_name, "sub_codec") ||
+        !strcmp(parameter->form_name, "main_bitrate") || !strcmp(parameter->form_name, "sub_bitrate") ||
+#endif
+        strcmp(parameter->section, "support_proxy") == 0 ||
         (strcmp(parameter->section, "network") == 0 && strcmp(parameter->key, "capture") != 0 &&
          strcmp(parameter->key, "video1_uri") != 0 && strcmp(parameter->key, "video2_uri") != 0 &&
          strcmp(parameter->key, "video3_uri") != 0 && strcmp(parameter->key, "nfs_url") != 0) ||

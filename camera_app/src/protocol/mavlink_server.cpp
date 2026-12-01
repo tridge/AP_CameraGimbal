@@ -1148,6 +1148,9 @@ static void send_stream_information(struct ca_mavlink_server *server,
     stream_properties(server, stream_id, &width, &height, &codec, &info.flags,route);
     bool thermal = (info.flags & VIDEO_STREAM_STATUS_FLAGS_THERMAL) != 0U;
     info.framerate = ca_media_frame_rate(server->media, thermal);
+#if APCAM_HAVE_SUB_BITRATE
+    if (thermal) info.bitrate = server->settings.sub_bitrate_kbps * 1000U;
+#endif
 #ifdef CAMERA_APP_ZT30_DEV
     info.bitrate=thermal?1000000U:main_bitrate_bps(server); // the RGB encoder, whichever stream carries it
 #endif
@@ -1238,6 +1241,10 @@ static void send_stream_status(struct ca_mavlink_server *server,
         (status.flags & VIDEO_STREAM_STATUS_FLAGS_THERMAL) != 0U);
 #ifdef CAMERA_APP_ZT30_DEV
     status.bitrate=(status.flags & VIDEO_STREAM_STATUS_FLAGS_THERMAL)?1000000U:main_bitrate_bps(server);
+#endif
+#if APCAM_HAVE_SUB_BITRATE
+    if (status.flags & VIDEO_STREAM_STATUS_FLAGS_THERMAL)
+        status.bitrate = server->settings.sub_bitrate_kbps * 1000U;
 #endif
     status.resolution_h = (uint16_t)width;
     status.resolution_v = (uint16_t)height;
@@ -2481,6 +2488,17 @@ static void parameter_status(struct ca_mavlink_server *server, const char *text)
     broadcast_message(server, &message);
 }
 
+static bool video_format_parameter(size_t index)
+{
+    const char *name = ca_config_param_name(index);
+#if APCAM_TARGET == APCAM_TARGET_C13
+    if (!strcmp(name, "VIDEO_MAIN_KBPS") || !strcmp(name, "VIDEO_SUB_KBPS")) return true;
+#endif
+    return strcmp(name, "REC_CODEC") == 0 || strcmp(name, "REC_RESOLUTION") == 0 ||
+        strcmp(name, "VIDEO_MAIN_RES") == 0 || strcmp(name, "VIDEO_SUB_RES") == 0 ||
+        strcmp(name, "VIDEO_MAIN_CODEC") == 0 || strcmp(name, "VIDEO_SUB_CODEC") == 0;
+}
+
 /* Share runtime application between PARAM_SET, PARAM_EXT_SET and INI reload. */
 static bool live_config_parameter(size_t index)
 {
@@ -2494,6 +2512,10 @@ static bool live_config_parameter(size_t index)
                     !strncmp(name,"DET_",4));
 #else
     const char *name = ca_config_param_name(index);
+#if APCAM_TARGET == APCAM_TARGET_C13
+    // Reinitializing Rockit in the same process loses the live streams.
+    if (video_format_parameter(index)) return false;
+#endif
     if (strcmp(name, "VIDEO_META_FMT") == 0) return false;
     // Sensor mounting is applied at capture startup, so it needs a restart.
     if (strcmp(name, "MOUNT_ORIENT") == 0) return false;
@@ -2568,14 +2590,6 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
     server->photo_scope = next->photo_scope;
     if (next->position_targeting != previous.position_targeting) send_gimbal_information(server, NULL);
     return 0;
-}
-
-static bool video_format_parameter(size_t index)
-{
-    const char *name = ca_config_param_name(index);
-    return strcmp(name, "REC_CODEC") == 0 || strcmp(name, "REC_RESOLUTION") == 0 ||
-        strcmp(name, "VIDEO_MAIN_RES") == 0 || strcmp(name, "VIDEO_SUB_RES") == 0 ||
-        strcmp(name, "VIDEO_MAIN_CODEC") == 0 || strcmp(name, "VIDEO_SUB_CODEC") == 0;
 }
 
 static void send_ext_parameter(struct ca_mavlink_server *server, const struct route *route, size_t index);
@@ -2732,6 +2746,7 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
         config_status(server, hash, "error", error);
         return;
     }
+#if APCAM_TARGET != APCAM_TARGET_C13
     next.main_resolution = desired.main_resolution;
     next.sub_resolution = desired.sub_resolution;
     next.recording_codec = desired.recording_codec;
@@ -2748,6 +2763,7 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
         }
         return;
     }
+#endif
     if (server->network_error[0]) {
         config_status(server, hash, "error", server->network_error);
         return;
@@ -2761,7 +2777,7 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
         if (!live_config_parameter(i) && ca_config_param_get(&desired, i) != ca_config_param_get(&server->settings, i)) restart = true;
     }
     config_status(server, hash, restart ? "restart" : "applied", restart ?
-        "Live settings applied. Restart to apply mount, identity, transport, network, stream alias or SupportProxy changes." :
+        "Live settings applied. Use Save and restart to apply the remaining settings." :
         "All saved settings applied without restarting the camera app.");
 #endif
 #endif
