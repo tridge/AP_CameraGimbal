@@ -33,7 +33,9 @@ export const eb = (id, data) => join(hex(id), vint(data.length), data);
 const eu = (id, n) => eb(id, uint(n));
 
 export function liveHead({
+  codec = 'V_FFV1',
   codecPrivate = Uint8Array.of(7, 8, 9),
+  trackUid = 1,
   width = 640,
   height = 512,
 } = {}) {
@@ -41,8 +43,9 @@ export function liveHead({
     'ae',
     join(
       eu('d7', 1),
+      eu('73c5', trackUid),
       eu('83', 1),
-      eb('86', encode('V_FFV1')),
+      eb('86', encode(codec)),
       eb('63a2', codecPrivate),
       eu('23e383', 200000000),
       eb('e0', join(eu('b0', width), eu('ba', height))),
@@ -110,4 +113,37 @@ export function liveCluster(
     join(block, eb('75a1', eb('a6', join(eu('ee', 2), eb('a5', encode(JSON.stringify(meta))))))),
   );
   return eb('1f43b675', join(eu('e7', ticks), group));
+}
+
+/** The head of SupportProxy's combined stream: H.264 video as track 2 beside the thermal track. */
+export function muxHead(uid = 1) {
+  const head = liveHead({ trackUid: uid }),
+    thermal = head.tracks.subarray(5), // the TrackEntry inside Tracks
+    video = eb(
+      'ae',
+      join(
+        eu('d7', 2),
+        eb('73c5', encode('RGBvideo')),
+        eu('83', 1),
+        eb('86', encode('V_MPEG4/ISO/AVC')),
+        // an avcC with four-byte NAL lengths; the parameter sets are not read here
+        eb('63a2', Uint8Array.of(1, 0x42, 0xc0, 0x1e, 0xff, 0xe0, 0)),
+        eb('e0', join(eu('b0', 1280), eu('ba', 720))),
+      ),
+    );
+  return {
+    ...head,
+    info: eb('1549a966', join(eu('2ad7b1', 1000000), eb('73a4', new Uint8Array(16).fill(uid)))),
+    tracks: eb('1654ae6b', join(video, thermal)),
+  };
+}
+/** One video frame of the combined stream: a SimpleBlock holding a single slice NAL. */
+export function videoCluster(ticks, n = 0, key = false) {
+  const nal = Uint8Array.of(key ? 0x65 : 0x41, n & 255, (n >> 8) & 255, 7),
+    block = join(
+      Uint8Array.of(0x82, 0, 0, key ? 0x80 : 0),
+      Uint8Array.of(0, 0, 0, nal.length),
+      nal,
+    );
+  return eb('1f43b675', join(eu('e7', ticks), eb('a3', block)));
 }

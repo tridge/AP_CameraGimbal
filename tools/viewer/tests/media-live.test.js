@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { crc32 } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { openMedia } from '../src/media/containers.js';
 import {
@@ -141,6 +142,24 @@ test('a restarted publisher starts a new epoch after the frames held, retimed in
   }
 });
 
+test('a changed TrackUID keeps an identical first Cluster in the new epoch', async () => {
+  const { rec } = recorder(),
+    first = liveCluster(200);
+  rec.beginConnection();
+  await rec.feed(join(headBytes(), first));
+  rec.beginConnection();
+  const again = await rec.feed(
+    join(headBytes(liveHead({ trackUid: 2 })), first, liveCluster(400, 1)),
+  );
+  assert.deepEqual(
+    again.frames.map((f) => [f.id, f.epoch, f.sourceTimestampTicks]),
+    [
+      [1, 1, 200],
+      [2, 1, 400],
+    ],
+  );
+});
+
 test('retiming grows the timestamp and size fields and leaves the block bytes alone', () => {
   // 126 bytes of content: two more for the timestamp take the size field to two bytes
   const block = eb('a3', new Uint8Array(121).fill(9)),
@@ -150,6 +169,38 @@ test('retiming grows the timestamp and size fields and leaves the block bytes al
   assert.equal(clusterTicks(out), 70000);
   assert.equal(out.length, cluster.length + 2 + 1);
   assert.deepEqual(out.slice(-block.length), block);
+});
+
+test('changed TrackUID, checksums and Void padding allow a reconnect', async () => {
+  const { rec } = recorder();
+  function checked(id, content) {
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32LE(crc32(content));
+    return eb(id, join(eb('bf', checksum), content));
+  }
+  for (const trackUid of [1, 2]) {
+    const head = liveHead({ trackUid });
+    // The fixture has a five-byte Tracks header and a two-byte TrackEntry header.
+    const padding = eb('ec', new Uint8Array(trackUid));
+    head.tracks = checked(
+      '1654ae6b',
+      join(padding, checked('ae', join(head.tracks.subarray(7), padding))),
+    );
+    rec.beginConnection();
+    const batch = await rec.feed(join(headBytes(head), liveCluster(trackUid * 200)));
+    assert.equal(batch.frames.length, 1);
+  }
+});
+
+test('video-only Matroska explains the required thermal track', async () => {
+  const { rec } = recorder();
+  const head = liveHead({ codec: 'V_MPEG4/ISO/AVC' });
+  rec.beginConnection();
+  await assert.rejects(
+    rec.feed(headBytes(head)),
+    (e) =>
+      e.code === 'codec' && e.terminal && /require a raw thermal \(FFV1\) track/.test(e.message),
+  );
 });
 
 test('changed tracks end the session', async () => {
