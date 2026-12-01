@@ -186,6 +186,8 @@ jobs:
           sudo unshare -n "$(command -v python3)" sitl/test_network_capture.py
       - name: Test bounded video fixture catch-up
         run: python3 sitl/test_video_fixture.py
+      - name: Test thermal replay telemetry log clock
+        run: python3 sitl/test_replay_telemetry.py
       - name: Check headless Qt runtime
         run: QT_QPA_PLATFORM=offscreen python3 -c 'from PyQt6.QtWidgets import QApplication; app = QApplication([])'
       - name: Test multiple simulator launcher lifecycle
