@@ -71,6 +71,8 @@ private:
     void _start_controls_monitor();
     void _stop_controls_monitor();
     void _monitor_controls();
+    bool _confirm_controls(int gain, int palette);
+    void _want_controls(int gain, int palette);
     void _monitor_exposure();
     const APC_Camera &_camera = APC_Camera::get_singleton();
     std::unique_ptr<APC_Media_Backend> _backend;
@@ -79,7 +81,11 @@ private:
     bool _inverted = false;
     uint8_t _cached_gain = 0, _cached_palette = 0;
     bool _cached_thermal = false;
-    APC_Mutex _controls_lock;
+    int _want_gain = -1, _want_palette = -1; // -1: not checked
+    bool _confirming = false;
+    unsigned _gain_wait = 0, _palette_wait = 0;
+    unsigned _gain_sets = 0, _palette_sets = 0;
+    APC_Mutex _controls_lock, _control_write_lock;
     APC_Condition _controls_wake, _exposure_wake;
     pthread_t _controls_thread {}, _exposure_thread {};
     bool _controls_running = false, _controls_stop = false, _exposure_running = false;

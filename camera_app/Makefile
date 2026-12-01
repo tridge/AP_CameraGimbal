@@ -845,7 +845,7 @@ clean:
 	rm -f tests/test_misb
 	rm -f tests/test_gimbal_rate
 	rm -f tests/test_telemetry_time tests/test_mavlink_time
-	rm -f tests/test_support_mavlink tests/test_thermal_monitor $(MP4_SYNC_TEST_TARGET) $(MP4_ROLLOVER_TEST_TARGET)
+	rm -f tests/test_support_mavlink tests/test_thermal_monitor tests/test_thermal_confirm $(MP4_SYNC_TEST_TARGET) $(MP4_ROLLOVER_TEST_TARGET)
 	rm -f tests/test_system_stats tests/test_binlog_sys tests/test_manual_control $(TARGET) $(COMMON_SOURCES:.cpp=.o) $(COMMON_SOURCES:.cpp=.d) $(TEST_TARGET) $(MAVLINK_TEST_TARGET) $(MP4_TEST_TARGET) $(E5739_TEST_TARGET) $(THERMAL_TEST_TARGET) $(RAW_THERMAL_TEST_TARGET) $(RAW_THERMAL_SERVER_TEST_TARGET) $(LIVE_VIDEO_SERVER_TEST_TARGET) $(VIDEO_METADATA_TEST_TARGET) $(STILL_TEST_TARGET) $(AUTOFOCUS_TEST_TARGET) $(CONFIG_TEST_TARGET) $(TARGETING_TEST_TARGET) $(MT11_IMX586_TEST_TARGET) $(HOST_TARGET) $(A8_HOST_TARGET) $(RPI_HOST_TARGET)
 	rm -f tests/test.h264 tests/test.mp4 tests/test.mp4.fragmented \
 		tests/test.ffprobe.err tests/test.fragmented.ffprobe.err
@@ -929,12 +929,20 @@ build/z1mini/ax-capture: src/backends/z1mini/ax_capture.cpp Makefile src/media/o
 thermal-monitor-test: tests/test_thermal_monitor
 	$(PYTHON) -c 'import subprocess; subprocess.run(["./tests/test_thermal_monitor"], check=True, timeout=10)'
 
-tests/test_thermal_monitor: src/media/tracking.cpp build/host/tracking_dlib.o tests/test_thermal_monitor.cpp src/media/media.cpp include/camera_app/media.h include/camera_app/binlog.h include/camera_app/exposure.h
+tests/test_thermal_monitor: src/media/tracking.cpp build/host/tracking_dlib.o tests/test_thermal_monitor.cpp tests/test_media_backend.h src/media/media.cpp include/camera_app/media.h include/camera_app/binlog.h include/camera_app/exposure.h
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_thermal_monitor.cpp src/media/media.cpp src/media/tracking.cpp build/host/tracking_dlib.o -lpthread -lm
 
+.PHONY: thermal-confirm-test
+thermal-confirm-test: tests/test_thermal_confirm
+	$(PYTHON) -c 'import subprocess; subprocess.run(["./tests/test_thermal_confirm"], check=True, timeout=120)'
+
+tests/test_thermal_confirm: src/media/tracking.cpp build/host/tracking_dlib.o tests/test_thermal_confirm.cpp tests/test_media_backend.h src/media/media.cpp include/camera_app/media.h include/camera_app/binlog.h include/camera_app/exposure.h
+	$(call progress,Linking $@)
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_thermal_confirm.cpp src/media/media.cpp src/media/tracking.cpp build/host/tracking_dlib.o -lpthread -lm
+
 .PHONY: exposure-test
-exposure-test: a8-exposure-test thermal-monitor-test tests/test_exposure tests/test_exposure_native
+exposure-test: a8-exposure-test thermal-monitor-test thermal-confirm-test tests/test_exposure tests/test_exposure_native
 	./tests/test_exposure
 	$(PYTHON) -c 'import subprocess; subprocess.run(["./tests/test_exposure_native"], check=True, timeout=10)'
 
@@ -1030,7 +1038,7 @@ tests/test_binlog_sys: tests/test_binlog_sys.cpp src/recording/binlog.cpp src/re
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -DCAMERA_APP_HOST -o $@ $(filter %.cpp,$^) -lpthread -lm
 
 # Shared schema and C++ ownership changes must invalidate host regression binaries.
-$(TEST_TARGET) tests/test_config tests/test_thermal_monitor build/tests/test_a8_exposure: $(wildcard ../include/apcam/*.h) $(wildcard include/camera_app/APC_*.h)
+$(TEST_TARGET) tests/test_config tests/test_thermal_monitor tests/test_thermal_confirm build/tests/test_a8_exposure: $(wildcard ../include/apcam/*.h) $(wildcard include/camera_app/APC_*.h)
 
 # Standalone probes: safe to run without owning the MT11 camera hardware.
 .PHONY: thermal-codec-bench

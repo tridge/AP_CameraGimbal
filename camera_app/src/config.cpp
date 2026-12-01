@@ -49,6 +49,7 @@ void ca_config_defaults(struct ca_config *config)
     config->orientation = (enum ca_mount_orientation)APCAM_DEFAULT_ORIENTATION;
     config->uart_protocol = CA_UART_NONE;
     config->thermal_palette = CA_PALETTE_WHITE_HOT;
+    config->thermal_gain = CA_THERMAL_GAIN_HIGH;
     config->autorecord = CA_AUTORECORD_DISABLED;
     config->survey.lens = APCAM_HAVE_THERMAL ? 0 : 1;
     config->survey.pattern = CA_SURVEY_BOTH;

@@ -40,7 +40,16 @@ Current milestone:
 - MAVProxy-compatible thermal gain query/selection through SIYI `0x37`/`0x38`:
   mode `0` is low gain/high-temperature range and mode `1` is high
   gain/low-temperature range. The first readback can take several seconds
-  while the module loads its gain-specific calibration;
+  while the module loads its gain-specific calibration. The gain used at
+  startup is the saved `THERMAL_GAIN` setting (high by default). In low gain
+  the MT11 module's radiometric plane has been seen to hold one constant
+  value. At startup the app checks the gain and palette the module reports
+  and sets them again if they differ, as the module can ignore a setting
+  made before it is streaming and may not answer for half a minute after
+  power on. As with the palette, the module is set when the saved value
+  changes: a live gain or palette command is not saved, stays until the
+  saved value next changes, and writing the value already saved does not
+  undo it;
 - configurable capture for SIYI photo action `0x0c 00`. Thermal-only mode
   writes the latest complete 640x512 little-endian Y16 plane as a
   vendor-compatible `_I.bin`. All-lens mode additionally uses the hardware
@@ -146,6 +155,7 @@ udp_port = 16001
 
 [thermal]
 palette = white_hot
+gain = high
 
 [recording]
 autorecord = false
@@ -679,6 +689,7 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `MOUNT_ORIENT` | `mount.orientation` | 0 auto, 1 upright, 2 inverted |
 | `UART_PROTOCOL` | `uart.protocol` | 0 none, 1 SIYI, 2 MAVLink |
 | `THERMAL_PALETTE` | `thermal.palette` | 0 white hot, 2 sepia, 3 ironbow, 4 rainbow, 5 night, 6 aurora, 7 red hot, 8 jungle, 9 medical, 10 black hot, 11 glory hot |
+| `THERMAL_GAIN` | `thermal.gain` | 0 low gain (hotter scenes, less sensitive), 1 high gain (default); MT11 |
 | `REC_AUTOSTART` | `recording.autorecord` | 0 disabled, 1 enabled at startup, 2 while armed |
 | `REC_RESOLUTION` | `recording.resolution` | 0 720p, 1 1080p, 2 2160p, 3 1440p; target availability below |
 | `VIDEO_MAIN_RES` | `stream.main.resolution` | 0 720p, 1 1080p, 2 2160p, 3 1440p; target availability below |

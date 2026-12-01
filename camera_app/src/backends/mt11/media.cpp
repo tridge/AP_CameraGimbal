@@ -796,10 +796,10 @@ int APC_Media_MT11::init(const struct ca_media_config *config)
     if (ca_mt11_thermal_open(&media->thermal, thermal_frame, media) < 0) {
         goto fail;
     }
-    stage = "thermal palette configuration";
+    // not fatal: the controls monitor checks the palette and sets it again
     if (ca_mt11_thermal_set_palette(
             media->thermal, (uint8_t)config->settings.thermal_palette) < 0) {
-        goto fail;
+        ca_log("thermal palette not set at startup: %s", strerror(errno));
     }
     if (config->settings.orientation == CA_MOUNT_INVERTED &&
         media->owner->set_inverted(true) < 0) {
