@@ -5,6 +5,7 @@ import { VideoViewport } from './ui/video-viewport.js';
 import { ProjectionScheduler } from './ui/projection-scheduler.js';
 import { SplatPanel } from './ui/splat-panel.js';
 import { InsetView } from './ui/inset-view.js';
+import { draggableInset } from './ui/inset-drag.js';
 import { sourceKind, splatUnavailable, timingCorrected } from './domain/splat-request.js';
 import { projectionPose } from './domain/projection-pose.js';
 import {
@@ -2166,22 +2167,44 @@ $('log-file').onchange = (e) => {
 $('play').onclick = play;
 $('go-live').onclick = goLive;
 $('track-mode').onchange = applyTrackMode;
-// the stage scrolls when the picture is zoomed in: keep the inset in its corner
+// the stage scrolls when the picture is zoomed in: keep the inset where it is in view
 $('video-stage').addEventListener('scroll', () => {
   const stage = $('video-stage');
   $('thermal-inset').style.transform = `translate(${stage.scrollLeft}px, ${stage.scrollTop}px)`;
 });
-$('thermal-inset').onclick = () => {
+// the inset can be dragged anywhere on the stage, and stays there for later visits
+const insetPlace = draggableInset($('thermal-inset'), $('video-stage'), {
+  load: () => storage.get('apcg.thermalInset.place', null),
+  save: (place) => storage.set('apcg.thermalInset.place', place),
+});
+const insetObserver = new ResizeObserver(insetPlace.layout);
+insetObserver.observe($('video-stage'));
+insetObserver.observe($('thermal-inset'));
+const thermalOnly = () => {
   $('track-mode').value = 'thermal';
   applyTrackMode();
 };
+$('thermal-inset').onclick = (event) => {
+  // the click that ends a drag is not a request for the thermal view
+  if (!insetPlace.dragged(event)) thermalOnly();
+};
+const INSET_ARROWS = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
 $('thermal-inset').onkeydown = (event) => {
-  if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    // not also the page's Space, which plays and pauses
-    event.stopPropagation();
-    $('thermal-inset').click();
-  }
+  const arrow = INSET_ARROWS[event.key];
+  if (event.key !== 'Enter' && event.key !== ' ' && !arrow) return;
+  // an arrow with a modifier is the browser's or the page's own
+  if (arrow && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) return;
+  event.preventDefault();
+  // not also the page's keys: Space plays and pauses, the arrows step frames
+  event.stopPropagation();
+  if (arrow) insetPlace.nudge(...arrow);
+  // a key is never the end of a drag
+  else thermalOnly();
 };
 $('live-end').onclick = () => {
   pause();

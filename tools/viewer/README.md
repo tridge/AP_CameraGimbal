@@ -75,7 +75,9 @@ stream, at `/mux/A,B` on the video slot's port (for an MT11,
 - **RGB + thermal** (the default): the video, with the raw thermal picture
   inset at the lower right. The inset shows the newest thermal frame at or
   before the video frame, paired by the stream's timestamps, and fades when
-  that frame is more than a second old. Click it to see thermal alone.
+  that frame is more than a second old. Drag it, or focus it and use the
+  arrow keys, to put it elsewhere on the picture; it stays there on later
+  visits. Click it to see thermal alone.
 - **RGB**: the video alone.
 - **Thermal**: the raw thermal picture alone, with the thermal tools.
 
