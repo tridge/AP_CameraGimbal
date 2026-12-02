@@ -49,6 +49,11 @@ Choose **Survey pattern** before saving:
   along the left side. Forward and rear distances apply; the side offset is `SURV_SIDE`.
 - **Starboard side** (`6`, `starboard`): front-right → right → rear-right, the
   mirror image of Port side.
+- **Aft-only (three pitch angles)** (`7`, `aft_only`): near → middle → far, all
+  straight behind along the flight path. Targets are at 1×, 2× and 3× the rear
+  distance, rounded to common ground rows (with `SURV_AIM=rows`). The forward
+  distance is unused. With `SURV_AIM=rows`, successive sweeps revisit each ground
+  row at all three pitch angles, as fore-only does ahead of the aircraft.
 
 **Side distance** (`SURV_SIDE`, INI `side_pct`) sets how far out the left and
 right views look, as a percentage of AGL, for every pattern with side views. The
@@ -81,7 +86,8 @@ only their selected views, giving shorter sweeps and closer ground rows. Saving 
 pattern change pauses an active survey; use **Start / resume survey** afterward.
 The status shows position 1–2, 1–3 or 1–9 as appropriate. Capture metadata preserves
 `slot` IDs 0–8 for the original grid, and uses 9/10/11 for far/middle/near
-forward pitch views. It also includes `pattern`, zero-based `position`, and
+forward pitch views and 12/13/14 for near/middle/far rear pitch views. It also
+includes `pattern`, zero-based `position`, and
 `positions` for the selected sequence.
 
 Equivalent MAVProxy commands:
@@ -133,12 +139,12 @@ parameters. The corresponding INI section is `[survey]`.
 
 | MAVLink parameter | INI key | Default | Meaning |
 | --- | --- | --- | --- |
-| SURV_PATTERN | pattern | both | 0 both, 1 left/right, 2 fore/aft, 3 fore-only, 4 fore-wide, 5 port, 6 starboard |
+| SURV_PATTERN | pattern | both | 0 both, 1 left/right, 2 fore/aft, 3 fore-only, 4 fore-wide, 5 port, 6 starboard, 7 aft-only |
 | SURV_AIM | aim | rows | 0 fixed ground rows, 1 ahead of the aircraft; INI uses names |
 | SURV_LENS | lens | thermal | 0 thermal, 1 wide, 2 zoom; INI uses names |
 | SURV_OVERLAP | overlap | 50 | Requested overlap percent, 0–90 |
 | SURV_FORE | fore_pct | 50 | Forward offset as percent of AGL; nearest offset for fore-only |
-| SURV_AFT | aft_pct | 50 | Rear offset as percent of AGL |
+| SURV_AFT | aft_pct | 50 | Rear offset as percent of AGL; nearest offset for aft-only |
 | SURV_SIDE | side_pct | 0 | Sideways offset of left/right views as percent of AGL, 0–300; 0 uses one lateral spacing |
 | SURV_BURST | burst | 1 | Distinct frames per target, 1–25 |
 | SURV_BURST_MS | burst_ms | 100 | Minimum burst frame spacing in ms |
@@ -207,6 +213,9 @@ Terrain/AGL and speed changes no longer discard a straight leg's grid. Targets
 remain on fixed rows for repeat views; current speed controls sweep timing and
 current terrain supplies each new target height. The first sweep starts immediately
 after straight flight/ownership acquisition, rather than waiting half a sweep.
+When the gimbal is further from the first view than the sweep timing assumes, as
+with a forward-facing gimbal starting an aft-only survey, the first view is given
+the extra slew time.
 Turns, missing terrain or stale telemetry still suspend capture and end the leg.
 
 In ArduPilot AUTO waypoint flight, the camera requests `NAV_CONTROLLER_OUTPUT` at 5 Hz
