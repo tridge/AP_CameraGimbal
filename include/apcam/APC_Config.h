@@ -189,7 +189,7 @@ private:
     inline static constexpr ca_config_option survey_patterns[] = {
         {"both", CA_SURVEY_BOTH}, {"left_right", CA_SURVEY_LEFT_RIGHT}, {"fore_aft", CA_SURVEY_FORE_AFT},
         {"fore_only", CA_SURVEY_FORE_ONLY}, {"fore_wide", CA_SURVEY_FORE_WIDE},
-        {"port", CA_SURVEY_PORT}, {"starboard", CA_SURVEY_STARBOARD},
+        {"port", CA_SURVEY_PORT}, {"starboard", CA_SURVEY_STARBOARD}, {"aft_only", CA_SURVEY_AFT_ONLY},
     };
 
     inline static constexpr ca_config_option survey_aims[] = {

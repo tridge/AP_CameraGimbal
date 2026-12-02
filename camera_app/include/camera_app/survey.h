@@ -30,7 +30,8 @@ inline unsigned ca_survey_positions(unsigned pattern)
     case CA_SURVEY_FORE_ONLY:
     case CA_SURVEY_FORE_WIDE:
     case CA_SURVEY_PORT:
-    case CA_SURVEY_STARBOARD: return 3;
+    case CA_SURVEY_STARBOARD:
+    case CA_SURVEY_AFT_ONLY: return 3;
     default: return 0;
     }
 }
@@ -41,7 +42,8 @@ struct ca_survey_grid {
     double course, spacing, cross_spacing, speed, height, cycle_s;
     double side; // sideways offset of left/right columns in metres
     double budget[9];
-    unsigned slots[9], slot_count; // view IDs: original grid 0..8, forward pitch views 9..11
+    double first_yaw, first_pitch, first_slew, rate; // first view from the course (rad), its budgeted slew (s), deg/s
+    unsigned slots[9], slot_count; // view IDs: original grid 0..8, forward pitch views 9..11, rear 12..14
     int fore_rows, aft_rows;
     uint64_t start_ms;
     float nominal_overlap;
@@ -51,11 +53,15 @@ struct ca_survey_grid {
                 int64_t &row, int &column) const;
     void target_ahead(const ca_survey_pose &, double lead_m, double fore_m, double aft_m,
                       unsigned slot, int32_t &lat, int32_t &lon, int64_t &row, int &column) const;
+    // along-track distance of an ahead-aimed view from the aircraft at capture, negative behind
+    double ahead_offset(unsigned slot, double fore_m, double aft_m) const;
     double along(const ca_survey_pose &) const;
     double cross_track(const ca_survey_pose &) const;
     double alignment_error(const ca_survey_pose &) const;
     double alignment_limit(const ca_survey_pose &) const;
     uint64_t deadline(uint64_t cycle_start, unsigned slot) const;
+    // extra seconds to reach the first view from this earth-frame gimbal attitude
+    double start_delay(double yaw, double pitch) const;
 };
 
 struct ca_survey_request {

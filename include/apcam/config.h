@@ -175,7 +175,7 @@ struct ca_network_config {
 };
 
 enum ca_survey_pattern { CA_SURVEY_BOTH=0, CA_SURVEY_LEFT_RIGHT=1, CA_SURVEY_FORE_AFT=2, CA_SURVEY_FORE_ONLY=3,
-                         CA_SURVEY_FORE_WIDE=4, CA_SURVEY_PORT=5, CA_SURVEY_STARBOARD=6 };
+                         CA_SURVEY_FORE_WIDE=4, CA_SURVEY_PORT=5, CA_SURVEY_STARBOARD=6, CA_SURVEY_AFT_ONLY=7 };
 
 enum ca_survey_aim { CA_SURVEY_AIM_ROWS=0, CA_SURVEY_AIM_AHEAD=1 };
 

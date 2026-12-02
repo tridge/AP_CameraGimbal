@@ -17,6 +17,7 @@ struct survey_runtime {
     uint32_t leg=0, captured=0, skipped=0, unsettled=0;
     int64_t cycle=0;
     uint64_t hold_ms=0; // ahead aiming: earliest first frame of the current view
+    uint64_t lead_ms; // first sweep of a leg: extra time for the gimbal to reach the first view
     unsigned slot=0, burst=0;
     int32_t remaining=-1;
     unsigned interval_ms=0;
@@ -360,30 +361,42 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         if(speed<cfg.min_speed+2 || course_rate>2) { v.straight_ms=0; return; }
         if(!v.straight_ms) v.straight_ms=now;
         if(now-v.straight_ms<2000) return;
+        ca_gimbal_attitude a;
+        if(!ca_backend_gimbal_attitude(s->backend,&a) || now<a.timestamp_ms || now-a.timestamp_ms>300) {
+            v.state="waiting for fresh gimbal attitude"; return;
+        }
         const auto optics=survey_optics(s,cfg.lens);
         float aspect=cfg.lens==0?1.25f:16.0f/9;
         if(!v.grid.init(path_pose,cfg,optics.hfov_deg,aspect,APCAM_GIMBAL_RATE_MAX,now)) return;
         v.grid_navigation=navigation;
         ++v.leg; v.grid_valid=true; v.cycle=0; v.slot=0;
         v.burst=0; v.steady_ms=0; v.next_image_ms=0;
+        // The sweep budgets assume the gimbal starts at the last view. Allow
+        // for a longer first slew, e.g. from facing forward to a rear view.
+        v.lead_ms=uint64_t(v.grid.start_delay(yaw+a.yaw_rad,a.pitch_rad)*1000);
+        // Fixed rows move forward with the lead: keep a rear first target behind the aircraft.
+        const double first_m=v.grid.ahead_offset(0,v.grid.fore_rows*v.grid.spacing,v.grid.aft_rows*v.grid.spacing);
+        if(cfg.aim!=CA_SURVEY_AIM_AHEAD && first_m<0)
+            v.lead_ms=uint64_t(fmin(v.lead_ms,fmax(0,-first_m/v.grid.speed-v.grid.cycle_s/2)*1000));
         // Centre the first sweep on where the aircraft will be halfway
         // through it. Start tracking immediately instead of waiting half a sweep.
         float ground=v.grid.origin.ground;
         ca_targeting_predict_position(&v.grid.origin.lat,&v.grid.origin.lon,&ground,
-            path_pose.vn,path_pose.ve,0,v.grid.cycle_s/2);
-        v.cycle_start=now;
+            path_pose.vn,path_pose.ve,0,v.grid.cycle_s/2+v.lead_ms*.001);
+        v.cycle_start=now+v.lead_ms;
         v.request.nominal_hfov=optics.nominal_hfov_deg;
         v.request.hfov=optics.hfov_deg; v.request.aspect=aspect;
         v.state="survey leg started";
         if(!realigning) parameter_status(s,"Survey started; see achieved overlap and coverage");
     }
-    if(now<v.cycle_start) { v.state="waiting for next ground row"; return; }
+    // the first slew of a leg starts lead_ms before its sweep
+    if(now+v.lead_ms<v.cycle_start) { v.state="waiting for next ground row"; return; }
     uint64_t deadline=v.grid.deadline(v.cycle_start,v.slot);
     if(now>=deadline) {
         if(v.burst<cfg.burst) v.skipped+=cfg.burst-v.burst;
         v.target_valid=false; v.burst=0; v.steady_ms=0;
         if(++v.slot==v.grid.slot_count) {
-            v.slot=0; ++v.cycle;
+            v.slot=0; ++v.cycle; v.lead_ms=0;
             double along=v.grid.along(path_pose);
             const float along_speed=fmaxf(cfg.min_speed,path_pose.vn*cos(v.grid.course)+path_pose.ve*sin(v.grid.course));
             int64_t next=int64_t(floor((along+along_speed*v.grid.cycle_s/2)/v.grid.spacing));
@@ -427,11 +440,21 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
                 return;
             }
             // The slew allowance is the budget less its dwell and its own burst term.
-            const double allowance_s=v.grid.budget[v.slot]-cfg.dwell_ms*.001-(cfg.burst-1)*cfg.burst_ms*.001+cfg.settle_ms*.001;
+            double allowance_s=v.grid.budget[v.slot]-cfg.dwell_ms*.001-(cfg.burst-1)*cfg.burst_ms*.001+cfg.settle_ms*.001;
+            const double along_speed=fmax(0,path_pose.vn*cos(v.grid.course)+path_pose.ve*sin(v.grid.course));
+            const double fore_m=cfg.fore_pct*.01*agl, aft_m=cfg.aft_pct*.01*agl;
+            if(!v.slot) {
+                // Add the first slew's extra time, but not so much that a rear
+                // target starts ahead of the aircraft: tracking it through nadir
+                // is slower than turning straight back.
+                double lead_s=v.lead_ms*.001;
+                const double offset=v.grid.ahead_offset(v.slot,fore_m,aft_m);
+                if(offset<0 && along_speed>0) lead_s=fmin(lead_s,fmax(0,-offset/along_speed-burst_s/2-allowance_s));
+                allowance_s+=lead_s;
+            }
             const double first_s=fmin(fmax(allowance_s,ready_s),window_s);
             v.hold_ms=now+uint64_t(first_s*1000);
-            const double along_speed=fmax(0,path_pose.vn*cos(v.grid.course)+path_pose.ve*sin(v.grid.course));
-            v.grid.target_ahead(path_pose,along_speed*(first_s+burst_s/2),cfg.fore_pct*.01*agl,cfg.aft_pct*.01*agl,
+            v.grid.target_ahead(path_pose,along_speed*(first_s+burst_s/2),fore_m,aft_m,
                                 v.slot,r.target_lat,r.target_lon,r.row,r.column);
         } else
             v.grid.target(v.cycle,v.slot,r.target_lat,r.target_lon,r.row,r.column);

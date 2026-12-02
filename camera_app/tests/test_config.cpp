@@ -178,7 +178,7 @@ int main(int argc, char **argv)
     int survey_min, survey_max;
     assert(config.survey.pattern==CA_SURVEY_BOTH);
     int pattern=ca_config_param_find("SURV_PATTERN");
-    assert(ca_config_param_options(pattern,&survey_options,&survey_min,&survey_max)==7);
+    assert(ca_config_param_options(pattern,&survey_options,&survey_min,&survey_max)==8);
     assert(ca_config_param_save(&config,path,pattern,1)==0);
     assert(config.survey.pattern==CA_SURVEY_LEFT_RIGHT);
     assert(ca_config_param_save(&config,path,pattern,2)==0);
@@ -191,7 +191,9 @@ int main(int argc, char **argv)
     assert(reloaded.survey.pattern==CA_SURVEY_FORE_ONLY);
     assert(ca_config_param_save(&config,path,pattern,6)==0);
     assert(config.survey.pattern==CA_SURVEY_STARBOARD);
-    assert(ca_config_param_save(&config,path,pattern,7)<0);
+    assert(ca_config_param_save(&config,path,pattern,7)==0);
+    assert(config.survey.pattern==CA_SURVEY_AFT_ONLY);
+    assert(ca_config_param_save(&config,path,pattern,8)<0);
     assert(ca_config_param_save(&config,path,pattern,0)==0);
     int survey_lens=ca_config_param_find("SURV_LENS");
     assert(ca_config_param_options(survey_lens,&survey_options,&survey_min,&survey_max)==3);

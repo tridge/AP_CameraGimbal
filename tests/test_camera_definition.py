@@ -56,7 +56,7 @@ class Definitions(unittest.TestCase):
                 self.assertEqual('SURV_PATTERN' in params, target in ('mt11', 'zt30'))
                 if target == 'mt11':
                     self.assertEqual(params['SURV_PATTERN'].get('default'), '0')
-                    self.assertEqual([o.get('value') for o in params['SURV_PATTERN'].findall('options/option')], ['0','1','2','3','4','5','6'])
+                    self.assertEqual([o.get('value') for o in params['SURV_PATTERN'].findall('options/option')], ['0','1','2','3','4','5','6','7'])
                 self.assertIn('OSD_CROSS', params)
                 self.assertEqual('OSD_RECORD' in params, target != 'z1mini')
                 if 'OSD_RECORD' in params:
