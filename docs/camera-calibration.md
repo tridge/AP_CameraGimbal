@@ -40,6 +40,12 @@ The trim is a robust mean of the per-frame rotation differences, with each lap o
 counted equally. With `--test` the fitted values are frozen and scored on other frames: rotation
 error, and ground and pixel error at the image centre, edges and corners, by lap.
 
+The file always holds the total calibration, to load in place of the camera's current one. A
+recording made with a calibration already loaded says in each frame what was applied; the fit
+takes that trim off the frame's pose before comparing, so the result is the earlier trim and the
+remaining error together, not the remainder to add. The focal scale is always against the
+nominal field of view. `evidence.includes_applied` lists the calibrations the frames carried.
+
 Each lens in the file is marked `ok` or `caution` with reasons. Typical reasons: one flight,
 one turn direction, no held-out data, a trim component whose confidence interval is wide, a
 zoom lens fitted at one zoom, or a held-out error that did not improve much. `--strict`
