@@ -71,6 +71,7 @@ The `apcg.thermal.v1` JSON contains:
 | `optics` | Thermal lens calibration state, as in the video telemetry: `state` `raw`, or `applied` with the trim and focal scale that `hfov_deg` and the nested telemetry's gimbal attitude already include |
 | `altitude_datum`, `gimbal_frame` | AMSL; `roll_pitch_level_yaw_vehicle` |
 | `telemetry` | Existing `apcg.telemetry.v1` capture snapshot, including UTC microseconds, position, NED velocity, vehicle and gimbal attitudes, yaw rates and individual source ages |
+| `detections` | Present only while there are recent thermal detection reports: the reports of the last two seconds (at most 16), each repeated in every frame of that time. See [thermal detection](../docs/thermal-detection.md#in-the-raw-thermal-stream) |
 
 Missing telemetry stays null. Interpolated positions and attitudes report zero age.
 When extrapolating, position reports zero age if velocity is available, and each

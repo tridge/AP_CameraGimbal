@@ -100,6 +100,30 @@ A lost report repeats the values and image time of the object's last detection. 
 detector's score; because of the stray pixel allowance it can be slightly wider than the
 difference between the coolest source pixel and the warmest background pixel.
 
+## In the raw thermal stream
+
+The same reports are written into the raw thermal stream and recording. Each frame's
+`apcg.thermal.v1` metadata has a `detections` list holding the reports of the last two seconds,
+16 at most, so a report is repeated over several frames and a reader that misses frames still
+gets it. The list is left out when it would be empty.
+
+| Field | Meaning |
+| --- | --- |
+| `seq` | Counts reports since the camera started; a reader uses it to take each report once |
+| `id` | object_id |
+| `flags` | 1 first report, 2 lost |
+| `lat`, `lon` | Degrees |
+| `alt_m` | m AMSL (the ground height used) |
+| `utc_us` | time_utc of the image, µs; 0 unknown |
+| `image_ms` | Time of the image in ms, on the clock of the frames' `capture_monotonic_us`. The two stamps are taken at different points, and a stream at a reduced rate may not carry the image at all, so the frame nearest in time is only close to it |
+| `peak_c`, `gap_c` | Peak temperature and gap, °C |
+| `x`, `y` | Raw frame pixel of the object's last detection |
+
+A report is in the frames published after it was sent, which as a rule do not include the
+frame it was found in.
+When more than 16 reports are sent between two frames the oldest are not written; the gap in
+`seq` shows it.
+
 ## Parameters
 
 On the Detection tab of the web parameters page, and as MAVLink parameters. All take effect when
