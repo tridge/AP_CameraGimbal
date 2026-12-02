@@ -55,6 +55,8 @@ const color = {
   exclusion: Color.RED,
   footprint: Color.YELLOW,
   finding: Color.MAGENTA,
+  detection: Color.fromCssColorString('#ff5a1f'),
+  detectionLost: Color.fromCssColorString('#b9a89f'),
   dimTrack: Color.LIGHTGRAY.withAlpha(0.35),
   look: Color.fromCssColorString('#56d8c1').withAlpha(0.85),
   splatTarget: Color.fromCssColorString('#ffb85b'),
@@ -94,6 +96,7 @@ export class ReviewMap {
     this.logEntities = [];
     this.flightEntities = [];
     this.findingEntities = [];
+    this.detectionEntities = new Map();
     this.dimEntities = [];
     this.splatEntities = [];
     this.lookPoints = null;
@@ -889,6 +892,51 @@ export class ReviewMap {
         );
     this.render();
   }
+  /** Objects the camera detected: {lat, lon, altMsl, lost, label}. */
+  setDetections(objects) {
+    // only the markers that changed are made again: a long flight has many
+    const drawn = this.detectionEntities,
+      wanted = new Map(
+        objects.map((o) => [
+          o.key,
+          { o, sign: [o.lat, o.lon, o.altMsl, o.lost, o.label, this.offset].join() },
+        ]),
+      );
+    for (const [key, marker] of drawn)
+      if (wanted.get(key)?.sign !== marker.sign) {
+        this.viewer.entities.remove(marker.entity);
+        drawn.delete(key);
+      }
+    for (const [key, { o, sign }] of wanted)
+      if (!drawn.has(key))
+        drawn.set(key, {
+          sign,
+          entity: this.viewer.entities.add({
+            position: this.position(o.lat, o.lon, (o.altMsl ?? 0) + 2),
+            point: {
+              pixelSize: 12,
+              color: o.lost ? color.detectionLost : color.detection,
+              outlineColor: Color.WHITE,
+              outlineWidth: 2,
+              // a report without its ground height sits on the terrain
+              heightReference:
+                o.altMsl === null ? HeightReference.CLAMP_TO_GROUND : HeightReference.NONE,
+              disableDepthTestDistance: Infinity,
+            },
+            label: {
+              text: o.label,
+              font: '12px sans-serif',
+              pixelOffset: new Cartesian2(0, -18),
+              fillColor: Color.WHITE,
+              showBackground: true,
+              heightReference:
+                o.altMsl === null ? HeightReference.CLAMP_TO_GROUND : HeightReference.NONE,
+              disableDepthTestDistance: Infinity,
+            },
+          }),
+        });
+    this.render();
+  }
   clear() {
     this.trackController?.abort();
     this.videoProjection.clear();
@@ -899,6 +947,7 @@ export class ReviewMap {
     this.setPickHandler(null);
     this.clearTemperatureTrack();
     this.clearEntities(this.findingEntities);
+    this.setDetections([]);
     for (const piece of this.footprintPieces) piece.show = false;
     for (let i = 0; i < this.footprintCoordinates.length; i++) this.footprintCoordinates[i] = [];
     this.hover.show = false;

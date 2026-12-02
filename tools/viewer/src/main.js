@@ -5,6 +5,7 @@ import { VideoViewport } from './ui/video-viewport.js';
 import { ProjectionScheduler } from './ui/projection-scheduler.js';
 import { SplatPanel } from './ui/splat-panel.js';
 import { InsetView, STALE_SECONDS } from './ui/inset-view.js';
+import { DetectionLog, detectionLabel } from './domain/detections.js';
 import { draggableInset } from './ui/inset-drag.js';
 import { sourceKind, splatUnavailable, timingCorrected } from './domain/splat-request.js';
 import { projectionPose } from './domain/projection-pose.js';
@@ -375,6 +376,21 @@ function projectedRecord(frame = state.frame) {
     state.projectionYawSeconds,
   );
   return smoothed && calibratedPose(smoothed, frame);
+}
+// What the camera detected, from the thermal frames' metadata, as of the frame on screen.
+const detectionLog = new DetectionLog();
+let detectionsShown = null;
+function updateDetections() {
+  if (!map || !state.frame) return;
+  const { thermal, video } = trackKinds(),
+    frames = thermal && video ? state.source.framesOf(thermal.id) : state.frames;
+  detectionLog.scan(frames);
+  $('legend-detection').hidden = !detectionLog.reports.length;
+  // the same list as last time until another report comes into view
+  const objects = detectionLog.at(state.frame.pts);
+  if (objects === detectionsShown) return;
+  detectionsShown = objects;
+  map.setDetections(objects.map((o) => ({ ...o, label: detectionLabel(o) })));
 }
 function updateVideoTrack() {
   if (!map) return;
@@ -872,6 +888,8 @@ async function openVideo(file, sourceUrl = null, live = null, resume = null) {
   splatPanel.reset();
   syncSplatButton();
   map?.clear();
+  detectionsShown = null;
+  $('legend-detection').hidden = true;
   updateVideoProjection();
   updateTrackLegend();
   $('video-canvas').hidden = true;
@@ -1622,6 +1640,7 @@ function updateTelemetry() {
     }
   }
   updateVideoProjection();
+  updateDetections();
   updateMapNote(map?.videoProjection.enabled ? projectedFootprint : footprint);
   queueVideoInformation();
   if (state.cursor) inspectPixel(state.cursor);
@@ -2547,6 +2566,8 @@ $('apply-settings').onclick = async () => {
     $('apply-settings').disabled = true;
     const applied = await map?.configure(config);
     if (map && applied === false) return;
+    // markers are placed with the height reference in use
+    detectionsShown = null;
     state.config = map ? { ...map.configuration } : config;
     state.projectionYawSeconds = projectionYawSeconds;
     if (generation === state.generation) state.fovOverride = fov;
