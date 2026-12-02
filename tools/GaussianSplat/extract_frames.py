@@ -89,6 +89,11 @@ def locate_hotspot(path, metas, local, K, rotation, min_c, start, end):
     return X, len(centres), err
 
 
+def level_shifts(medians, typical):
+    """The shift (C) that brings each frame's median scene temperature to the typical one"""
+    return {i: typical - m for i, m in medians.items()}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('mkv', type=Path)
@@ -120,6 +125,9 @@ def main():
     ap.add_argument('--max-range', type=float, default=2000, help='maximum camera to target distance (m)')
     ap.add_argument('--max-median-dev', type=float, default=15.0,
                     help='skip frames whose median temperature differs from the typical frame by more (C)')
+    ap.add_argument('--level', action='store_true',
+                    help='shift each kept frame so its median temperature matches the typical frame, '
+                         'for a camera whose readings drift during the recording')
     add_optics_arguments(ap)
     args = ap.parse_args()
 
@@ -224,9 +232,11 @@ def main():
     typical = float(np.median(list(medians.values())))
     drifted = sorted(i for i, m in medians.items() if abs(m - typical) > args.max_median_dev)
     keep = set(medians) - set(drifted)
+    shifts = level_shifts({i: medians[i] for i in keep}, typical) if args.level else {}
     for i, meta, raw in decode_frames(args.mkv, keep):
         raw = rotate(raw, rotation)
-        celsius = raw_to_celsius(raw, meta)
+        shift = shifts.get(i, 0.0)
+        celsius = raw_to_celsius(raw, meta) + shift
         name = '%05d.png' % i
         cv2.imwrite(str(images / name), feature_image(celsius, clahe))
         cv2.imwrite(str(thermal / name), raw)
@@ -238,7 +248,9 @@ def main():
                            position=centre.tolist(), rotation=R.tolist(),
                            minimum_c=float(celsius.min()), maximum_c=float(celsius.max()),
                            temperature_scale_k=meta.get('temperature_scale_k', 1 / 64),
-                           temperature_offset_k=meta.get('temperature_offset_k', 0)))
+                           temperature_offset_k=meta.get('temperature_offset_k', 0) + shift))
+        if args.level:
+            frames[-1]['level_shift_c'] = shift
     optics = extraction_optics(args, args.hfov or first.get('hfov_deg'))
     info = dict(**optics, source=str(args.mkv.resolve()), width=width, height=height, hfov_deg=hfov,
                 K=K.tolist(), rotation_deg=rotation,
@@ -246,12 +258,17 @@ def main():
                 target_enu=[0.0, 0.0, target_up],
                 temperature_c=dict(p1=float(np.median(tmin)), max=float(np.max(tmax))),
                 frames=frames)
+    if args.level:
+        info['levelled_to_median_c'] = typical
     (args.workdir / 'frames.json').write_text(json.dumps(info, indent=1))
     if blank:
         print('skipped %d blank frames: %s' % (len(blank), ', '.join(map(str, blank))))
     if drifted:
         print('skipped %d frames with median temperature more than %.0f C from the typical %.1f C: %s' % (
             len(drifted), args.max_median_dev, typical, ', '.join(map(str, drifted))))
+    if shifts:
+        s = list(shifts.values())
+        print('levelled to a median of %.1f C: shifts %.1f to %.1f C' % (typical, min(s), max(s)))
     print('wrote %d frames to %s' % (len(frames), args.workdir))
 
 
