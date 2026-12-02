@@ -400,3 +400,41 @@ test('a newer thermal frame is still tried after one fails to decode', async () 
   await settle();
   assert.deepEqual(drawn, [1.2]);
 });
+
+test('the inset keeps the picture it drew, unrotated, for the map and says when it changes', async () => {
+  const context = new Proxy({}, { get: () => () => {} }),
+    globals = { OffscreenCanvas: globalThis.OffscreenCanvas, ImageData: globalThis.ImageData };
+  globalThis.OffscreenCanvas = class {
+    constructor(width, height) {
+      Object.assign(this, { width, height });
+    }
+    getContext() {
+      return context;
+    }
+  };
+  globalThis.ImageData = class {};
+  try {
+    let draws = 0;
+    const canvas = { hidden: true, classList: { toggle() {} }, getContext: () => context },
+      decoded = { kind: 'gray16', data: new Uint16Array(6).fill(100), width: 3, height: 2 },
+      view = new InsetView(canvas, {
+        onDraw: () => draws++,
+        decoderFor: () => ({ decode: async () => decoded, close() {} }),
+      });
+    view.setSource({}, { frames: [at(1), at(2)] });
+    view.update(at(1.5), 'White hot');
+    for (let i = 0; i < 5; i++) await null;
+    assert.equal(draws, 1);
+    assert.equal(view.shown.pts, 1);
+    assert.deepEqual([view.image.width, view.image.height], [3, 2]);
+    // a seek back to before the frame: its picture is not one to project
+    view.update(at(0.5), 'White hot');
+    assert.equal(view.image, null);
+    assert.equal(view.decoded, null);
+    assert.equal(draws, 2, 'the map is told the picture has gone');
+    view.setSource(null, null);
+    assert.equal(view.image, null);
+  } finally {
+    Object.assign(globalThis, globals);
+  }
+});

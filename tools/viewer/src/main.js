@@ -4,7 +4,7 @@ import { ThermalWorkbench } from './ui/thermal-workbench.js';
 import { VideoViewport } from './ui/video-viewport.js';
 import { ProjectionScheduler } from './ui/projection-scheduler.js';
 import { SplatPanel } from './ui/splat-panel.js';
-import { InsetView } from './ui/inset-view.js';
+import { InsetView, STALE_SECONDS } from './ui/inset-view.js';
 import { draggableInset } from './ui/inset-drag.js';
 import { sourceKind, splatUnavailable, timingCorrected } from './domain/splat-request.js';
 import { projectionPose } from './domain/projection-pose.js';
@@ -292,18 +292,23 @@ function nameOf(record, key) {
   const value = record?.[key];
   return finite(value) ? value.toFixed(2) : '—';
 }
+// The FOV override is a setting of the track on show: the thermal inset's frames keep theirs.
+function fovOverrideFor(frame) {
+  return frame?.thermalMetadata && inset.source ? null : state.fovOverride;
+}
 function currentRecord(frame = state.frame) {
   if (!frame?.telemetry) return null;
   const recordedFov = frame.thermalMetadata
-    ? frame.thermalMetadata.hfov_deg
-    : frame.telemetry.hfov_deg;
+      ? frame.thermalMetadata.hfov_deg
+      : frame.telemetry.hfov_deg,
+    override = fovOverrideFor(frame);
   return {
     ...frame.telemetry,
     hfov_deg:
-      state.fovOverride ??
+      override ??
       (finite(recordedFov) && recordedFov > 0 && recordedFov < 179 ? recordedFov : null),
     hfov_source:
-      state.fovOverride !== null
+      override !== null
         ? 'user override'
         : frame.thermalMetadata
           ? 'thermal metadata'
@@ -314,7 +319,7 @@ function currentRecord(frame = state.frame) {
 // loaded, is applied last so it also covers poses taken from the aligned timeline.
 function calibrated(record, frame) {
   return applyCalibration(record, state.calibration, thermalSource(frame, state.file?.name), {
-    fovOverridden: state.fovOverride !== null,
+    fovOverridden: fovOverrideFor(frame) !== null,
   });
 }
 // A pose from another frame keeps that frame's calibration state; the field of view is the displayed frame's.
@@ -322,17 +327,38 @@ function calibratedPose(pose, frame) {
   const view = calibrated(currentRecord(frame), frame);
   return { ...calibrated(pose, frame), hfov_deg: view.hfov_deg, hfov_source: view.hfov_source };
 }
+// The poses of the track a frame is of. The inset's thermal frames carry the thermal lens,
+// so they have a timeline of their own beside the one of the frames on show.
+const insetPoses = { timeline: new PoseTimeline(), frames: null, count: 0, last: null };
+function timelineFor(frame) {
+  const frames = inset.source?.frames;
+  if (!frames && insetPoses.frames) {
+    // the inset has gone: its poses are not kept
+    insetPoses.timeline.rebuild([]);
+    Object.assign(insetPoses, { frames: null, count: 0, last: null });
+  }
+  if (!frames || !frame?.thermalMetadata) {
+    if (state.dirtyPose) {
+      poseTimeline.rebuild(state.frames);
+      state.dirtyPose = false;
+    }
+    return poseTimeline;
+  }
+  const t = insetPoses;
+  let current =
+    t.frames === frames && frames.length >= t.count && (!t.count || frames[t.count - 1] === t.last);
+  if (current && frames.length > t.count) current = !!t.timeline.extend(frames.slice(t.count));
+  if (!current) t.timeline.rebuild(frames);
+  Object.assign(t, { frames, count: frames.length, last: frames[frames.length - 1] ?? null });
+  return t.timeline;
+}
 function alignedRecord(frame = state.frame, raw = false) {
   const record = currentRecord(frame);
   if (!record) return null;
   if (state.offset === 0 && !state.anchors.length) return raw ? record : calibrated(record, frame);
-  if (state.dirtyPose) {
-    poseTimeline.rebuild(state.frames);
-    state.dirtyPose = false;
-  }
   const seconds = frame.pts - state.origin,
     utc = correctedUtc(seconds, record.utc_us, state.offset, state.anchors);
-  const result = poseTimeline
+  const result = timelineFor(frame)
     .scope(frame.epoch)
     .at(utc, record, state.offset === 0 && !state.anchors.length);
   if (!result) return null;
@@ -341,18 +367,14 @@ function alignedRecord(frame = state.frame, raw = false) {
     : calibratedPose(result, frame);
 }
 // The smoother refits yaw from the raw timeline, so the calibration goes on after it.
-function projectedRecord() {
-  const record = alignedRecord(state.frame, true);
-  if (state.dirtyPose) {
-    poseTimeline.rebuild(state.frames);
-    state.dirtyPose = false;
-  }
+function projectedRecord(frame = state.frame) {
+  const record = alignedRecord(frame, true);
   const smoothed = projectionPose(
     record,
-    poseTimeline.scope(state.frame?.epoch),
+    timelineFor(frame).scope(frame?.epoch),
     state.projectionYawSeconds,
   );
-  return smoothed && calibratedPose(smoothed, state.frame);
+  return smoothed && calibratedPose(smoothed, frame);
 }
 function updateVideoTrack() {
   if (!map) return;
@@ -679,7 +701,19 @@ async function saveLive() {
 // A recording with RGB video and raw thermal: which is shown, and whether thermal is inset.
 const inset = new InsetView($('thermal-inset'), {
   onError: (e) => status(`Thermal inset: ${e.message}`),
+  onDraw: () => {
+    if (projectsThermal()) updateVideoProjection();
+  },
 });
+// With thermal inset in the video, the map can take either picture.
+function projectsThermal() {
+  return !!inset.source && $('map-project-track').value === 'thermal';
+}
+// The picture projected onto the map, with the frame it is of.
+function projected() {
+  if (!projectsThermal()) return { image: state.image, frame: state.frame, decoded: state.decoded };
+  return { image: inset.image, frame: inset.shown, decoded: inset.decoded };
+}
 function trackKinds(source = state.source) {
   const tracks = source?.framesOf ? source.tracks : [];
   return {
@@ -692,6 +726,7 @@ function syncInset() {
     { thermal, video } = trackKinds(),
     both = !!(thermal && video);
   $('track-mode-label').hidden = !both;
+  const before = inset.source;
   const want = both && $('track-mode').value === 'pip' && source.selectedTrackId === video.id;
   if (!want) {
     if (inset.source) inset.setSource(null, null);
@@ -706,7 +741,9 @@ function syncInset() {
       readPacket: (frame, options) => source.readPacket(frame, options),
     });
   }
+  $('map-project-track-label').hidden = !inset.source;
   updateInset();
+  if (inset.source !== before) updateVideoProjection();
 }
 // The palette for a video (not thermal) picture. In a recording that has raw thermal as
 // well, the Palette control is for the thermal picture and the video keeps its colours.
@@ -1364,10 +1401,11 @@ function updateVideoProjection() {
     projectedFootprint = null;
     return;
   }
-  const record = alignedRecord();
+  const { image, frame } = projected(),
+    record = frame ? alignedRecord(frame) : null;
   // Never hold a formerly valid image across a pose/lens gap for rate limiting.
   const available =
-    state.image &&
+    image &&
     validPose(record) &&
     finite(record.hfov_deg) &&
     record.hfov_deg > 0 &&
@@ -1381,18 +1419,28 @@ function renderVideoProjection(playing, complete) {
   }
   const note = $('map-projection-note');
   try {
-    const record = projectedRecord();
-    note.textContent = map.videoProjection.update(state.image, record, elevation);
+    const { image, frame, decoded } = projected(),
+      record = frame ? projectedRecord(frame) : null;
+    note.textContent = map.videoProjection.update(image, record, elevation);
+    if (!image && projectsThermal()) note.textContent = 'No thermal frame to project yet.';
+    // thermal that has stopped coming is still projected, and said to be old
+    const age = image && frame !== state.frame ? state.frame.pts - frame.pts : 0;
+    if (age > STALE_SECONDS) note.textContent += ` Thermal frame is ${age.toFixed(0)} s old.`;
     if (record?.projection_yaw_smoothing)
       note.textContent += ` Yaw stabilisation: ${state.projectionYawSeconds} s (projection only).`;
     if (playing)
       note.textContent += ` Projection updates: up to ${(1000 / projectionScheduler.interval).toFixed(1)} fps.`;
-    if (state.decoded) {
-      const { width, height } = state.decoded;
+    // the aircraft is where the frame on screen has it, whichever picture is projected
+    const shown = frame === state.frame ? record : alignedRecord();
+    if (decoded && frame) {
+      const { width, height } = decoded;
       projectedFootprint = elevation.footprint(record, width, height);
-      map.update(record, projectedFootprint, state.frame.pts);
-      map.videoProjection.frameId = state.frame.id;
+      map.update(shown, projectedFootprint, state.frame.pts);
+      map.videoProjection.frameId = frame.id;
       updateMapNote(projectedFootprint);
+    } else {
+      projectedFootprint = null;
+      if (state.frame) map.update(shown, [], state.frame.pts);
     }
   } catch (e) {
     map.videoProjection.setEnabled(false);
@@ -2402,6 +2450,7 @@ $('map-project-video').onchange = (e) => {
   map?.videoProjection.setEnabled(e.target.checked);
   updateTelemetry();
 };
+$('map-project-track').onchange = () => updateTelemetry();
 $('map-center').onclick = () => map?.centerCurrent();
 $('map-zoom-in').onclick = () => map?.zoom(true);
 $('map-zoom-out').onclick = () => map?.zoom(false);
