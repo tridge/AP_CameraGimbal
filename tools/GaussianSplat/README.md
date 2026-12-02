@@ -377,11 +377,13 @@ whose view axis lands within 330 m of the origin, including frames whose median 
 has drifted (the drape levels them).
 `drape_thermal.py` levels per-frame temperature offsets (radiometric drift) before blending.
 For a splat, where nothing later levels the frames, `extract_frames.py --level` shifts each
-kept frame so its median temperature matches the typical frame (the shift is recorded per
-frame as `level_shift_c`); raise `--max-median-dev` to keep and level frames that have
-drifted further. Without it a drift of 20 C over an orbit leaves the views disagreeing about
-the ground and the splat smeared. Absolute temperatures are then only as good as the typical
-frame.
+kept frame to the median of the nonblank selected frame medians. It records the shift as
+`level_shift_c` per frame. Raise `--max-median-dev` to keep and level frames that have
+drifted further. The preliminary hotspot search takes its median from nonblank frames in
+the requested frame range. The hotspot threshold uses the corrected maxima and excludes
+frames outside the median deviation limit. Without levelling, a drift of 20 C over an orbit
+leaves the views disagreeing about the ground and the splat smeared. Absolute temperatures
+after levelling are only as good as the typical frame.
 Hot spots are reported two ways: triangulated from the hottest pixel of each hot frame
 (reliable for a ground fire under canopy) and as cells of the surface where several views
 agree (a canopy-top surface puts a fire under trees in the wrong place).
@@ -470,3 +472,37 @@ line) instead of every `--holdout`th, so runs like these are scored on the same 
 from above, higher SH degrees and vertically stretched Gaussians show up as a coloured haze
 over the scene from low viewing angles. Publish a splat by copying `splat.pt`, `scale.json`
 and a `description.txt` into a `SITE/DATE/FLIGHT/RUN/` directory of `splat_site.py`.
+
+### Making a thermal orbit's splat faster
+
+`speed_test.py PLAN.json OUT` times variants of `extract_frames.py`, `sfm.py --mapper prior`
+and `train.py` on the same recordings, one at a time, and builds a page (`OUT/site`) that
+shows two variants side by side with their views, colormap and temperature range linked.
+With the automatic range each side still scales to its own picture: set a fixed range to
+compare temperatures by colour.
+Each timed SfM run starts with an empty COLMAP directory so feature extraction and matching
+are included. Variants cannot override `--colmap-dir` for SfM or `--sparse` and `--out` for
+training. A rerun rebuilds a truncated site manifest from completed runs. The plan format is
+in the tool's help.
+
+Measured on a 743-frame thermal orbit (every 2nd frame, rounds at 16 then 4 px, 30000
+training iterations: 36 minutes, of which the second round's bundle adjustment was 28):
+
+- Every 4th frame, 2048 features (`--max-features`) and at most 15 bundle adjustment
+  iterations a round (`--ba-iterations`) each more than halved the mapping time on their own
+  and left the hot spot position and the reported held-out PSNR unchanged, though the held-out
+  views can differ.
+  By default, `train.py` keeps every hot frame and samples cold frames to fill the remaining
+  places up to 500 images. Use `--max-images 0` to keep all eligible frames.
+- `train.py --iterations 15000` halves training for about 0.2 dB.
+- One round (`--thresholds 8`) maps in under two minutes, but it does not refine the focal
+  length, and from uncorrected poses the hot spot landed 2 to 5 m from the full result.
+  From poses corrected by the camera's calibration it was within 1 m (`apply_trim.py WORK
+  CALIBRATION` after `extract_frames.py` corrects them with a file from `telemetry_trim.py
+  --fit` whose lens ID matches its values; frames a calibrated camera recorded are left as
+  they are, and frames whose calibration state is unknown are refused; use `sfm.py --fresh`
+  if the cached intrinsics changed):
+  with every 3rd frame, 4096 features and 15000 training iterations the whole job took 6
+  minutes for 0.5 dB less.
+- Corrected poses did not make the two-round mapping faster.
+- Fewer match neighbours and fixed intrinsics saved little.
