@@ -31,6 +31,7 @@ import { FrameDecoder } from './media/native-decoder.js';
 import { selectLogAt } from './domain/flight-log.js';
 import { ReviewMap } from './map/map-view.js';
 import { trackTemperatureColor, TRACK_TEMPERATURE_STOPS } from './domain/video-track.js';
+import { thermalMarker, rawThermalSample, pairedRecord } from './domain/thermal-marker.js';
 import { ElevationModel, validPose } from './domain/geometry.js';
 import {
   PoseTimeline,
@@ -722,6 +723,13 @@ const inset = new InsetView($('thermal-inset'), {
   onDraw: () => {
     if (projectsThermal()) updateVideoProjection();
   },
+  // the hot spot on the video is of the inset's frame
+  onFrameChange: () => {
+    const record = thermalRecord(),
+      marker = hotSpot(record);
+    if (state.thermalMarker) paint(marker);
+    updateHotSpotRows(record, marker);
+  },
 });
 // With thermal inset in the video, the map can take either picture.
 function projectsThermal() {
@@ -739,6 +747,13 @@ function trackKinds(source = state.source) {
     video: tracks.find((t) => t.codec !== 'ffv1'),
   };
 }
+function savedCalibration(saved) {
+  try {
+    return saved.calibration ? parseCalibration(saved.calibration) : null;
+  } catch {
+    return null;
+  }
+}
 function syncInset() {
   const source = state.source,
     { thermal, video } = trackKinds(),
@@ -747,12 +762,20 @@ function syncInset() {
   const before = inset.source;
   const want = both && $('track-mode').value === 'pip' && source.selectedTrackId === video.id;
   if (!want) {
-    if (inset.source) inset.setSource(null, null);
+    if (inset.source) {
+      inset.setSource(null, null);
+      refreshHotSpot();
+    }
   } else if (inset.source?.owner !== source) {
-    const key = fileKey(thermal.id);
+    const key = fileKey(thermal.id),
+      saved = state.live.reviews.get(key) ?? storage.get(key, {}),
+      fov = saved.fovOverride;
     inset.setSource(state.file, {
       owner: source,
-      rotationMode: savedRotationMode(state.live.reviews.get(key) ?? storage.get(key, {})),
+      rotationMode: savedRotationMode(saved),
+      // the thermal track's own FOV override and calibration place the hot spot
+      fovOverride: finite(fov) && fov > 0 && fov < 179 ? fov : null,
+      calibration: savedCalibration(saved),
       tracks: source.tracks,
       frames: source.framesOf(thermal.id),
       format: source.format,
@@ -885,6 +908,7 @@ async function openVideo(file, sourceUrl = null, live = null, resume = null) {
   $('display-gamma').value = display?.gamma ?? '2';
   $('hover-reading').textContent = 'Hover over a frame to inspect a pixel.';
   $('peak-list').replaceChildren();
+  $('thermal-marker-fields').replaceChildren();
   $('telemetry-fields').replaceChildren(...field('Recorded UTC', '—'), ...field('Position', '—'));
   state.seekGeneration++;
   splatPanel.reset();
@@ -936,11 +960,7 @@ async function openVideo(file, sourceUrl = null, live = null, resume = null) {
     finite(saved.fovOverride) && saved.fovOverride > 0 && saved.fovOverride < 179
       ? saved.fovOverride
       : null;
-  try {
-    setCalibration(saved.calibration ? parseCalibration(saved.calibration) : null);
-  } catch {
-    setCalibration(null);
-  }
+  setCalibration(savedCalibration(saved));
   state.rotationMode = savedRotationMode(saved);
   state.rotation = displayRotation(state.rotationMode, null);
   $('rotation').value = String(state.rotationMode);
@@ -1520,7 +1540,7 @@ function updateMapNote(footprint) {
   $('map-note').textContent =
     `${footprint?.reason ? footprint.reason + ' ' : ''}Ground picking: ${elevation.description}. Nominal FOV, pose and timing limit accuracy.`;
 }
-function paint() {
+function paint(marker = state.thermalMarker ? hotSpot() : null) {
   if (!state.image) return;
   const canvas = $('video-canvas'),
     d = state.decoded;
@@ -1578,12 +1598,182 @@ function paint() {
     ctx.stroke();
   }
   ctx.restore();
+  paintThermalMarker(ctx, d, marker);
+}
+// A raw thermal frame's sample, measured once from its pixels.
+const rawSamples = new WeakMap();
+function rawSample(d, metadata) {
+  if (!rawSamples.has(d))
+    rawSamples.set(
+      d,
+      rawThermalSample(
+        d.data,
+        d.width,
+        d.height,
+        (count) => celsius(count, metadata),
+        metadata?.temperature_calibration,
+      ),
+    );
+  return rawSamples.get(d);
+}
+// The frame's own record for the hot spot, never the time-aligned pose of another frame.
+function thermalRecord() {
+  const d = state.decoded;
+  if (!d) return null;
+  if (d.kind === 'gray16')
+    return { lens: 'thermal', thermal: rawSample(d, state.frame?.thermalMetadata) };
+  const frame = state.frame,
+    paired = inset.shown;
+  if (!frame || !paired || !inset.decoded) return null;
+  const record = currentRecord();
+  return pairedRecord(
+    record,
+    frame,
+    paired,
+    rawSample(inset.decoded, paired.thermalMetadata),
+    // Match Horizontal FOV. Only pairedRecord defaults a missing lens to wide for geometry.
+    calibrated(record, frame)?.hfov_deg,
+    // The thermal override wins, then its saved calibration, then the displayed track's file.
+    inset.source.fovOverride ??
+      applyCalibration(
+        {
+          optics: paired.thermalMetadata?.optics,
+          hfov_deg: paired.thermalMetadata?.hfov_deg,
+        },
+        inset.source.calibration ?? state.calibration,
+        true,
+      ).hfov_deg,
+    STALE_SECONDS,
+    inset.drawnRotation,
+  );
+}
+// After the thermal frame behind the marker changes without a new video frame.
+function refreshHotSpot() {
+  if (state.frame && state.decoded) paint();
+  updateTelemetry();
+}
+function hotSpot(record = thermalRecord()) {
+  return state.decoded ? thermalMarker(record, state.decoded.width, state.decoded.height) : null;
+}
+function paintThermalMarker(ctx, d, marker) {
+  if (!marker || marker.reason) return;
+  // The marker follows the displayed picture on every track while its text stays upright.
+  const flip = state.rotation === 180,
+    at = marker.inside ? marker : marker.edge,
+    x = flip ? d.width - at.x : at.x,
+    y = flip ? d.height - at.y : at.y,
+    s = Math.max(1, d.width / 640),
+    r = 9 * s;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  const stroke = (path) => {
+    for (const [colour, width] of [
+      ['#101418', 3.5 * s],
+      ['#ff5a36', 1.5 * s],
+    ]) {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      path();
+      ctx.stroke();
+    }
+  };
+  const text =
+      marker.temperatureC === null
+        ? ''
+        : `${marker.temperatureC.toFixed(1)} °C${marker.estimated ? ' (estimated)' : ''}`,
+    size = Math.round(13 * s);
+  ctx.font = `600 ${size}px sans-serif`;
+  const textWidth = ctx.measureText(text).width;
+  // Label up and to the right of the ring, or behind the arrow.
+  let labelX = x + r * 1.3,
+    labelY = y - r * 1.1;
+  if (marker.inside) {
+    // A held sample is older than this image: dashed ring, no centre ticks.
+    if (marker.held) ctx.setLineDash([4 * s, 3 * s]);
+    stroke(() => ctx.arc(x, y, r, 0, Math.PI * 2));
+    ctx.setLineDash([]);
+    if (!marker.held)
+      stroke(() => {
+        for (const [dx, dy] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ]) {
+          ctx.moveTo(x + dx * r * 0.45, y + dy * r * 0.45);
+          ctx.lineTo(x + dx * r * 1.6, y + dy * r * 1.6);
+        }
+      });
+  } else {
+    // Off this frame: an arrow on the nearest edge pointing towards it.
+    const angle = at.angle + (flip ? Math.PI : 0),
+      tipX = x - Math.cos(angle) * 3 * s,
+      tipY = y - Math.sin(angle) * 3 * s,
+      clear =
+        r * 2.2 + (Math.abs(Math.cos(angle)) * textWidth + Math.abs(Math.sin(angle)) * size) / 2;
+    labelX = tipX - Math.cos(angle) * clear - textWidth / 2;
+    labelY = tipY - Math.sin(angle) * clear + size * 0.35;
+    stroke(() => {
+      for (const side of [-0.45, 0.45]) {
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(
+          tipX - Math.cos(angle + side) * r * 1.8,
+          tipY - Math.sin(angle + side) * r * 1.8,
+        );
+      }
+    });
+  }
+  if (text) {
+    const tx = Math.max(2 * s, Math.min(d.width - textWidth - 2 * s, labelX)),
+      ty = Math.max(size + s, Math.min(d.height - 4 * s, labelY));
+    ctx.lineWidth = 2.5 * s;
+    ctx.strokeStyle = '#101418';
+    ctx.strokeText(text, tx, ty);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, tx, ty);
+  }
+  ctx.restore();
 }
 function namedValue(record, name) {
   const item = record?.named_values?.[name];
   if (finite(item)) return item;
   if (finite(item?.value) && item.valid !== false) return item.value;
   return null;
+}
+function thermalRange(sample, marker) {
+  return sample.minimum_c !== null
+    ? `${sample.minimum_c.toFixed(2)} / ${sample.maximum_c.toFixed(2)} °C${marker?.estimated ? ' (estimated)' : ''}`
+    : `${sample.minimum_count} / ${sample.maximum_count} raw`;
+}
+function updateHotSpotRows(record = thermalRecord(), marker = hotSpot(record)) {
+  const rows = [];
+  const add = (k, v) => rows.push(...field(k, v));
+  if (marker) {
+    const sample = record.thermal;
+    // A raw thermal frame already has its own minimum and maximum row.
+    if (state.decoded.kind !== 'gray16') {
+      add('Thermal min / max', thermalRange(sample, marker));
+      add(
+        'Thermal sample',
+        marker.held
+          ? `Held ${marker.ageMs} ms`
+          : marker.ageMs
+            ? `${marker.ageMs} ms earlier`
+            : 'This frame',
+      );
+    }
+    add(
+      'Hottest point',
+      `${sample.maximum_px.join(', ')} of ${sample.size.join(' × ')}` +
+        (marker.reason
+          ? ` · not shown: ${marker.reason}`
+          : marker.inside
+            ? ''
+            : ' · outside this view'),
+    );
+  }
+  $('thermal-marker-fields').replaceChildren(...rows);
 }
 function updateTelemetry() {
   const record = currentRecord(),
@@ -1622,21 +1812,14 @@ function updateTelemetry() {
   );
   const hfov = (pose ?? calibrated(record, state.frame))?.hfov_deg;
   add('Horizontal FOV', finite(hfov) ? `${hfov.toFixed(2)}°` : 'Unavailable');
+  const thermal = thermalRecord(),
+    marker = hotSpot(thermal);
+  updateHotSpotRows(thermal, marker);
   let low = namedValue(record, 'TMIN'),
     high = namedValue(record, 'TMAX');
   if (state.decoded?.kind === 'gray16') {
-    let min = 65535,
-      max = 0;
-    for (const x of state.decoded.data) {
-      min = Math.min(min, x);
-      max = Math.max(max, x);
-    }
-    const lo = celsius(min, state.frame.thermalMetadata),
-      hi = celsius(max, state.frame.thermalMetadata);
-    add(
-      'Frame min / max',
-      lo !== null ? `${lo.toFixed(2)} / ${hi.toFixed(2)} °C` : `${min} / ${max} raw`,
-    );
+    const s = thermal.thermal;
+    if (s) add('Frame min / max', thermalRange(s, marker));
   }
   if (low !== null || high !== null)
     add(
@@ -2375,6 +2558,13 @@ for (const id of ['palette', 'stretch', 'stretch-low', 'stretch-high', 'display-
   if (['stretch-low', 'stretch-high', 'display-gamma'].includes(id)) $(id).oninput = update;
   else $(id).onchange = update;
 }
+state.thermalMarker = storage.get('apcg.thermalMarker.enabled', true) !== false;
+$('thermal-marker').checked = state.thermalMarker;
+$('thermal-marker').onchange = (e) => {
+  state.thermalMarker = e.target.checked;
+  storage.set('apcg.thermalMarker.enabled', state.thermalMarker);
+  paint();
+};
 $('rotation').onchange = (e) => {
   state.rotationMode = e.target.value === 'auto' ? 'auto' : Number(e.target.value);
   setRotation(displayRotation(state.rotationMode, state.frame?.thermalMetadata));
@@ -2545,7 +2735,8 @@ function calibrationChanged() {
   saveReview();
   updateVideoTrack();
   renderFindings();
-  updateTelemetry();
+  // a calibration changes the field of view the hot spot is placed through
+  refreshHotSpot();
 }
 $('calibration-file').onchange = async (event) => {
   const file = event.target.files?.[0];
@@ -2603,7 +2794,8 @@ $('apply-settings').onclick = async () => {
     updateVideoTrack();
     renderFindings();
     if (state.log) refreshLog(true);
-    updateTelemetry();
+    // the hot spot is placed through the field of view
+    refreshHotSpot();
     if (generation !== state.generation)
       status('Map settings applied; the FOV override was not copied to the replacement video.');
   } catch (e) {
@@ -2740,6 +2932,9 @@ window.fireViewer = {
   },
   get pose() {
     return alignedRecord();
+  },
+  get thermalMarker() {
+    return hotSpot();
   },
 };
 const params = new URLSearchParams(location.search);

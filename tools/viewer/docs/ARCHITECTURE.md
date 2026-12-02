@@ -104,6 +104,12 @@ null. MISB is converted to this schema; co-carried APCG takes precedence. KLV
 presence and validity remain separately identifiable. Thermal metadata retains
 the outer `apcg.thermal.v1` object and explicit raw calibration.
 
+The hot spot marker uses the hottest pixel in the decoded raw thermal frame.
+On RGB video with a thermal inset, `domain/thermal-marker.js` uses the inset's
+display rotation and scales the pixel's offset from the centre by
+`tan(thermal/2) / tan(rgb/2)`, correcting for the two aspect ratios. The
+fields of view use the displayed frames' calibration and overrides.
+
 TS stream type 0x15 uses exact PTS matching for conforming complete metadata
 cells. Type 0x06 and legacy unmarked but independently validated complete cells
 use nearest available PTS with a two-second trailing/half-frame leading window
