@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """GaussianSplat tools: terrain lookups, ray/terrain intersection and thermal colouring."""
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -271,6 +272,45 @@ class TakeoffReference(unittest.TestCase):
     def test_start_tile_unavailable(self):
         (alt, srtm), recs, _ = self.ref([0, 100], lookup=lambda lat, lon: None)
         self.assertEqual((alt, srtm), (recs[0]['alt'], recs[0]['alt']))
+
+
+class Levelling(unittest.TestCase):
+    def test_shifts_bring_medians_to_typical(self):
+        import extract_frames
+        medians = {3: -5.5, 4: 9.0, 9: 18.5}
+        shifts = extract_frames.level_shifts(medians, 9.0)
+        self.assertEqual(shifts, {3: 14.5, 4: 0.0, 9: -9.5})
+        self.assertEqual({i: medians[i] + shifts[i] for i in medians}, {3: 9.0, 4: 9.0, 9: 9.0})
+
+    def test_level_extracted_frames(self):
+        import extract_frames as extract
+        pos = dict(lat_e7=int(LAT0 * 1e7), lon_e7=int(LON0 * 1e7), alt_amsl_m=HOME + 20, alt_relative_m=20)
+        telemetry = dict(position=pos, vehicle_attitude=dict(yaw_rad=0), gimbal_attitude=dict(pitch_rad=-math.pi / 2))
+        meta = dict(width=8, height=8, temperature_scale_k=0.5, temperature_offset_k=273.15, telemetry=telemetry)
+        pixels = np.arange(64, dtype=np.uint16).reshape(8, 8)
+        raw = [pixels + drift for drift in (0, 6, 12)]
+
+        def decode(path, indices):
+            return ((i, meta, raw[i]) for i in sorted(indices))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            recording = work / 'orbit.mkv'
+            recording.touch()
+            argv = ['extract_frames.py', str(recording), tmp, '--lat', str(LAT0), '--lon', str(LON0),
+                    '--no-terrain', '--no-locate-hotspot', '--level']
+            with mock.patch.object(sys, 'argv', argv), mock.patch.object(extract, 'decode_frames', decode), \
+                    mock.patch.object(extract, 'read_mkv_metadata', return_value=[(i, 0, meta) for i in range(3)]):
+                extract.main()
+            doc = json.loads((work / 'frames.json').read_text())
+            self.assertEqual(len(doc['frames']), 3)
+            for frame, shift in zip(doc['frames'], (3, 0, -3)):
+                self.assertAlmostEqual(frame['level_shift_c'], shift)
+                self.assertAlmostEqual(frame['temperature_offset_k'], 273.15 + shift)
+                self.assertAlmostEqual(frame['minimum_c'], 3)
+                self.assertAlmostEqual(frame['maximum_c'], 34.5)
+                stored = extract.cv2.imread(str(work / 'thermal' / frame['name']), extract.cv2.IMREAD_UNCHANGED)
+                np.testing.assert_array_equal(stored, raw[frame['index']])
 
 
 class SrtmReference(unittest.TestCase):
