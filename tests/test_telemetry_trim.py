@@ -211,6 +211,26 @@ class Estimate(unittest.TestCase):
                 tt.main(['--fit', str(root), '--test', str(root), '--out', str(out)])
             metadata = root / 'frames.json'
             doc = json.loads(metadata.read_text())
+            # A camera that already had a trim loaded: its poses carry that trim, and the fit
+            # still gives the total, not what is left over.
+            raw = metadata.read_text()
+            loaded = [120, -80, 250]
+            had = Rotation.from_rotvec(sc.trim_in_camera_basis(np.radians(np.array(loaded) / 100.0)))
+            for frame in doc['frames']:
+                frame['rotation'] = (np.array(frame['rotation']) @ had.as_matrix()).tolist()
+                frame['provenance'].update(optics_state='applied', applied_trim_cd=loaded, applied_cal_id=7)
+            metadata.write_text(json.dumps(doc))
+            total = Path(temp) / 'total.json'
+            tt.main(cmd[:-1] + [str(total)])
+            again = json.loads(total.read_text())['lenses']['wide']
+            np.testing.assert_allclose(
+                [again['trim_deg'][k] for k in tt.AXES], GOLD['trim_frd_deg'], atol=1e-9
+            )
+            self.assertEqual(again['evidence']['includes_applied'], [dict(trim_cd=loaded, cal_id=7)])
+            self.assertFalse(again['evidence']['legacy_raw_asserted'])
+            metadata.write_text(raw)
+            doc = json.loads(raw)
+            self.assertEqual(lens['evidence']['includes_applied'], [])
             doc['frames'][0]['provenance']['optics_state'] = 'applied'
             metadata.write_text(json.dumps(doc))
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
