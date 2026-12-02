@@ -34,5 +34,15 @@ void ca_thermal_stream_enable(bool enabled);
 int ca_thermal_stream_capture(ca_thermal_stream *, const char *root,
                               const ca_survey_request &, ca_survey_result &,
                               const std::atomic<uint64_t> &generation);
+// A detection report as sent to the ground station. Reports of the last two seconds are
+// repeated in every frame's metadata, so a reader that misses frames still gets them.
+struct ca_thermal_detection {
+    uint32_t id;
+    uint16_t flags;
+    int32_t lat_e7, lon_e7;
+    float alt_m, peak_c, gap_c, x, y;
+    uint64_t utc_us, image_ms; // image_ms on the clock of capture_monotonic_us
+};
+void ca_thermal_stream_detection(const ca_thermal_detection &);
 // Deterministic full-depth fixture shared by SITL and codec validation.
 void ca_thermal_test_pattern(uint16_t *pixels, uint64_t frame_id);
