@@ -156,7 +156,7 @@ def prior_mapping(db_path, images, sparse, frames, camera, ids, thresholds, prio
     return rec
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('workdir', type=Path)
     ap.add_argument('--camera-model', default='SIMPLE_RADIAL', choices=['PINHOLE', 'SIMPLE_RADIAL', 'RADIAL'],
@@ -179,9 +179,14 @@ def main():
                     help='prior mapper: most bundle adjustment iterations in a round')
     ap.add_argument('--colmap-dir', type=Path, default=None, help='default WORKDIR/colmap')
     ap.add_argument('--fresh', action='store_true', help='delete any previous colmap directory first')
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.ba_iterations < 1:
         ap.error('--ba-iterations must be at least 1')
+    return args
+
+
+def main():
+    args = parse_args()
 
     pycolmap = import_pycolmap()
     import torch
@@ -209,7 +214,9 @@ def main():
         db = pycolmap.Database.open(str(db_path))
         cameras = db.read_all_cameras()
         db.close()
-        if len(cameras) != 1 or cameras[0].model.name != args.camera_model or not np.allclose(
+        if len(cameras) != 1:
+            fatal(f'cached database contains {len(cameras)} cameras, expected one; rerun sfm.py with --fresh')
+        if cameras[0].model.name != args.camera_model or not np.allclose(
                 cameras[0].params, params, rtol=0, atol=1e-6):
             fatal('cached camera intrinsics differ from this run; rerun sfm.py with --fresh')
     else:
