@@ -19,10 +19,15 @@ export function frameBefore(frames, pts) {
 export class InsetView {
   constructor(
     canvas,
-    { onError = () => {}, decoderFor = (file, source) => new FrameDecoder(file, source) } = {},
+    {
+      onError = () => {},
+      onDraw = () => {},
+      decoderFor = (file, source) => new FrameDecoder(file, source),
+    } = {},
   ) {
     this.canvas = canvas;
     this.onError = onError;
+    this.onDraw = onDraw;
     this.decoderFor = decoderFor;
     this.source = null;
     this.decoder = null;
@@ -38,7 +43,7 @@ export class InsetView {
     this.decoder?.close();
     this.decoder = null;
     this.source = source;
-    this.shown = this.target = this.failed = this.decoded = null;
+    this.shown = this.target = this.failed = this.decoded = this.image = null;
     this.canvas.hidden = true;
     if (source) this.decoder = this.decoderFor(file, source);
   }
@@ -77,7 +82,8 @@ export class InsetView {
       video = this.video;
     if (shown && ((shown.epoch ?? 0) !== (video.epoch ?? 0) || shown.pts > video.pts)) {
       // from after a seek back, or from another run of the stream
-      this.shown = null;
+      this.shown = this.image = this.decoded = null;
+      this.onDraw();
     }
     if (!this.shown) this.canvas.hidden = true;
     this.canvas.classList.toggle(
@@ -141,8 +147,11 @@ export class InsetView {
     canvas.hidden = false;
     this.shown = frame;
     this.decoded = decoded;
+    // as the sensor gave it, for projecting onto the map
+    this.image = image;
     this.drawnPalette = this.palette;
     this.drawnRotation = turned;
+    this.onDraw();
   }
   close() {
     this.setSource(null, null);

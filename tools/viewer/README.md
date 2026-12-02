@@ -253,7 +253,10 @@ orientation. Uncheck it to pan and inspect a fixed area; **Center** recentres
 once without enabling Follow. Dragging temporarily suspends automatic movement.
 
 The **Project video** checkbox beside **2D / 3D** places the current video image
-onto the terrain in either map mode. It starts off. The projection follows frame
+onto the terrain in either map mode. It starts off. With RGB video and thermal
+shown together, the choice beside it selects which of the two is projected:
+thermal, with the inset's palette, or RGB. Thermal is projected with the pose
+and field of view recorded in its own frame. The projection follows frame
 stepping, playback, the selected palette/contrast and applied thermal processing.
 It uses the aligned camera pose, FOV and terrain intersections sampled across a
 grid, then drapes a geographic image onto the rendered terrain. This avoids gaps
