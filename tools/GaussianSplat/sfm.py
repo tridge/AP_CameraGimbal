@@ -98,7 +98,8 @@ def quat_wxyz(R):
     return w, x, y, z
 
 
-def prior_mapping(db_path, images, sparse, frames, camera, ids, thresholds, prior_sigma, use_gpu):
+def prior_mapping(db_path, images, sparse, frames, camera, ids, thresholds, prior_sigma, use_gpu,
+                  ba_iterations=50):
     """Start every camera at its telemetry pose, triangulate, then alternate pose-prior
     bundle adjustment and re-triangulation with tightening reprojection thresholds."""
     pycolmap = import_pycolmap()
@@ -141,7 +142,7 @@ def prior_mapping(db_path, images, sparse, frames, camera, ids, thresholds, prio
         ba.refine_extra_params = n > 0
         ba.print_summary = False
         ba.use_gpu = use_gpu
-        ba.solver_options.max_num_iterations = 50
+        ba.solver_options.max_num_iterations = ba_iterations
         config = pycolmap.BundleAdjustmentConfig()
         for image_id in rec.reg_image_ids():
             config.add_image(image_id)
@@ -174,9 +175,13 @@ def main():
                          'prior: start from telemetry poses and refine by bundle adjustment (fast)')
     ap.add_argument('--thresholds', default='40,16,8,4',
                     help='prior mapper reprojection thresholds per round (px)')
+    ap.add_argument('--ba-iterations', type=int, default=50,
+                    help='prior mapper: most bundle adjustment iterations in a round')
     ap.add_argument('--colmap-dir', type=Path, default=None, help='default WORKDIR/colmap')
     ap.add_argument('--fresh', action='store_true', help='delete any previous colmap directory first')
     args = ap.parse_args()
+    if args.ba_iterations < 1:
+        ap.error('--ba-iterations must be at least 1')
 
     pycolmap = import_pycolmap()
     import torch
@@ -259,7 +264,8 @@ def main():
         t1 = time.time()
         print('telemetry-seeded mapping', flush=True)
         best = prior_mapping(db_path, images, sparse, frames, camera, ids,
-                             [float(x) for x in args.thresholds.split(',')], args.prior_sigma, device == 'cuda')
+                             [float(x) for x in args.thresholds.split(',')], args.prior_sigma, device == 'cuda',
+                             args.ba_iterations)
         print('mapping done in %.0f s: %d images, %d points' % (time.time() - t1, best.num_reg_images(),
                                                               best.num_points3D()), flush=True)
     else:
