@@ -78,7 +78,7 @@ const GEAR_SVG =
   '<circle r="7.5"/></g></svg>';
 
 const cfg = window.SPLAT;
-window.splatViewer = {}; // state for tests (ceiling)
+window.splatViewer = {}; // state for tests (ceiling) and for an embedding page
 const $ = (id) => document.getElementById(id);
 
 for (const img of document.querySelectorAll('img.project-icon')) img.src = projectIconUrl;
@@ -226,7 +226,19 @@ async function main() {
   window.splatViewer.camera = () => ({
     position: camera.position.toArray(),
     target: controls.target.toArray(),
+    fov: camera.fov,
   });
+  // for a page that shows two viewers and keeps their views together
+  window.splatViewer.setCamera = (position, target, fov) => {
+    camera.position.fromArray(position);
+    controls.target.fromArray(target);
+    if (fov > 0 && fov !== camera.fov) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+      needSplat = true;
+    }
+    controls.update();
+  };
 
   // panel collapse: a triangle beside the title; narrow screens start collapsed
   const panel = $('panel');
