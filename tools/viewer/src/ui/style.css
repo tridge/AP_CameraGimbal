@@ -561,6 +561,9 @@ kbd {
 .legend-finding {
   color: #ed85e6;
 }
+.legend-detection {
+  color: #ff5a1f;
+}
 .map-elevation {
   padding: 5px 10px;
   display: flex;

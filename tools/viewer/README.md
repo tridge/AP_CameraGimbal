@@ -252,6 +252,12 @@ current video's aligned aircraft position while preserving zoom and 3D camera
 orientation. Uncheck it to pan and inspect a fixed area; **Center** recentres
 once without enabling Follow. Dragging temporarily suspends automatic movement.
 
+Thermal detections made by the camera are shown on the map as orange points
+labelled with the object's ID and peak temperature, as of the frame on screen;
+an object the camera has reported lost turns grey. They are read from the raw
+thermal frames' metadata, in a raw thermal recording or stream and in a combined
+RGB and thermal stream, and need camera firmware that writes them.
+
 The **Project video** checkbox beside **2D / 3D** places the current video image
 onto the terrain in either map mode. It starts off. With RGB video and thermal
 shown together, the choice beside it selects which of the two is projected:
