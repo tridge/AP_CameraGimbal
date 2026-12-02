@@ -211,6 +211,7 @@ enum string_id {
     S_SURV_FORE_WIDE,
     S_SURV_PORT,
     S_SURV_STARBOARD,
+    S_SURV_AFT_ONLY,
     S_SURV_AIM,
     S_SURV_AIM_HELP,
     S_SURV_AIM_ROWS,
@@ -1047,7 +1048,7 @@ static constexpr Translations translations = [] {
     result[S_CAL_RESULT] = {"Held-out centre and corners (median / p90, m)", "验证集中心与角点（中位数 / P90，米）", "検証用の中心と四隅（中央値 / P90、m）"};
     result[S_PARAMS_SURVEY] = {"Survey", "Survey", "Survey"};
     result[S_SURV_PATTERN] = {"Survey pattern", "Survey pattern", "Survey pattern"};
-    result[S_SURV_PATTERN_HELP] = {"Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid."};
+    result[S_SURV_PATTERN_HELP] = {"Fore-only uses three forward views and aft-only three rear views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views and aft-only three rear views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid.", "Fore-only uses three forward views and aft-only three rear views. Fore-wide uses three fore views which straddle the centre line. Left/right and fore/aft use two views. Port and starboard scan fore to aft along one side. Both uses the full nine-view grid."};
     result[S_SURV_BOTH] = {"Both (nine views)", "Both (nine views)", "Both (nine views)"};
     result[S_SURV_LEFT_RIGHT] = {"Left/right only", "Left/right only", "Left/right only"};
     result[S_SURV_FORE_AFT] = {"Fore/aft only", "Fore/aft only", "Fore/aft only"};
@@ -1055,6 +1056,7 @@ static constexpr Translations translations = [] {
     result[S_SURV_FORE_WIDE] = {"Fore wide (fore_left, fore_centre, fore_right)", "Fore wide (fore_left, fore_centre, fore_right)", "Fore wide (fore_left, fore_centre, fore_right)"};
     result[S_SURV_PORT] = {"Port side (fore-left, left, rear-left)", "Port side (fore-left, left, rear-left)", "Port side (fore-left, left, rear-left)"};
     result[S_SURV_STARBOARD] = {"Starboard side (fore-right, right, rear-right)", "Starboard side (fore-right, right, rear-right)", "Starboard side (fore-right, right, rear-right)"};
+    result[S_SURV_AFT_ONLY] = {"Aft-only (three pitch angles)", "Aft-only (three pitch angles)", "Aft-only (three pitch angles)"};
     result[S_SURV_AIM] = {"Survey aiming", "Survey aiming", "Survey aiming"};
     result[S_SURV_AIM_HELP] = {"Fixed ground rows revisit the same ground from several views. Ahead of aircraft keeps each view a constant distance from the aircraft.", "Fixed ground rows revisit the same ground from several views. Ahead of aircraft keeps each view a constant distance from the aircraft.", "Fixed ground rows revisit the same ground from several views. Ahead of aircraft keeps each view a constant distance from the aircraft."};
     result[S_SURV_AIM_ROWS] = {"Fixed ground rows", "Fixed ground rows", "Fixed ground rows"};

@@ -674,7 +674,7 @@ static const struct option tracking_options[] = {{"angle", S_OPT_TRACK_ANGLE}, {
 static const struct option survey_patterns[] = {
     {"both", S_SURV_BOTH}, {"left_right", S_SURV_LEFT_RIGHT}, {"fore_aft", S_SURV_FORE_AFT},
     {"fore_only", S_SURV_FORE_ONLY}, {"fore_wide", S_SURV_FORE_WIDE},
-    {"port", S_SURV_PORT}, {"starboard", S_SURV_STARBOARD},
+    {"port", S_SURV_PORT}, {"starboard", S_SURV_STARBOARD}, {"aft_only", S_SURV_AFT_ONLY},
 };
 
 static const struct option survey_aims[] = {

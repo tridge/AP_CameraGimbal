@@ -446,7 +446,8 @@
     fore_only: 'Straight ahead: far → middle → near, at 3×, 2× and 1× forward distance, rounded to ground rows. Three pitch angles with no lateral sweep. Rear distance is unused.',
     fore_wide: 'Forward row: left → centre → right, repeating. Rear distance is unused.',
     port: 'Left side: fore-left → left → rear-left, repeating. Uses forward and rear distances.',
-    starboard: 'Right side: fore-right → right → rear-right, repeating. Uses forward and rear distances.'
+    starboard: 'Right side: fore-right → right → rear-right, repeating. Uses forward and rear distances.',
+    aft_only: 'Straight behind: near → middle → far, at 1×, 2× and 3× rear distance (rounded to ground rows with fixed-row aiming). Three pitch angles with no lateral sweep. Forward distance is unused.'
   };
   function update() {
     document.getElementById('survey-pattern-description').textContent = descriptions[pattern.value];
