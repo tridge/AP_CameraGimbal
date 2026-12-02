@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splat speed tests</title>
+<style>
+:root { --ink: #1a202c; --muted: #5a6475; --line: #d9dee7; --paper: #fff; --wash: #f4f6f9; --blue: #1d5fb4; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--wash); }
+main { max-width: 1500px; margin: 0 auto; padding: 14px; }
+h1 { font-size: 1.4rem; margin: 0 0 4px; }
+h2 { font-size: 1.05rem; margin: 22px 0 8px; }
+p.note { margin: 0 0 12px; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pane { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.pane header { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.pane select { font: inherit; padding: 3px 6px; min-width: 0; flex: 1; }
+.pane .info { padding: 6px 8px; font-size: 0.88rem; color: var(--muted); min-height: 3.6em; }
+.pane .info b { color: var(--ink); }
+.pane iframe { display: block; width: 100%; height: min(64vh, 640px); border: 0; background: #10151d; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } }
+table { width: 100%; border-collapse: collapse; background: var(--paper); border: 1px solid var(--line); font-size: 0.9rem; }
+th, td { padding: 6px 9px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); background: var(--wash); white-space: nowrap; font-weight: 600; }
+td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.name { white-space: nowrap; font-weight: 600; }
+td.act { white-space: nowrap; }
+tr.base td { background: #f7fafe; }
+button { font: inherit; padding: 2px 9px; border: 1px solid var(--blue); border-radius: 4px; background: var(--paper); color: var(--blue); cursor: pointer; }
+button.on { background: var(--blue); color: #fff; }
+a { color: var(--blue); }
+.wait { color: var(--muted); }
+section { overflow-x: auto; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="title">Splat speed tests</h1>
+<p class="note">Each variant was made with different settings, one run each. Pick a variant for each side to compare.</p>
+
+<p class="note"><label><input type="checkbox" id="link" checked> Link the two views. Both sides share the colormap and any fixed temperature range. In auto range, each side scales to its own picture. Camera views are linked when both splats have the same origin.</label></p>
+<div class="panes">
+  <div class="pane" id="L"><header><b>Left</b><select></select><a target="_blank" rel="noopener">open</a></header><div class="info"></div><iframe allowfullscreen></iframe></div>
+  <div class="pane" id="R"><header><b>Right</b><select></select><a target="_blank" rel="noopener">open</a></header><div class="info"></div><iframe allowfullscreen></iframe></div>
+</div>
+
+<div id="tables"></div>
+<p class="note" id="foot"></p>
+</main>
+<script>
+'use strict';
+const local = name => 'viewer/?url=' + encodeURIComponent(new URL('splats/' + name + '/splat.spz', location.href));
+const fmt = s => s >= 60 ? Math.floor(s / 60) + ' min ' + String(s % 60).padStart(2, '0') + ' s' : s + ' s';
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+let variants = [];
+const chosen = { L: null, R: null };
+
+function show(side, name) {
+  const v = variants.find(x => x.name === name);
+  if (!v) return;
+  chosen[side] = name;
+  const pane = document.getElementById(side);
+  pane.querySelector('select').value = name;
+  pane.querySelector('iframe').src = local(name);
+  // the new splat takes the view of the one already showing
+  const other = side === 'L' ? 'R' : 'L';
+  if (chosen[other]) active = other;
+  pane.querySelector('a').href = local(name);
+  const info = pane.querySelector('.info');
+  info.textContent = '';
+  info.append(el('b', fmt(v.total) + ' total'), ' (SfM ' + fmt(v.sfm) + ', training ' + fmt(v.train) + '). ' + v.desc + '.');
+  document.querySelectorAll('button[data-side]').forEach(b =>
+    b.classList.toggle('on', chosen[b.dataset.side] === b.dataset.name));
+  history.replaceState(null, '', '#' + (chosen.L || '') + ',' + (chosen.R || ''));
+}
+
+// linked views: the viewer last touched leads, the other is set to its camera
+let active = null;
+const api = side => {
+  try {
+    const frame = document.querySelector('#' + side + ' iframe');
+    // The viewer reveals its tools when it sets the loaded splat's home pose.
+    if (frame.contentDocument.getElementById('view-tools')?.hidden === false) return frame.contentWindow.splatViewer;
+  } catch { return null; }
+};
+for (const side of ['L', 'R']) {
+  const frame = document.querySelector('#' + side + ' iframe');
+  frame.addEventListener('load', () => {
+    for (const ev of ['pointerdown', 'wheel', 'keydown', 'touchstart'])
+      frame.contentWindow.addEventListener(ev, () => { active = side; }, { capture: true, passive: true });
+    // the user's own changes to the colour controls go to the other viewer
+    for (const ev of ['change', 'input'])
+      frame.contentDocument.addEventListener(ev, e => {
+        // after the viewer's own handler, which may switch the automatic range off
+        if (e.isTrusted && ['cmap', 'auto', 'lo', 'hi'].includes(e.target.id)) setTimeout(() => copyColours(side));
+      }, true);
+    fresh[side] = true;
+  });
+}
+const fresh = { L: false, R: false };
+const colourUi = side => {
+  try {
+    const d = document.querySelector('#' + side + ' iframe').contentDocument;
+    const ui = { box: d.getElementById('thermal-controls') };
+    for (const id of ['cmap', 'auto', 'lo', 'hi']) ui[id] = d.getElementById(id);
+    return ui.box && !ui.box.hidden && ui.cmap.options.length ? ui : null;
+  } catch { return null; }
+};
+// make the other viewer's colormap and range match this one's
+function copyColours(side) {
+  if (!document.getElementById('link').checked) return false;
+  const a = colourUi(side), b = colourUi(side === 'L' ? 'R' : 'L');
+  if (!a || !b) return false;
+  const fire = (node, type) => node.dispatchEvent(new node.ownerDocument.defaultView.Event(type, { bubbles: true }));
+  if (b.cmap.value !== a.cmap.value) { b.cmap.value = a.cmap.value; fire(b.cmap, 'change'); }
+  if (a.auto.checked) {
+    if (!b.auto.checked) { b.auto.checked = true; fire(b.auto, 'change'); }
+  } else {
+    b.lo.value = a.lo.value;
+    b.hi.value = a.hi.value;
+    fire(b.lo, 'input');
+  }
+  return true;
+}
+// camera positions are local: they compare only between splats with the same origin
+const sameFrame = () => {
+  const o = ['L', 'R'].map(s => JSON.stringify((variants.find(v => v.name === chosen[s]) || {}).origin || null));
+  return o[0] === o[1];
+};
+let lastCamera = null;
+function follow() {
+  requestAnimationFrame(follow);
+  // a splat just loaded takes the colours of the one already showing
+  for (const side of ['L', 'R']) {
+    const other = side === 'L' ? 'R' : 'L';
+    if (fresh[side] && colourUi(side) && (!chosen[other] || fresh[other] || copyColours(other))) fresh[side] = false;
+  }
+  if (!active || !document.getElementById('link').checked || !sameFrame()) return;
+  const a = api(active), b = api(active === 'L' ? 'R' : 'L');
+  if (!a || !b || !a.camera || !b.camera || !b.setCamera) return;
+  const from = a.camera();
+  const to = lastCamera?.viewer === b ? lastCamera.pose : null;
+  const far = (p, q) => p.some((x, i) => Math.abs(x - q[i]) > 1e-4);
+  if (!to || far(from.position, to.position) || far(from.target, to.target) || far([from.fov], [to.fov])) {
+    b.setCamera(from.position, from.target, from.fov);
+    lastCamera = { viewer: b, pose: from };
+  }
+}
+requestAnimationFrame(follow);
+// linking again brings the colours back together
+document.getElementById('link').onchange = () => { lastCamera = null; copyColours(active || 'L'); };
+
+function build(data) {
+  variants = data.variants;
+  document.title = document.getElementById('title').textContent = data.title;
+  for (const side of ['L', 'R']) {
+    const sel = document.querySelector('#' + side + ' select');
+    for (const v of variants) sel.append(new Option(v.name + ' — ' + fmt(v.total), v.name));
+    sel.onchange = () => show(side, sel.value);
+  }
+  const tables = document.getElementById('tables');
+  for (const key of [...new Set(variants.map(v => v.data))]) {
+    const rows = variants.filter(v => v.data === key);
+    const groups = ['cold', 'hot'];
+    const common = groups.map(kind => Object.keys(rows[0].view_rmse_c?.[kind] ?? {}).filter(
+      name => rows.every(v => Object.hasOwn(v.view_rmse_c?.[kind] ?? {}, name))));
+    tables.append(el('h2', rows[0].label));
+    const sec = el('section'), t = el('table'), head = el('tr');
+    for (const h of ['Variant', 'Description', 'Total', 'Extract', 'SfM', 'Training', 'RMSE cold / hot (°C)', 'Hot spot shift', 'Gaussians', 'View'])
+      head.append(el('th', h));
+    t.append(head);
+    for (const v of rows) {
+      const tr = el('tr', null, v.reference ? 'base' : '');
+      tr.append(el('td', v.name, 'name'), el('td', v.desc), el('td', fmt(v.total), 'n'), el('td', v.extract + ' s', 'n'),
+                el('td', fmt(v.sfm), 'n'), el('td', fmt(v.train), 'n'));
+      const scores = common.map((names, i) => {
+        const views = v.view_rmse_c?.[groups[i]] ?? {};
+        const values = names.length ? names.map(name => views[name]) : Object.values(views);
+        if (!values.length) return '–';
+        const mean = values.reduce((sum, x) => sum + x, 0) / values.length;
+        return mean.toFixed(1);
+      });
+      tr.append(el('td', scores.join(' / '), 'n'));
+      tr.append(el('td', v.shift_m != null ? v.shift_m.toFixed(1) + ' m' : '', 'n'));
+      tr.append(el('td', v.gaussians ? v.gaussians.toLocaleString() : '', 'n'));
+      const act = el('td', null, 'act');
+      for (const side of ['L', 'R']) {
+        const b = el('button', side === 'L' ? 'Left' : 'Right');
+        b.dataset.side = side; b.dataset.name = v.name;
+        b.onclick = () => { show(side, v.name); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+        act.append(b, ' ');
+      }
+      const a = el('a', 'open'); a.href = local(v.name); a.target = '_blank'; a.rel = 'noopener';
+      act.append(a);
+      tr.append(act);
+      t.append(tr);
+    }
+    const samples = groups.map((kind, i) => kind + ' — ' + (common[i].length
+      ? common[i].length + ' shared held-out ' + (common[i].length === 1 ? 'view' : 'views')
+      : 'each variant’s own held-out views'));
+    sec.append(t, el('p', 'Mean RMSE by group (' + samples.join(', ') + ').'));
+    tables.append(sec);
+  }
+  document.getElementById('foot').textContent =
+    'Hot spot shift is the distance of the hot spot position from the first variant of the same data.';
+  const want = location.hash.slice(1).split(',');
+  const has = n => variants.some(v => v.name === n);
+  const first = variants[0];
+  if (!first) return;
+  show('L', has(want[0]) ? want[0] : first.name);
+  const other = variants.find(v => v !== first) || first;
+  show('R', has(want[1]) ? want[1] : other.name);
+}
+
+fetch('variants.json', { cache: 'no-store' }).then(r => r.json()).then(build);
+</script>
+</body>
+</html>

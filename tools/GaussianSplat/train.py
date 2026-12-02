@@ -151,6 +151,7 @@ def load_scene(workdir, sparse, args, device):
     scale = TempScale(t0, t1, args.k)
     print('temperature scale: %.1f .. %.1f C, knee %.1f C' % (t0, t1, scale.k))
     mapped = np.stack([scale.forward(c).astype(np.float16) for c in raw_images])
+    heldout_c = {im.name: c for im, c in zip(images, raw_images) if im.name in test}
     del raw_images
     gt = torch.from_numpy(mapped).to(device)
     viewmats = torch.stack([torch.from_numpy(np.vstack([im.cam_from_world().matrix(), [0, 0, 0, 1]])).float()
@@ -220,7 +221,7 @@ def load_scene(workdir, sparse, args, device):
     if hotspot:
         print('hot spot from SfM poses at ENU %s m (%d frames, median ray error %.1f px)'
               % (np.round(hotspot['enu'], 1), hotspot['frames'], hotspot['median_ray_error_px']))
-    return dict(gt=gt, viewmats=viewmats, K=torch.tensor(K, dtype=torch.float32, device=device),
+    return dict(gt=gt, heldout_c=heldout_c, viewmats=viewmats, K=torch.tensor(K, dtype=torch.float32, device=device),
                 W=W, H=H, xyz=xyz, val=val, names=names, bounds=bounds, hotspot=hotspot, test=test, hot=hot, hot_c=hot_c,
                 centres=np.array([im.projection_center() for im in images]),
                 scale=scale, target=target, info=info)
@@ -591,7 +592,9 @@ def main():
             gt = scene['gt'][i].float()
             psnr = float(-10 * torch.log10(F.mse_loss(pred, gt)))
             m_gt, m_pr = gt > v_hot, pred > v_hot
-            row = dict(name=names[i], psnr=psnr, true_peak_c=float(to_c(gt.max().item())),
+            error_c = to_c(pred.cpu().numpy()) - scene['heldout_c'][names[i]]
+            row = dict(name=names[i], psnr=psnr, rmse_c=float(np.sqrt(np.mean(error_c ** 2))),
+                       true_peak_c=float(to_c(gt.max().item())),
                        rendered_peak_c=float(to_c(pred.max().item())),
                        hot_iou=float((m_gt & m_pr).sum() / max(1, (m_gt | m_pr).sum())))
             metrics['hot' if names[i] in scene['hot'] else 'cold'].append(row)
