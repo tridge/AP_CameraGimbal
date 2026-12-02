@@ -376,6 +376,12 @@ For a map the thermal frames should cover the whole area, not just a target:
 whose view axis lands within 330 m of the origin, including frames whose median temperature
 has drifted (the drape levels them).
 `drape_thermal.py` levels per-frame temperature offsets (radiometric drift) before blending.
+For a splat, where nothing later levels the frames, `extract_frames.py --level` shifts each
+kept frame so its median temperature matches the typical frame (the shift is recorded per
+frame as `level_shift_c`); raise `--max-median-dev` to keep and level frames that have
+drifted further. Without it a drift of 20 C over an orbit leaves the views disagreeing about
+the ground and the splat smeared. Absolute temperatures are then only as good as the typical
+frame.
 Hot spots are reported two ways: triangulated from the hottest pixel of each hot frame
 (reliable for a ground fire under canopy) and as cells of the surface where several views
 agree (a canopy-top surface puts a fire under trees in the wrong place).
