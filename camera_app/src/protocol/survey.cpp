@@ -83,7 +83,9 @@ bool ca_survey_path::project(const ca_survey_pose &p, uint64_t now, ca_survey_po
 
 static int view_row(unsigned view, int fore_rows, int aft_rows)
 {
-    // IDs 0..8 retain the nine-view grid; 9..11 are far/middle/near forward.
+    // IDs 0..8 retain the nine-view grid; 9..11 are far/middle/near forward,
+    // 12..14 near/middle/far to the rear.
+    if(view>=12) return (11-int(view))*aft_rows;
     if(view>=9) return (12-int(view))*fore_rows;
     return view<3?fore_rows:view<6?0:-aft_rows;
 }
@@ -110,6 +112,7 @@ bool ca_survey_grid::init(const ca_survey_pose &p, const ca_survey_config &c,
     if(c.pattern==CA_SURVEY_FORE_WIDE) { slots[0]=0; slots[1]=1; slots[2]=2; }
     if(c.pattern==CA_SURVEY_PORT) { slots[0]=0; slots[1]=5; slots[2]=6; }      // fore-left, left, rear-left
     if(c.pattern==CA_SURVEY_STARBOARD) { slots[0]=2; slots[1]=3; slots[2]=8; } // fore-right, right, rear-right
+    if(c.pattern==CA_SURVEY_AFT_ONLY) { slots[0]=12; slots[1]=13; slots[2]=14; }
     origin=p; course=atan2(p.ve,p.vn); start_ms=now;
     const double width=2*height*tan(hfov*rad/2), length=width/aspect;
     const double overlap=c.overlap*.01;
@@ -158,14 +161,15 @@ void ca_survey_grid::target(int64_t cycle, unsigned slot, int32_t &lat,
 // Aim relative to where the aircraft will be at capture instead of a shared
 // ground row. lead_m is the expected along-track travel before capture. From
 // there, fore views look fore_m ahead, rear views aft_m behind, down views
-// straight below, and forward pitch views 3x/2x/1x fore_m ahead.
+// straight below, forward pitch views 3x/2x/1x fore_m ahead and rear pitch
+// views 1x/2x/3x aft_m behind.
 void ca_survey_grid::target_ahead(const ca_survey_pose &p, double lead_m, double fore_m,
                                   double aft_m, unsigned slot, int32_t &lat, int32_t &lon,
                                   int64_t &row, int &column) const
 {
     slot=slots[slot];
     column=view_column(slot);
-    const int step=view_row(slot,1,1); // +1 fore, 0 down, -1 rear; 3/2/1 forward pitch
+    const int step=view_row(slot,1,1); // +1 fore, 0 down, -1 rear; 3/2/1 forward pitch, -1/-2/-3 rear pitch
     const double x=along(p)+lead_m+(step>0?step*fore_m:step*aft_m), y=column*side;
     row=int64_t(floor(x/spacing+.5)); // nearest row, for metadata only
     const float north=x*cos(course)-y*sin(course), east=x*sin(course)+y*cos(course);

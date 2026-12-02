@@ -127,6 +127,36 @@ int main()
         printf("fore-only %.0fm/s: %.2fs sweep, %.1fm rows, near/middle/far %.1f/%.1f/%.1fm\n",
             speed,g.cycle_s,g.spacing,g.fore_rows*g.spacing,2*g.fore_rows*g.spacing,3*g.fore_rows*g.spacing);
     }
+    // Aft-only mirrors fore-only behind the aircraft: near, middle, far.
+    for(float speed: {18.0f,25.0f}) {
+        ca_survey_pose p{-350000000,1490000000,1000,600,speed,0};
+        ca_survey_grid g{},fore{};
+        config.survey.pattern=CA_SURVEY_FORE_ONLY;
+        assert(fore.init(p,config.survey,24.2,1.25,100,1000));
+        config.survey.pattern=CA_SURVEY_AFT_ONLY;
+        assert(g.init(p,config.survey,24.2,1.25,100,1000));
+        assert(g.slot_count==3 && g.cycle_s==fore.cycle_s && g.spacing==fore.spacing);
+        assert(g.deadline(1000,2)==1000+uint64_t(g.cycle_s*1000));
+        int32_t lat[3],lon[3];int64_t row[3];int column[3];
+        for(unsigned k=0;k<3;k++) {
+            g.target(10,k,lat[k],lon[k],row[k],column[k]);
+            assert(g.slots[k]==12+k && column[k]==0 && lon[k]==p.lon);
+            assert(row[k]==10-(int(k)+1)*g.aft_rows);
+            // a later sweep's far view is of the same ground row
+            int32_t next_lat,next_lon;int64_t next_row;int next_column;
+            g.target(10+(2-int(k))*g.aft_rows,2,next_lat,next_lon,next_row,next_column);
+            assert(next_lat==lat[k] && next_lon==lon[k] && next_row==row[k]);
+        }
+        assert(lat[0]>lat[1] && lat[1]>lat[2]);
+        // the forward distance is unused
+        auto original=g;
+        config.survey.fore_pct=200;
+        assert(g.init(p,config.survey,24.2,1.25,100,1000));
+        assert(g.cycle_s==original.cycle_s && g.spacing==original.spacing);
+        config.survey.fore_pct=50;
+        printf("aft-only %.0fm/s: %.2fs sweep, %.1fm rows, near/middle/far %.1f/%.1f/%.1fm\n",
+            speed,g.cycle_s,g.spacing,g.aft_rows*g.spacing,2*g.aft_rows*g.spacing,3*g.aft_rows*g.spacing);
+    }
     {
         ca_survey_pose p{-350000000,1490000000,1000,600,25,0}; // flying north
         config.survey.pattern=CA_SURVEY_FORE_WIDE;
@@ -216,12 +246,19 @@ int main()
             g.target_ahead(q,0,fore,aft,k,lat,lon,row,column);
             assert(fabs((lat-q.lat)*m_per_e7-(3-k)*fore)<.5 && column==0);
         }
+        config.survey.pattern=CA_SURVEY_AFT_ONLY;
+        assert(g.init(p,config.survey,24.2,1.25,100,1000)); // near/middle/far: 1x/2x/3x behind
+        for(unsigned k=0;k<3;k++) {
+            int32_t lat,lon; int64_t row; int column;
+            g.target_ahead(q,0,fore,aft,k,lat,lon,row,column);
+            assert(fabs((lat-q.lat)*m_per_e7+(k+1)*aft)<.5 && column==0);
+        }
         config.survey.pattern=CA_SURVEY_BOTH;
     }
     // A 5.4-degree departure never crosses the 15-degree turn threshold, but
     // previously left targets over 1km off a long leg. Both turn directions
     // and all patterns must reanchor before that error accumulates.
-    for(unsigned pattern: {0U,1U,2U,3U,4U,5U,6U}) for(float sign: {-1.0f,1.0f}) {
+    for(unsigned pattern: {0U,1U,2U,3U,4U,5U,6U,7U}) for(float sign: {-1.0f,1.0f}) {
         ca_survey_pose p{-350000000,1490000000,1000,600,25,0};
         config.survey.pattern=pattern;
         ca_survey_grid g{};

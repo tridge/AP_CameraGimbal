@@ -30,7 +30,8 @@ inline unsigned ca_survey_positions(unsigned pattern)
     case CA_SURVEY_FORE_ONLY:
     case CA_SURVEY_FORE_WIDE:
     case CA_SURVEY_PORT:
-    case CA_SURVEY_STARBOARD: return 3;
+    case CA_SURVEY_STARBOARD:
+    case CA_SURVEY_AFT_ONLY: return 3;
     default: return 0;
     }
 }
@@ -41,7 +42,7 @@ struct ca_survey_grid {
     double course, spacing, cross_spacing, speed, height, cycle_s;
     double side; // sideways offset of left/right columns in metres
     double budget[9];
-    unsigned slots[9], slot_count; // view IDs: original grid 0..8, forward pitch views 9..11
+    unsigned slots[9], slot_count; // view IDs: original grid 0..8, forward pitch views 9..11, rear 12..14
     int fore_rows, aft_rows;
     uint64_t start_ms;
     float nominal_overlap;
