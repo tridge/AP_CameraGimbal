@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Thermal detection end to end in SITL: a synthetic hot target in, DATA96 reports out."""
 import argparse
+import json
 import math
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 os.environ['MAVLINK20'] = '1'
@@ -44,9 +46,10 @@ class Camera:
             (root/name).unlink(missing_ok=True)
         self.config = root/'camera.ini'
         self.config.write_text('[mavlink]\nsystem_id=1\n[recording]\nautorecord=false\n[logging]\ndisarmed=true\n' + detect)
-        gp, mp = port(socket.SOCK_DGRAM), port()
+        gp, mp, self.thermal_port = port(socket.SOCK_DGRAM), port(), port()
         env = dict(os.environ, CAMERA_APP_BACKEND=backend, CAMERA_APP_UART=f'udp://127.0.0.1:{gp}',
-                   CAMERA_APP_PORT=str(port()), CAMERA_APP_RTSP_PORT=str(port(count=2)), CAMERA_APP_RAW_THERMAL_PORT=str(port()),
+                   CAMERA_APP_PORT=str(port()), CAMERA_APP_RTSP_PORT=str(port(count=2)),
+                   CAMERA_APP_RAW_THERMAL_PORT=str(self.thermal_port),
                    CAMERA_APP_MAVLINK_TCP_PORT=str(mp), CAMERA_APP_MAVLINK_UDP_PORT='0',
                    CAMERA_APP_CONFIG=str(self.config), CAMERA_APP_READY_PATH=str(root/'camera.ready'),
                    CAMERA_APP_RECORD_STATE=str(root/'recording.state'), CAMERA_APP_RECORD_ROOT=str(root/'record'),
@@ -92,6 +95,43 @@ class Camera:
                 found.append(report)
         return found
 
+    def watch_stream(self):
+        """collect the detections in the raw thermal stream's frame metadata, by sequence number"""
+        self.streamed = {}
+        self.stream_error = None
+
+        def read():
+            data, decoder, started = b'', json.JSONDecoder(), False
+            try:
+                with socket.create_connection(('127.0.0.1', self.thermal_port), timeout=5) as s:
+                    s.sendall(b'GET /thermal.mkv HTTP/1.1\r\nHost: test\r\n\r\n')
+                    while True:
+                        more = s.recv(65536)
+                        if not more:
+                            break
+                        data += more
+                        # each frame's metadata is searched once, when the next frame's has begun
+                        *frames, data = data.split(b'{"schema":"apcg.thermal.v1"')
+                        # what comes before the first frame's metadata is not one
+                        if frames and not started:
+                            started = True
+                            del frames[0]
+                        for frame in frames:
+                            # the whole of the frame's metadata must be valid JSON
+                            meta, _ = decoder.raw_decode('{"schema":"apcg.thermal.v1"'+frame.decode('latin-1'))
+                            at = meta['capture_monotonic_us']
+                            for d in meta.get('detections', ()):
+                                seen = self.streamed.setdefault(d['seq'], dict(d, frames=0, since=at))
+                                seen['frames'] += 1
+                                seen['until'] = at
+            except OSError as e:
+                # the camera closing the stream at the end is expected
+                print('thermal stream:', e, flush=True)
+            except Exception as e:
+                self.stream_error = e
+        self.watcher = threading.Thread(target=read, daemon=True)
+        self.watcher.start()
+
     def param_set(self, name, value, extended=False):
         if extended:
             self.link.mav.param_ext_set_send(1, 100, name.encode(), struct.pack('<i', value), self.M.MAV_PARAM_EXT_TYPE_INT32)
@@ -121,9 +161,17 @@ class Camera:
 def check_lifecycle(backend, build, root):
     camera = Camera(backend, build, root/'lifecycle', '[detect]\nenable=true\nlog=true\nrate_hz=10\n')
     try:
+        # ZT30 SITL has no raw thermal stream
+        if backend == 'mt11':
+            camera.watch_stream()
         reports = camera.reports(32)
     finally:
         camera.close()
+    if backend == 'mt11':
+        # the stream ends when the camera does
+        camera.watcher.join(5)
+        assert not camera.watcher.is_alive() and camera.stream_error is None, camera.stream_error
+        check_stream(reports, camera.streamed)
     assert reports, 'no detection reports'
     ids = sorted({r['object_id'] for r in reports})
     assert ids == [1, 2], ids
@@ -152,6 +200,29 @@ def check_lifecycle(backend, build, root):
         assert 2.0 < mine[-1]['at']-updates[-1]['at'] < 6.0, mine[-1]['at']-updates[-1]['at']
     print(f'PASS {backend} first, 1 Hz updates, lost, position and payload', flush=True)
     check_binlog(root/'lifecycle', len(reports))
+
+
+def check_stream(reports, streamed):
+    """every report sent to the ground station is in the thermal stream's metadata, once"""
+    streamed = [streamed[seq] for seq in sorted(streamed)]
+    assert [d['seq'] for d in streamed] == list(range(1, len(reports)+1)), ([d['seq'] for d in streamed], len(reports))
+    for sent, d in zip(reports, streamed):
+        assert (d['id'], d['flags'], d['utc_us']) == (sent['object_id'], sent['flags'], sent['time_utc']), (d, sent)
+        assert abs(d['lat']*1e7-sent['lat']) < 1.5 and abs(d['lon']*1e7-sent['lon']) < 1.5, (d, sent)
+        assert abs(d['alt_m']-sent['alt']) < .06 and abs(d['peak_c']-sent['data'][0]) < .006, (d, sent)
+        assert abs(d['gap_c']-sent['data'][1]) < .006, (d, sent)
+        pixel = S.PIXEL if d['id'] == 1 else S.PIXEL2
+        assert abs(d['x']-pixel[0]) < .01 and abs(d['y']-pixel[1]) < .01, (d, pixel)
+        # repeated in the frames of two seconds, by their capture times, then dropped
+        assert d['frames'] >= 3 and 1e6 < d['until']-d['since'] <= 2.1e6, d
+    # the image time is the one sent to the ground station, on another clock's origin
+    offsets = [d['image_ms']-sent['time_boot_ms'] for sent, d in zip(reports, streamed)]
+    assert max(offsets)-min(offsets) <= 1 and min(offsets) >= 0, offsets
+    # and on the clock of the frames: an update is in a frame captured soon after its image
+    for d in streamed:
+        if not d['flags'] & 2:
+            assert 0 <= d['since']-d['image_ms']*1000 < 1.5e6, d
+    print(f'PASS {len(streamed)} reports in the raw thermal stream metadata', flush=True)
 
 
 def check_binlog(root, sent):
