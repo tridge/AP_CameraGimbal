@@ -76,6 +76,8 @@ static void detect_send(struct ca_mavlink_server *s, const ca_detection_report &
     (void)mavlink_msg_data96_encode_status(s->system_id,s->camera_component_id,&s->encode_status,&message,&packet);
     broadcast_message(s,&message);
     s->detect->sent++;
+    ca_thermal_stream_detection({r.id,r.flags,r.last.lat_e7,r.last.lon_e7,r.last.alt_m,r.last.peak_c,r.last.gap_c,
+        r.last.x,r.last.y,r.last.utc_us,r.last.image_ms});
     CA_BINLOG(CA_LOG_TDOB,ca_log_tdob,.id=r.id,.flags=r.flags,.lat=r.last.lat_e7,.lon=r.last.lon_e7,
         .alt=r.last.alt_m,.peak=r.last.peak_c,.gap=r.last.gap_c,.hot=r.last.hot_count,.x=r.last.x,.y=r.last.y,
         .image_ms=r.last.image_ms);

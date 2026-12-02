@@ -47,6 +47,51 @@ static uint64_t mono_us() {
     timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
     return uint64_t(t.tv_sec)*1000000 + t.tv_nsec/1000;
 }
+struct DetectionNote { uint64_t at_us; uint32_t seq; ca_thermal_detection d; };
+static std::mutex detections_lock;
+static std::deque<DetectionNote> detections;
+static uint32_t detections_seq;
+constexpr unsigned DETECTIONS_MAX=16;
+constexpr uint64_t DETECTIONS_US=2000000;
+
+void ca_thermal_stream_detection(const ca_thermal_detection &d)
+{
+    std::lock_guard<std::mutex> guard(detections_lock);
+    if(detections.size()>=DETECTIONS_MAX) detections.pop_front();
+    detections.push_back({mono_us(),++detections_seq,d});
+}
+
+// ,"detections":[...] for the reports still current, or nothing
+static size_t detections_json(char *out, size_t size)
+{
+    std::lock_guard<std::mutex> guard(detections_lock);
+    const uint64_t now=mono_us();
+    while(!detections.empty() && now-detections.front().at_us>DETECTIONS_US) detections.pop_front();
+    if(detections.empty()) return 0;
+    size_t used=0;
+    auto add=[&](const char *format, auto... values) {
+        if(used>=size) return;
+        const int n=snprintf(out+used,size-used,format,values...);
+        used=n<0||size_t(n)>=size-used?size:used+size_t(n);
+    };
+    auto number=[&](const char *name, float value, int places) {
+        if(isfinite(value)) add(",\"%s\":%.*f",name,places,double(value));
+        else add(",\"%s\":null",name);
+    };
+    add("%s",",\"detections\":[");
+    for(const auto &note : detections) {
+        const auto &d=note.d;
+        add("%s{\"seq\":%u,\"id\":%u,\"flags\":%u,\"lat\":%.7f,\"lon\":%.7f,\"utc_us\":%llu,\"image_ms\":%llu",
+            &note==&detections.front()?"":",",unsigned(note.seq),unsigned(d.id),unsigned(d.flags),
+            d.lat_e7*1e-7,d.lon_e7*1e-7,(unsigned long long)d.utc_us,(unsigned long long)d.image_ms);
+        number("alt_m",d.alt_m,1); number("peak_c",d.peak_c,2); number("gap_c",d.gap_c,2);
+        number("x",d.x,1); number("y",d.y,1);
+        add("%s","}");
+    }
+    add("%s","]");
+    return used<size?used:0;
+}
+
 struct ca_thermal_stream {
     std::atomic<uint64_t> source_timeout{0};
     std::atomic<unsigned> thermal_hfov_cd{unsigned(APCAM_LENS3_FOV_H*100)};
@@ -160,7 +205,9 @@ static void publish_frame(ca_thermal_stream *s, const uint16_t *pixels, uint64_t
     char minimum_c[32],maximum_c[32];
     snprintf(minimum_c,sizeof(minimum_c),"%.6f",minimum/64.0-273.15);
     snprintf(maximum_c,sizeof(maximum_c),"%.6f",maximum/64.0-273.15);
-    char json[CA_VIDEO_METADATA_JSON_MAX+2048];
+    char found[4096];
+    found[detections_json(found,sizeof(found))]=0;
+    char json[CA_VIDEO_METADATA_JSON_MAX+2048+sizeof(found)];
     int n = snprintf(json,sizeof(json),
         "{\"schema\":\"apcg.thermal.v1\",\"frame_id\":%llu,\"capture_monotonic_us\":%llu,"
         "\"timestamp_source\":\"%s\",\"simulated\":%s,\"simulation_source\":\"%s\",\"width\":640,\"height\":512,"
@@ -169,13 +216,13 @@ static void publish_frame(ca_thermal_stream *s, const uint16_t *pixels, uint64_t
         "\"minimum_raw\":%u,\"maximum_raw\":%u,\"minimum_c\":%s,\"maximum_c\":%s,"
         "\"rotation_deg\":%u,\"hfov_deg\":%s,\"calibration\":\"%s\"%s%s,"
         "\"altitude_datum\":\"AMSL\",\"gimbal_frame\":\"roll_pitch_level_yaw_vehicle\","
-        "\"telemetry\":%s}",
+        "\"telemetry\":%s%s}",
         (unsigned long long)s->sequence,(unsigned long long)now,
         s->simulated?"simulation":"usb_receive",s->simulated?"true":"false",simulation_source,"0.015625","0",
         calibration,gain==255?-1:int(gain),
         minimum,maximum,minimum_c,maximum_c,
         rotated?180:0,hfov_json,!known_fov?"unknown":applied?"calibrated_pinhole":"nominal_pinhole",
-        *field ? "," : "", field, telemetry);
+        *field ? "," : "", field, telemetry, found);
     if (n<0 || size_t(n)>=sizeof(json)) return;
     memcpy(s->pixels.data(),pixels,640U*512U*sizeof(uint16_t));
     s->json.assign(json,size_t(n)); s->capture_us=now;
@@ -683,4 +730,5 @@ bool ca_thermal_stream_available() { return false; }
 unsigned ca_thermal_stream_fps() { return 0; }
 bool ca_thermal_stream_enabled() { return false; }
 void ca_thermal_stream_enable(bool) {}
+void ca_thermal_stream_detection(const ca_thermal_detection &) {}
 #endif
