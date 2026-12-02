@@ -132,6 +132,8 @@
 #define MAX_CONFIG (64U * 1024U)
 #define MAX_AUTHORIZED_KEYS (64U * 1024U)
 #define MAX_FIRMWARE_SIZE (128U * 1024U * 1024U)
+// A package this new is still waiting for the updater: it is not replaced.
+#define FIRMWARE_PENDING_S 30
 #ifndef SOC_TSENSOR_DEVICE
 #define SOC_TSENSOR_DEVICE "/dev/mem"
 #endif
@@ -7359,13 +7361,8 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
     }
 #endif
     directory = open(MEDIA_ROOT, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (directory < 0 || fstatvfs(directory, &space) < 0) {
+    if (directory < 0) {
         send_text_errorf(fd, 503, "Service Unavailable", S_E_FW_MICROSD, strerror(errno));
-        goto done;
-    }
-    uint64_t available = (uint64_t)space.f_bavail * (uint64_t)space.f_frsize;
-    if (available < (uint64_t)request->content_length + 1024U * 1024U) {
-        send_text_errorf(fd, 507, "Insufficient Storage", S_E_FW_SPACE);
         goto done;
     }
 #if APCAM_TARGET == APCAM_TARGET_C11
@@ -7384,21 +7381,54 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
                          strerror(errno));
         goto done;
     }
-    bool trigger_exists = false;
+    // An earlier package still on the card, or what an interrupted upload left, is
+    // replaced by this one. One just uploaded is left for the updater to take.
+    bool pending = false;
+    char failed[256] = "";
+    int failure = 0;
+    const time_t now = time(NULL);
     struct dirent *entry;
     while ((entry = readdir(listing)) != NULL) {
-        if (valid_firmware_name(entry->d_name) ||
-            strcmp(entry->d_name, published) == 0) {
-            trigger_exists = true;
+        char stem[256];
+        const size_t length = strlen(entry->d_name);
+        bool partial = length > 4 && length < sizeof(stem) && strcmp(entry->d_name + length - 4, ".tmp") == 0;
+        if (partial) {
+            memcpy(stem, entry->d_name, length - 4);
+            stem[length - 4] = '\0';
+            partial = valid_firmware_name(stem);
+        }
+        if (!partial && !valid_firmware_name(entry->d_name) && strcmp(entry->d_name, published) != 0) continue;
+        if (fstatat(directory, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) continue;
+        if (!partial && S_ISREG(st.st_mode) && llabs((long long)(now - st.st_mtime)) < FIRMWARE_PENDING_S) {
+            pending = true;
             break;
         }
+        if (!S_ISREG(st.st_mode) || unlinkat(directory, entry->d_name, 0) < 0) {
+            failure = S_ISREG(st.st_mode) ? errno : EISDIR;
+            snprintf(failed, sizeof(failed), "%s", entry->d_name);
+            break;
+        }
+        log_message("removed earlier firmware file %s for an upload by %s", entry->d_name, peer);
     }
     closedir(listing);
-    if (trigger_exists) {
-        send_text_errorf(fd, 409, "Conflict", S_E_FW_EXISTS, PRODUCT_NAME);
+    if (pending) {
+        send_text_errorf(fd, 409, "Conflict", S_E_FW_PENDING, PRODUCT_NAME);
+        goto done;
+    }
+    if (failure) {
+        send_text_errorf(fd, 500, "Internal Server Error", S_E_FW_REMOVE, failed, strerror(failure));
         goto done;
     }
 #endif
+    // after an earlier package has made room
+    if (fstatvfs(directory, &space) < 0) {
+        send_text_errorf(fd, 503, "Service Unavailable", S_E_FW_MICROSD, strerror(errno));
+        goto done;
+    }
+    if ((uint64_t)space.f_bavail * (uint64_t)space.f_frsize < (uint64_t)request->content_length + 1024U * 1024U) {
+        send_text_errorf(fd, 507, "Insufficient Storage", S_E_FW_SPACE);
+        goto done;
+    }
     if (fstatat(directory, published, &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) {
         send_text_errorf(fd, 409, "Conflict", S_E_FW_NAME_EXISTS);
         goto done;
@@ -7794,10 +7824,33 @@ static char *read_survey_status(size_t *length)
     return nullptr;
 }
 
+// Set when a request came with a body, which a refused upload leaves unread.
+static bool request_had_body;
+
+// A reply sent while the client is still uploading is lost if the socket is then
+// closed: the client sees a reset, not the reply. Finish the reply and take in
+// what is still being sent, until the client closes or stops sending.
+static void finish_request(int fd)
+{
+    if (!request_had_body) return;
+    char discard[16384];
+    size_t total = 0;
+    const time_t began = time(NULL);
+    (void)shutdown(fd, SHUT_WR);
+    while (total < MAX_FIRMWARE_SIZE && time(NULL) - began < 300) {
+        struct pollfd incoming = {fd, POLLIN, 0};
+        if (poll(&incoming, 1, 2000) <= 0) break;
+        const ssize_t got = recv(fd, discard, sizeof(discard), 0);
+        if (got <= 0) break;
+        total += size_t(got);
+    }
+}
+
 static void handle_request(int fd, const char *peer)
 {
     APC_HTTPRequest request = {};
     int receive_status = request.receive(fd);
+    request_had_body = receive_status == 0 && request.content_length > 0;
     char session_token[65];
     bool login_route;
     int auth;
@@ -8482,6 +8535,7 @@ int main(int argc, char **argv)
         if (worker < 0) {
             log_message("cannot create HTTP worker: %s", strerror(errno));
             handle_request(client, peer);
+            finish_request(client);
             close(client);
             continue;
         }
@@ -8489,6 +8543,7 @@ int main(int argc, char **argv)
             close(listen_fd);
             listen_fd = -1;
             handle_request(client, peer);
+            finish_request(client);
             close(client);
             _exit(0);
         }
