@@ -1271,10 +1271,40 @@ try:
     assert final_firmware.read_bytes() == firmware
     assert not (root / "mnt" / "MT11_FW_Integration.bin.tmp").exists()
 
-    status, _, _ = request(
+    # A package just uploaded is waiting for the updater: it is not replaced.
+    status, body, _ = request(
         "POST", "/upgrade", "new-secure-password", rejected_probe, upload_headers
     )
-    assert status == 409
+    assert status == 409 and b"waiting for the updater" in body, (status, body)
+    assert final_firmware.read_bytes() == firmware
+
+    # A refusal sent while the upload is still arriving reaches the client whole.
+    refused = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    refused.request("POST", "/upgrade", body=bytes(4 * 1024 * 1024), headers={
+        **upload_headers, "Authorization": authorization("new-secure-password")})
+    reply = refused.getresponse()
+    assert reply.status == 409 and b"waiting for the updater" in reply.read()
+    refused.close()
+
+    # An older package, and what an interrupted upload left, are replaced.
+    old = time.time() - 120
+    os.utime(final_firmware, (old, old))
+    stale = root / "mnt" / "MT11_FW_Stale.bin.tmp"
+    stale.write_bytes(b"partial")
+    kept = root / "mnt" / "notes.bin.tmp"
+    kept.write_bytes(b"not firmware")
+    upload_headers["X-Firmware-Name"] = "MT11_FW_Replacement.bin"
+    replacement = firmware[::-1]
+    status, body, _ = request(
+        "POST", "/upgrade", "new-secure-password", replacement, upload_headers
+    )
+    assert status == 201, (status, body)
+    assert (root / "mnt" / "MT11_FW_Replacement.bin").read_bytes() == replacement
+    assert not final_firmware.exists() and not stale.exists()
+    assert kept.read_bytes() == b"not firmware"
+    kept.unlink()
+    # so the interrupted upload below is taken in, not refused as too soon
+    os.utime(root / "mnt" / "MT11_FW_Replacement.bin", (old, old))
 
     interrupted_name = "MT11_FW_Interrupted.bin"
     raw = socket.create_connection(("127.0.0.1", port), timeout=5)

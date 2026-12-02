@@ -676,7 +676,8 @@ enum string_id {
     S_E_FW_MICROSD,
     S_E_FW_SPACE,
     S_E_FW_INSPECT,
-    S_E_FW_EXISTS,
+    S_E_FW_PENDING,
+    S_E_FW_REMOVE,
     S_E_FW_NAME_EXISTS,
     S_E_FW_TEMP_EXISTS,
     S_E_FW_CREATE,
@@ -1503,7 +1504,8 @@ static constexpr Translations translations = [] {
     result[S_E_FW_MICROSD] = {"Cannot access mounted microSD: %s", "无法访问已挂载的 microSD 卡：%s", "マウントされた microSD にアクセスできません: %s"};
     result[S_E_FW_SPACE] = {"Not enough free space on the microSD card", "microSD 卡剩余空间不足", "microSD カードの空き容量が不足しています"};
     result[S_E_FW_INSPECT] = {"Cannot inspect %s: %s", "无法检查 %s：%s", "%s を確認できません: %s"};
-    result[S_E_FW_EXISTS] = {"Another %s firmware package already exists on the card", "卡上已存在另一个 %s 固件升级包", "カード上に別の %s ファームウェアパッケージがすでに存在します"};
+    result[S_E_FW_PENDING] = {"A %s firmware package was uploaded moments ago and is waiting for the updater. Try again in a minute.", "刚刚已上传 %s 固件升级包，正在等待升级程序处理。请一分钟后重试。", "%s ファームウェアパッケージが少し前にアップロードされ、アップデーターの処理を待っています。1 分後にもう一度お試しください。"};
+    result[S_E_FW_REMOVE] = {"Cannot remove the earlier firmware file %s: %s", "无法删除之前的固件文件 %s：%s", "以前のファームウェアファイル %s を削除できません: %s"};
     result[S_E_FW_NAME_EXISTS] = {"A firmware file with that name already exists on the card", "卡上已存在同名的固件文件", "同じ名前のファームウェアファイルがカード上にすでに存在します"};
     result[S_E_FW_TEMP_EXISTS] = {"A temporary upload with that name already exists on the card", "卡上已存在同名的临时上传文件", "同じ名前の一時アップロードファイルがカード上にすでに存在します"};
     result[S_E_FW_CREATE] = {"Cannot create %s/%s: %s", "无法创建 %s/%s：%s", "%s/%s を作成できません: %s"};
