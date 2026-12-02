@@ -293,8 +293,17 @@ def load_work(path, supplement, args):
         nominal = p.get('nominal_hfov_deg')
         if nominal is not None and abs(nominal - optics['nominal_hfov_deg']) > 0.02:
             raise ValueError(f'{name}: changing nominal HFOV')
+        undo = None
         if p.get('optics_state') == 'applied':
-            raise ValueError(f'{name}: corrected input cannot provide a total trim')
+            # The camera reported R_raw * exp(applied). Taking that trim off again makes the
+            # fit the total trim, whatever was loaded when each frame was recorded.
+            cd = p.get('applied_trim_cd')
+            if not (isinstance(cd, list) and len(cd) == 3 and
+                    all(isinstance(v, (int, float)) and np.isfinite(v) for v in cd)):
+                raise ValueError(f'{name}: corrected input cannot provide a total trim')
+            undo = Rotation.from_rotvec(trim_in_camera_basis(np.radians(np.array(cd) / 100.0))).inv()
+            p['optics_state'] = 'raw'
+            p['applied'] = [int(v) for v in cd] + [p.get('applied_cal_id')]
         if p.get('optics_state') != 'raw' and not args.assume_raw:
             raise ValueError(
                 f'{name}: unknown calibration state (use --assume-raw for verified legacy input)'
@@ -324,6 +333,8 @@ def load_work(path, supplement, args):
         r = np.asarray(f['rotation'])
         if not np.allclose(r.T @ r, np.eye(3), atol=1e-6) or np.linalg.det(r) < 0:
             raise ValueError(f'{name}: invalid telemetry rotation')
+        if undo is not None:
+            r = r @ undo.as_matrix()
         if not np.isfinite(f['position']).all() or not np.isfinite(f['utc_us']):
             rejected['invalid telemetry position or time'] += 1
             continue
@@ -596,6 +607,11 @@ def estimate(fit, test, extra, args):
         ),
         flight_ids=sorted({w.optics['flight_id'] for w in fit if w.optics['flight_id']}),
         legacy_raw_asserted=any(f.get('optics_state') != 'raw' for f in fs),
+        # calibrations the camera had applied in the fitted frames, already included in the trim
+        includes_applied=[
+            dict(trim_cd=list(a[:3]), cal_id=a[3])
+            for a in sorted({tuple(f['applied']) for f in fs if f.get('applied')}, key=str)
+        ],
         trim_ci_deg=ci,
         focal=focal,
         truth='sfm, no surveyed control',
