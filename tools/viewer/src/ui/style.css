@@ -300,6 +300,9 @@ small {
 .thermal-controls input {
   width: 85px;
 }
+.thermal-controls .thermal-marker-toggle input {
+  width: auto;
+}
 .thermal-controls .display-note {
   flex-basis: 100%;
   margin: 0;
@@ -317,6 +320,7 @@ small {
   padding: 13px;
   min-height: 240px;
 }
+.telemetry-grid,
 dl {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -324,6 +328,14 @@ dl {
   font-size: 12px;
   margin: 13px 0;
   font-variant-numeric: tabular-nums;
+}
+.telemetry-grid > dl {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  margin: 0;
+}
+#thermal-marker-fields:empty {
+  display: none;
 }
 dt {
   color: var(--muted);

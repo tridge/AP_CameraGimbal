@@ -59,6 +59,8 @@ Celsius stretches and calibration loss between frames, and preserve the active
 map datum after failed settings. `mobile.spec.js` also checks a 390×844 viewport
 for horizontal overflow and follows the deployed About / licences link,
 verifying local notices and the pinned dependency integrity manifest.
+`thermal-marker.spec.js` checks the hottest raw pixel and verifies that a
+paused RGB frame shows its ring and telemetry when the thermal inset decodes.
 Every test records HTTP requests and fails if it observes a method other than
 GET, HEAD or OPTIONS. File inputs are populated locally; fixtures are never
 served as HTTP assets or uploaded. Imagery is disabled through the normal

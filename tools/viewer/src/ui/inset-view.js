@@ -22,12 +22,14 @@ export class InsetView {
     {
       onError = () => {},
       onDraw = () => {},
+      onFrameChange = () => {},
       decoderFor = (file, source) => new FrameDecoder(file, source),
     } = {},
   ) {
     this.canvas = canvas;
     this.onError = onError;
     this.onDraw = onDraw;
+    this.onFrameChange = onFrameChange;
     this.decoderFor = decoderFor;
     this.source = null;
     this.decoder = null;
@@ -147,6 +149,7 @@ export class InsetView {
     context.drawImage(image, 0, 0);
     context.restore();
     canvas.hidden = false;
+    const markerChanged = frame !== this.shown || turned !== this.drawnRotation;
     this.shown = frame;
     this.decoded = decoded;
     // as the sensor gave it, for projecting onto the map
@@ -154,6 +157,7 @@ export class InsetView {
     this.drawnPalette = this.palette;
     this.drawnRotation = turned;
     this.onDraw();
+    if (markerChanged) this.onFrameChange();
   }
   close() {
     this.setSource(null, null);

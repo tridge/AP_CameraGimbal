@@ -183,6 +183,24 @@ Raw thermal review is substantially faster and retains exact sensor values.
    selection. The pointer inspects the sensor pixel under it, shown by a cross
    that goes when the pointer leaves the video; a click or tap keeps that pixel
    selected.
+
+   **Hot spot** marks the hottest point of the thermal picture on the video,
+   with its temperature beside it. Assumed calibration is labelled “estimated”.
+   - On a raw thermal recording or live stream every frame is measured from its
+     own pixels, so the position is exact.
+   - On RGB video with the raw thermal inset (**RGB + thermal**), the point is
+     taken from the inset's thermal frame at its Display rotation and placed
+     through the thermal and RGB fields of view. This assumes both lenses share an axis, so it is
+     approximate and shifts with parallax at short range. A video that does
+     not name its lens is taken as the wide RGB picture. A solid ring with
+     ticks means the thermal frame goes with the video frame; a dashed ring
+     means it is more than a second older. An arrow on the edge of the picture
+     points to a hot spot outside the view. With **RGB** alone there is no
+     thermal frame and nothing is marked.
+
+   The telemetry panel lists the minimum and maximum, whether the sample is held,
+   and the sensor pixel, even when **Hot spot** is off.
+
 2. **Choose a palette and stretch.** White hot, black hot, Inferno, iron,
    Viridis and GloryHot change only display pixels. For raw thermal with a
    temperature calibration, Auto gives the lower 60% of the palette to the
@@ -232,8 +250,9 @@ Raw thermal review is substantially faster and retains exact sensor values.
    calibration, raw-orientation hypothesis, pose, terrain and clock provenance.
    Add notes and export JSON/GeoJSON. Unmapped observations are retained.
 
-The projection uses raw sensor orientation 0. Display rotation changes
-only presentation and pointer conversion. **As recorded**, the default, follows
+The ground projection uses raw sensor orientation 0. Display rotation affects
+presentation, pointer conversion and hot spot placement on **RGB + thermal**.
+**As recorded**, the default, follows
 each raw thermal frame's recorded `rotation_deg`, so a camera mounted inverted
 is shown upright; **Raw 0°** and **Rotate 180°** override it. Existing metadata rotation is retained
 in findings; it does not silently change the projection hypothesis. Field FOV,
