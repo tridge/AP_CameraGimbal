@@ -276,7 +276,12 @@ def frame_provenance(snapshot, source, optics=None):
     optics = optics or snapshot.get('optics') or {}
     measured = all(isinstance(a.get(k), (float, int)) and math.isfinite(a[k])
                    for a in (vehicle, gimbal) for k in ('roll_rad', 'pitch_rad', 'yaw_rad'))
+    applied = {}
+    if optics.get('state') == 'applied' and 'trim_cd' in optics:
+        # what the camera had applied to this pose, so that a fit can give the total
+        applied = dict(applied_trim_cd=optics['trim_cd'], applied_cal_id=optics.get('cal_id'))
     return dict(source=source, measured_angles=measured, optics_state=optics.get('state', 'unknown'),
+                **applied,
                 lens=optics.get('lens'), nominal_hfov_deg=optics.get('nominal_hfov_deg'),
                 vehicle_age_ms=vehicle.get('age_ms'), gimbal_age_ms=gimbal.get('age_ms'),
                 position_age_ms=(snapshot.get('position') or {}).get('age_ms'),
@@ -290,6 +295,10 @@ def thermal_provenance(meta):
         provenance['nominal_hfov_deg'] = meta.get('hfov_deg')
     origin = meta.get('gimbal_pose_source')
     if origin:
+        # a converter rebuilt the pose from a log: the camera's applied trim is not in it
+        if provenance.pop('applied_trim_cd', None) is not None:
+            provenance['optics_state'] = 'unknown'
+        provenance.pop('applied_cal_id', None)
         for axis in ('roll', 'pitch', 'yaw'):
             source = origin.get(axis)
             if isinstance(source, dict):

@@ -69,9 +69,8 @@ def project(K, centre, R, point):
     return uv[:2] / uv[2], x[2]
 
 
-def locate_hotspot(path, metas, local, K, rotation, min_c, start, end):
-    """Triangulate the hottest pixel's ray over the frames whose maximum exceeds min_c."""
-    hot = {i for i, m in enumerate(metas) if start <= i <= end and m.get('maximum_c', -300) >= min_c}
+def locate_hotspot(path, local, K, rotation, hot):
+    """Triangulate rays through the hottest pixels of the selected frames."""
     centres, dirs = [], []
     Ki = np.linalg.inv(K)
     for i, meta, raw in decode_frames(path, hot):
@@ -87,6 +86,18 @@ def locate_hotspot(path, metas, local, K, rotation, min_c, start, end):
         return None, len(centres), None
     X, err = triangulate_rays(centres, dirs, K[0, 0])
     return X, len(centres), err
+
+
+def frame_medians(path, indices):
+    blank, medians = set(), {}
+    for i, meta, raw in decode_frames(path, set(indices)):
+        if is_blank(raw, meta):
+            blank.add(i)
+        else:
+            medians[i] = float(np.median(raw_to_celsius(raw, meta)))
+    if not medians:
+        fatal('no nonblank frames')
+    return blank, medians, float(np.median(list(medians.values())))
 
 
 def level_shifts(medians, typical):
@@ -107,7 +118,7 @@ def main():
     ap.add_argument('--no-locate-hotspot', action='store_true',
                     help='do not move the target to the triangulated hottest point')
     ap.add_argument('--hotspot-min-c', type=float, default=60.0,
-                    help='frames with a maximum above this are used to locate the hotspot')
+                    help='minimum frame maximum for hotspot location (after drift correction with --level)')
     ap.add_argument('--hotspot-max-error', type=float, default=60.0,
                     help='reject the hotspot if its median ray error exceeds this (px)')
     ap.add_argument('--rotation', type=int, default=None,
@@ -124,9 +135,9 @@ def main():
     ap.add_argument('--step', type=int, default=1, help='keep every Nth selected frame')
     ap.add_argument('--max-range', type=float, default=2000, help='maximum camera to target distance (m)')
     ap.add_argument('--max-median-dev', type=float, default=15.0,
-                    help='skip frames whose median temperature differs from the typical frame by more (C)')
+                    help='skip frames whose median temperature differs from the typical selected frame by more (C)')
     ap.add_argument('--level', action='store_true',
-                    help='shift each kept frame so its median temperature matches the typical frame, '
+                    help='shift each kept frame so its median temperature matches the typical selected frame, '
                          'for a camera whose readings drift during the recording')
     add_optics_arguments(ap)
     args = ap.parse_args()
@@ -164,8 +175,17 @@ def main():
 
     target = np.array([0.0, 0.0, ground_up(args.lat, args.lon) if args.target_alt is None else args.target_alt])
     end = len(metas) - 1 if args.end is None else min(args.end, len(metas) - 1)
+    level_hotspot = args.level and not args.no_locate_hotspot
     if not args.no_locate_hotspot:
-        X, n, err = locate_hotspot(args.mkv, metas, local, K, rotation, args.hotspot_min_c, args.start, end)
+        indices = range(max(0, args.start), end + 1)
+        if level_hotspot:
+            blank, medians, typical = frame_medians(args.mkv, indices)
+            shifts = level_shifts(medians, typical)
+            hot = {i for i, shift in shifts.items() if abs(shift) <= args.max_median_dev
+                   and 'maximum_c' in metas[i] and metas[i]['maximum_c'] + shift >= args.hotspot_min_c}
+        else:
+            hot = {i for i in indices if metas[i].get('maximum_c', -300) >= args.hotspot_min_c}
+        X, n, err = locate_hotspot(args.mkv, local, K, rotation, hot)
         if X is not None and err > args.hotspot_max_error:
             print('hotspot rays disagree (median %.0f px from %d frames): check --rotation and the gimbal '
                   'yaw convention; keeping the given position' % (err, n))
@@ -223,15 +243,18 @@ def main():
     tmin, tmax = [], []
     # drop blank frames and frames whose radiometry has drifted (the whole scene offset by tens of
     # degrees, e.g. before a camera recalibrates), judged by the median scene temperature
-    blank, medians = [], {}
-    for i, meta, raw in decode_frames(args.mkv, set(selected)):
-        if is_blank(raw, meta):
-            blank.append(i)
-        else:
-            medians[i] = float(np.median(raw_to_celsius(raw, meta)))
-    typical = float(np.median(list(medians.values())))
+    if not level_hotspot:
+        blank, medians, typical = frame_medians(args.mkv, selected)
+    else:
+        blank.intersection_update(selected)
+        medians = {i: medians[i] for i in selected if i in medians}
+        if not medians:
+            fatal('no selected frames pass the temperature filters')
+        typical = float(np.median(list(medians.values())))
     drifted = sorted(i for i, m in medians.items() if abs(m - typical) > args.max_median_dev)
     keep = set(medians) - set(drifted)
+    if not keep:
+        fatal('no selected frames pass the temperature filters')
     shifts = level_shifts({i: medians[i] for i in keep}, typical) if args.level else {}
     for i, meta, raw in decode_frames(args.mkv, keep):
         raw = rotate(raw, rotation)
@@ -251,7 +274,9 @@ def main():
                            temperature_offset_k=meta.get('temperature_offset_k', 0) + shift))
         if args.level:
             frames[-1]['level_shift_c'] = shift
-    optics = extraction_optics(args, args.hfov or first.get('hfov_deg'))
+    # a calibrated camera's hfov_deg is the corrected one
+    optics = extraction_optics(args, args.hfov or (first.get('optics') or {}).get('nominal_hfov_deg')
+                               or first.get('hfov_deg'))
     info = dict(**optics, source=str(args.mkv.resolve()), width=width, height=height, hfov_deg=hfov,
                 K=K.tolist(), rotation_deg=rotation,
                 origin=dict(lat=t_lat, lon=t_lon, alt_amsl=home_alt, frame='ENU, up from takeoff altitude'),
@@ -262,7 +287,7 @@ def main():
         info['levelled_to_median_c'] = typical
     (args.workdir / 'frames.json').write_text(json.dumps(info, indent=1))
     if blank:
-        print('skipped %d blank frames: %s' % (len(blank), ', '.join(map(str, blank))))
+        print('skipped %d blank frames: %s' % (len(blank), ', '.join(map(str, sorted(blank)))))
     if drifted:
         print('skipped %d frames with median temperature more than %.0f C from the typical %.1f C: %s' % (
             len(drifted), args.max_median_dev, typical, ', '.join(map(str, drifted))))

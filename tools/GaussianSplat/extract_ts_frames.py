@@ -266,7 +266,8 @@ def main():
             if hit is not None:
                 hits.append(hit)
     target = np.median(hits, axis=0) if hits else np.array([0.0, 0.0, 0.0])
-    optics = extraction_optics(args, args.hfov or raw[0][2].get('hfov'))
+    # nominal field of view: KLV's alone is the corrected one on a calibrated camera
+    optics = extraction_optics(args, args.hfov or raw[0][3].get('nominal_hfov_deg'))
     info = dict(**optics, source=str(args.ts.resolve()), kind='rgb', width=int(round(2 * K[0, 2])), height=int(round(2 * K[1, 2])),
                 hfov_deg=float(2 * math.degrees(math.atan(K[0, 2] / K[0, 0]))), K=K.tolist(),
                 origin=dict(lat=lat0, lon=lon0, alt_amsl=ground, frame='ENU, up from takeoff altitude'),
