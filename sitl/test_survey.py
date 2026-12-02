@@ -232,7 +232,7 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
                 assert cycles == list(range(cycles[0],cycles[-1]+1)), ('skipped ground rows',cycles)
                 views={}
                 for r in records:
-                    views.setdefault((r['leg'],r['row'],r['column']),set()).add(r['slot'] if pattern=='fore_only' else r['slot']//3)
+                    views.setdefault((r['leg'],r['row'],r['column']),set()).add(r['slot'] if pattern in ('fore_only','aft_only') else r['slot']//3)
                 if pattern=='both':
                     assert any(len(v)==3 for v in views.values()), 'no target captured from front, middle and rear'
                 elif pattern in ('port','starboard'):
@@ -246,10 +246,12 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
                     assert any(c=={-1,0,1} for c in sweeps.values()), 'no left/centre/right sweep on one row'
                 elif pattern=='fore_only':
                     assert any(v=={9,10,11} for v in views.values()), 'no far/middle/near revisit'
-            allowed={'both':set(range(9)), 'left_right':{5,3}, 'fore_aft':{1,7}, 'fore_only':{9,10,11}, 'fore_wide':{0,1,2}, 'port':{0,5,6}, 'starboard':{2,3,8}}[pattern]
+                elif pattern=='aft_only':
+                    assert any(v=={12,13,14} for v in views.values()), 'no near/middle/far revisit'
+            allowed={'both':set(range(9)), 'left_right':{5,3}, 'fore_aft':{1,7}, 'fore_only':{9,10,11}, 'fore_wide':{0,1,2}, 'port':{0,5,6}, 'starboard':{2,3,8}, 'aft_only':{12,13,14}}[pattern]
             assert {r['slot'] for r in records} == allowed, ('unexpected views',pattern)
             assert all(r['positions']==len(allowed) and 0<=r['position']<len(allowed) for r in records)
-            assert all(r['pattern']=={'both':0,'left_right':1,'fore_aft':2,'fore_only':3,'fore_wide':4,'port':5,'starboard':6}[pattern] for r in records)
+            assert all(r['pattern']=={'both':0,'left_right':1,'fore_aft':2,'fore_only':3,'fore_wide':4,'port':5,'starboard':6,'aft_only':7}[pattern] for r in records)
             if aim=='ahead' and not replay and not gentle_turn and not navigation:
                 # Straight north: each frame's target must sit its configured
                 # distance ahead of (or behind) the aircraft at capture.
@@ -258,7 +260,7 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
                 for r in records:
                     agl=r['alt_amsl_m']-r['ground_amsl_m']
                     s=r['slot']
-                    expect=(12-s)*fore*agl if s>=9 else fore*agl if s<3 else 0 if s<6 else -aft*agl
+                    expect=(11-s)*aft*agl if s>=12 else (12-s)*fore*agl if s>=9 else fore*agl if s<3 else 0 if s<6 else -aft*agl
                     errors_m.append(abs((r['target'][0]-r['lat'])*111319.5-expect))
                 errors_m.sort()
                 median=errors_m[len(errors_m)//2]
@@ -269,6 +271,19 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
                 if not replay and not gentle_turn and not navigation:
                     assert all(r['target'][0]>r['lat'] and abs(r['target'][1]-r['lon'])<1e-6 for r in records), 'target passed behind aircraft'
                     assert all(abs(Quaternion(c['q']).euler[2])<math.radians(1) for c in captures if c['capture_result']==1), 'fore-only yawed away from flight path'
+            if pattern=='aft_only' and aim=='rows':
+                assert all(r['row']<r['cycle'] and r['column']==0 for r in records), 'invalid rear grid'
+                if not replay and not gentle_turn and not navigation:
+                    assert all(r['target'][0]<r['lat'] and abs(r['target'][1]-r['lon'])<1e-6 for r in records), 'target ahead of aircraft'
+                    # flying north: a view that reached its target looks back along the track
+                    back=[abs(Quaternion(c['q']).euler[2]) for c in captures if c['capture_result']==1]
+                    assert sum(math.pi-yaw<math.radians(1) for yaw in back)>len(back)*.9, 'aft-only not facing behind the aircraft'
+                    for slot in (12,13,14):
+                        assert any(r['slot']==slot and r['pointing_error_deg']<1 for r in records), ('view never reached its target',slot)
+            if pattern=='aft_only' and not replay and not gentle_turn and not navigation and not terrain_dropout:
+                # the gimbal starts facing forward: the first view waits for the half turn
+                first=min(records,key=lambda r:r['capture_monotonic_ms'])
+                assert first['pointing_error_deg']<1, ('first aft-only view off target',first['pointing_error_deg'])
             bursts={}
             for r in records:
                 key=(r['leg'],r['cycle'],r['slot'])
@@ -340,14 +355,14 @@ if __name__ == '__main__':
     parser.add_argument('--terrain-root', type=Path)
     parser.add_argument('--terrain-variation', action='store_true')
     parser.add_argument('--replay', type=Path)
-    parser.add_argument('--pattern', choices=('both','left_right','fore_aft','fore_only','fore_wide','port','starboard'), default='both')
+    parser.add_argument('--pattern', choices=('both','left_right','fore_aft','fore_only','fore_wide','port','starboard','aft_only'), default='both')
     parser.add_argument('--aim', choices=('rows','ahead'), default='rows')
     parser.add_argument('--gentle-turn', action='store_true', help='regress grid drift after a gentle 5.4-degree turn')
     parser.add_argument('--no-stream', action='store_true', help='verify SD capture with no thermal stream consumer')
     parser.add_argument('--navigation', action='store_true', help='exercise waypoint-path telemetry and fallbacks for 95 seconds')
     args = parser.parse_args()
-    if args.gentle_turn and (args.replay or args.terrain_root or args.pattern not in ('fore_only','fore_aft')):
-        parser.error('--gentle-turn requires fore_only/fore_aft and no replay/uploaded terrain')
+    if args.gentle_turn and (args.replay or args.terrain_root or args.pattern not in ('fore_only','fore_aft','aft_only')):
+        parser.error('--gentle-turn requires fore_only/fore_aft/aft_only and no replay/uploaded terrain')
     if args.navigation and (args.pattern!='fore_only' or args.duration<95 or args.count or args.gentle_turn or args.replay or args.terrain_root or args.terrain_dropout):
         parser.error('--navigation requires fore_only, duration >=95 and no count/turn/replay/terrain overrides')
     run(args.output, args.speed, args.duration, args.mavproxy, args.terrain_dropout, args.lens, args.count, args.xml_mode, args.terrain_root, args.terrain_variation, args.replay, args.pattern, args.gentle_turn, args.no_stream, args.navigation, args.aim)
