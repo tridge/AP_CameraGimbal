@@ -660,6 +660,11 @@ static const struct option camera_component_options[] = {
     {"105", S_OPT_CAMERA_COMP6},
 };
 
+#if APCAM_HAVE_LIDAR
+static const struct option lidar_options[] = {
+    {"disabled", S_OPT_DISABLED}, {"enabled", S_OPT_ENABLED}, {"when_armed", S_OPT_WHILE_ARMED},
+};
+#endif
 static const struct option tracking_options[] = {{"angle", S_OPT_TRACK_ANGLE}, {"rate", S_OPT_TRACK_RATE}};
 
 static const struct option survey_patterns[] = {
@@ -730,6 +735,10 @@ static const struct parameter replacement_parameters[] = {
      PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
     {"log_disarmed", "logging", "disarmed", S_P_LOG_DISARMED, S_H_LOG_DISARMED,
      PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
+#if APCAM_HAVE_LIDAR
+    {"lidar_enable", "lidar", "enable", S_P_LIDAR, S_H_LIDAR,
+     PARAM_ENUM, 0, 0, 0, lidar_options, 3},
+#endif
     {"tracking_method", "mavlink", "tracking_method", S_P_TRACK_METHOD, S_H_TRACK_METHOD,
      PARAM_ENUM, 0, 0, 0, tracking_options, 2},
 #ifdef CAMERA_APP_ZT30_DEV
@@ -976,7 +985,11 @@ static const char *replacement_defaults[] = {
     APCAM_DEFAULT_ORIENTATION == 0 ? "auto" : APCAM_DEFAULT_ORIENTATION == 1 ? "upright" : "inverted",
     "none", APCAM_STRING_VALUE(APCAM_DEFAULT_SYSTEM_ID), "100",
     APCAM_STRING_VALUE(APCAM_DEFAULT_MAVLINK_PORT), APCAM_STRING_VALUE(APCAM_DEFAULT_MAVLINK_PORT),
-    APCAM_DEFAULT_POSITION_TARGETING ? "true" : "false", "false", "rate",
+    APCAM_DEFAULT_POSITION_TARGETING ? "true" : "false", "false",
+#if APCAM_HAVE_LIDAR
+    "when_armed",
+#endif
+    "rate",
 #ifdef CAMERA_APP_ZT30_DEV
     "2420",
 #endif
