@@ -152,6 +152,16 @@ def recover_recording(recording, directories, supplement):
     found = set()
 
     def attach(f, rows, stamp, rotation, provenance, offset):
+        stored = f.get('provenance') or {}
+        if provenance.get('optics_state') == 'raw' and stored.get('optics_state') == 'applied':
+            # apply_trim corrected the extracted pose after recording.
+            cd = stored.get('applied_trim_cd')
+            if not isinstance(cd, list) or len(cd) != 3:
+                raise ValueError(f"{f['name']}: missing applied trim")
+            if rotation is not None:
+                trim = trim_in_camera_basis(np.radians(np.array(cd) / 100.0))
+                rotation = rotation @ Rotation.from_rotvec(trim).as_matrix()
+            provenance = dict(provenance, optics_state='applied')
         if f.get('rotation') is not None and (
             rotation is None or not np.allclose(rotation, f['rotation'], atol=1e-6, rtol=0)
         ):
