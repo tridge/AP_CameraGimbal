@@ -75,6 +75,7 @@ int main(int argc, char **argv)
         assert(index >= 0);
     }
     assert(config.autorecord == CA_AUTORECORD_DISABLED);
+    assert(config.lidar == CA_LIDAR_WHEN_ARMED);
     assert(config.raw_stream_fps == 5 && config.raw_record_fps == 5);
     assert(config.mavlink_system_id == 0U);
     assert(config.mavlink_camera_component_id == 100U);
@@ -159,7 +160,7 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.265") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 81U);
+    assert(ca_config_param_count() == 82U);
     for (auto &lens : config.calibration) assert(lens.focal == 10000 && !lens.roll && !lens.id);
     int cal_id = ca_config_param_find("CAL_W_ID");
     assert(ca_config_param_save(&config,path,cal_id,2147483647)==0 && config.calibration[CA_CAL_WIDE].id==2147483647);

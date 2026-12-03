@@ -94,6 +94,10 @@ size_t ca_video_metadata_json(const struct ca_metadata *m,
     if (isfinite(m->hfov_deg) && m->hfov_deg > 0.0f && m->hfov_deg < 180.0f)
         JSON("%.4f", (double)m->hfov_deg);
     else JSON("null");
+    /* Optional additive v1 field, only with a laser return. */
+    if (m->have_lidar && isfinite(m->lidar_range_m) && m->lidar_range_m > 0.0f) {
+        JSON(",\"lidar\":{\"range_m\":%.1f,\"age_ms\":%u}", (double)m->lidar_range_m, m->lidar_age_ms);
+    }
     JSON("}");
 #undef JSON
     return used;

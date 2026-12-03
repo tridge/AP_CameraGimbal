@@ -114,9 +114,83 @@ class SiyiStream:
             self.buffer.extend(self.sock.recv(4096))
 
 
+def check_lidar_telemetry(master, client, mav_port, record):
+    from test_mavlink_integration import mavutil, command
+
+    link = mavutil.mavlink_connection(f"tcp:127.0.0.1:{mav_port}", source_system=1,
+                                      source_component=1)
+    try:
+        # Keep the autopilot disarmed while a SIYI client controls the laser.
+        link.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_QUADROTOR,
+                                mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, 3)
+
+        def set_laser(enabled):
+            client.send(siyi(1, 60, 0x32, bytes([enabled])))
+            client.send(siyi(1, 61, 0x16))
+            while client.recv(2048)[7] != 0x16:
+                pass
+
+        set_laser(True)
+        link.mav.attitude_send(1000, 0, 0, 0, 0, 0, 0)
+        command(link, 100, mavutil.mavlink.MAV_CMD_REQUEST_CAMERA_INFORMATION)
+        attitude = siyi(2, 62, 0x0d, bytes(12))
+        sample = siyi(2, 63, 0x15, struct.pack("<H", 123))
+        frame = private(0x0a, 63, 0x2e, 0x34, 0x16, sample)
+        level = private(0x0a, 62, 0x2e, 0x34, 0x16, attitude)
+        for _ in range(2):
+            os.write(master, level)
+            time.sleep(0.05)  # Establish a stationary pose in the attitude history.
+        tilted = siyi(2, 64, 0x0d, struct.pack("<6h", 0, -300, 0, 0, 0, 0))
+        os.write(master, frame + private(0x0a, 64, 0x2e, 0x34, 0x16, tilted))
+        msg = link.recv_match(type="DISTANCE_SENSOR", blocking=True, timeout=2)
+        assert msg and msg.current_distance == 1230 and list(msg.quaternion) == [1, 0, 0, 0], msg
+
+        # Block recording startup in the same MCU read as the next range sample.
+        poll = siyi(1, 65, 0x15)
+        client.send(poll)
+        assert any(f[12:-2] == poll for f in read_frames(master, 20, timeout=0.1))
+        os.mkfifo(record)
+        toggle = private(0x0a, 64, 0x2e, 0x34, 0x0a, b"\x02")
+        os.write(master, frame + toggle)
+        try:
+            reply = client.recv(2048)
+            while reply[7] != 0x15:
+                reply = client.recv(2048)
+            assert reply == siyi(2, 65, 0x15, struct.pack("<H", 123))
+            time.sleep(0.4)
+        finally:
+            with os.fdopen(os.open(record, os.O_RDONLY | os.O_NONBLOCK), "rb") as fifo:
+                assert select.select([fifo], [], [], 2)[0] and fifo.read()
+        assert link.recv_match(type="DISTANCE_SENSOR", blocking=True, timeout=0.3) is None
+        os.write(master, toggle)
+
+        # An off command between the app's first on command and its retries wins.
+        read_frames(master, 20, timeout=0.1)
+        link.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_QUADROTOR,
+                                mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED, 0, 3)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            frames = read_frames(master, 1, timeout=deadline - time.monotonic())
+            if any(f[11] == 0x16 and f[19:21] == b"\x32\x01" for f in frames):
+                break
+        else:
+            raise AssertionError("missing app laser-on command")
+        set_laser(False)
+        frames = read_frames(master, 20, timeout=0.25)
+        states = [f[20] for f in frames if f[11] == 0x16 and f[19] == 0x32]
+        assert 0 in states and 1 not in states[states.index(0):], states
+        os.write(master, frame)
+        assert link.recv_match(type="DISTANCE_SENSOR", blocking=True, timeout=0.3) is None
+    finally:
+        link.close()
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: test_integration.py CAMERA_APP_HOST")
+    from test_mavlink_integration import reserve_tcp_udp_port
+
     master, slave = pty.openpty()
     slave_path = os.ttyname(slave)
     external_master, external_slave = pty.openpty()
@@ -139,7 +213,8 @@ def main():
         env["CAMERA_APP_READY_PATH"] = ready
         env["CAMERA_APP_RECORD_STATE"] = record
         env["CAMERA_APP_TEST_SETTIME_FAILURE"] = "1"
-        env["CAMERA_APP_MAVLINK_TCP_PORT"] = "0"
+        mav_port = reserve_tcp_udp_port()
+        env["CAMERA_APP_MAVLINK_TCP_PORT"] = str(mav_port)
         env["CAMERA_APP_MAVLINK_UDP_PORT"] = "0"
         env["CAMERA_APP_EXTERNAL_UART"] = external_slave_path
         process = subprocess.Popen(
@@ -162,7 +237,12 @@ def main():
             assert control & termios.CSIZE == termios.CS8
             assert not control & termios.PARENB
             assert not control & termios.CSTOPB
-            startup = read_frames(master, 5)
+            startup = read_frames(master, 8)
+            # LIDAR_ENABLE defaults to when armed: the laser is turned off, three times in case a frame is lost
+            laser = [frame for frame in startup if frame[11] == 0x16 and frame[19] == 0x32]
+            assert [frame[20] for frame in laser] == [0, 0, 0]
+            assert all(frame[14] == 1 for frame in laser)  # Verified MT11 laser command requests an ACK.
+            startup = [frame for frame in startup if frame not in laser]
             assert len(startup) == 5
             assert [(frame[1], frame[11]) for frame in startup] == [
                 (0x09, 0x13), (0x09, 0x17), (0x09, 0xC7), (0x09, 0x62), (0x08, 0x0D)]
@@ -216,6 +296,44 @@ def main():
             os.write(master, private(0x0A, 51, 0x2E, 0x34, 0x16, reply2))
             assert stream1.recv() == reply1
             assert stream2.recv() == reply2
+
+            for client, sequence in ((tcp1, 45), (tcp2, 46), (tcp1, 47), (tcp1, 48)):
+                poll = siyi(1, sequence, 0x15)
+                client.sendall(poll)
+                assert read_frames(master, 1)[0][12:-2] == poll
+            distance = struct.pack("<H", 123)
+            sample = siyi(2, 142, 0x15, distance)
+            os.write(master, private(0x0A, 52, 0x2E, 0x34, 0x16, sample))
+            assert stream1.recv() == siyi(2, 48, 0x15, distance)
+            assert stream2.recv() == siyi(2, 46, 0x15, distance)
+            # No pending client owns a second sample or an app laser-state reply.
+            state = siyi(2, 143, 0x32, b"\x01")
+            os.write(master, private(0x0A, 53, 0x2E, 0x34, 0x16, sample) +
+                     private(0x0A, 54, 0x2E, 0x34, 0x16, state))
+            assert not stream1.buffer and not stream2.buffer
+            assert not select.select([tcp1, tcp2], [], [], 0.1)[0]
+
+            def stream_rate(rate):
+                request = siyi(1, 49, 0x25, bytes([2, rate]))
+                tcp1.sendall(request)
+                assert read_frames(master, 1)[0][12:-2] == request
+
+            stream_rate(1)
+            poll = siyi(1, 50, 0x15)
+            tcp2.sendall(poll)
+            assert read_frames(master, 1)[0][12:-2] == poll
+            frame = private(0x0A, 55, 0x2E, 0x34, 0x16, sample)
+            os.write(master, frame + frame)
+            assert stream1.recv() == sample and stream1.recv() == sample
+            assert stream2.recv() == siyi(2, 50, 0x15, distance)
+            tcp1.sendall(poll)
+            assert read_frames(master, 1)[0][12:-2] == poll
+            os.write(master, frame)
+            assert stream1.recv() == siyi(2, 50, 0x15, distance)
+            stream_rate(0)
+            os.write(master, frame)
+            assert not stream1.buffer and not stream2.buffer
+            assert not select.select([tcp1, tcp2], [], [], 0.1)[0]
             tcp1.close()
             tcp2.close()
 
@@ -372,6 +490,7 @@ def main():
             client.send(unknown)
             tunneled = read_frames(master, 1)
             assert len(tunneled) == 1 and tunneled[0][12:-2] == unknown
+            check_lidar_telemetry(master, client, mav_port, record)
             client.close()
         finally:
             blocker.close()

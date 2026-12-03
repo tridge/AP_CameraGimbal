@@ -8,6 +8,7 @@
 #include <math.h>
 
 #include "camera_app/log.h"
+#include "camera_app/metadata.h"
 #include "camera_app/private_uart.h"
 #include "camera_app/siyi.h"
 
@@ -89,6 +90,11 @@ struct ca_backend {
     struct ca_gimbal_attitude attitude;
     bool have_attitude;
     struct ca_angle_target angle_target;
+    struct ca_lidar_range lidar;
+    bool have_lidar;
+    bool lidar_override;
+    bool app_lidar_enabled; // reported in LIDR
+    bool lidar_enabled; // includes SIYI client commands
 };
 
 static void emit_feedback(struct ca_backend *backend, uint8_t feedback);
@@ -461,6 +467,13 @@ static void handle_private(void *opaque, const struct ca_private_frame *frame)
                 ca_binlog_feedback(&backend->attitude);
                 backend->have_attitude = true;
             }
+            if (packet.opcode == 0x15U && packet.payload_length >= 2U) {
+                // decimetres; 0 when there is no return
+                backend->lidar.range_m = ((uint16_t)packet.payload[0] | ((uint16_t)packet.payload[1] << 8U)) / 10.0f;
+                backend->lidar.timestamp_ms = monotonic_ms();
+                backend->have_lidar = backend->lidar_enabled;
+                ca_binlog_lidar(backend->lidar.range_m, backend->app_lidar_enabled);
+            }
             if (packet.opcode == 0x19U && packet.payload_length == 1U &&
                 packet.payload[0] <= 2U) {
                 backend->gimbal_mode = packet.payload[0];
@@ -612,6 +625,15 @@ int ca_backend_handle_fd(struct ca_backend *backend)
     }
     if (received == 0 || errno == EAGAIN || errno == EWOULDBLOCK) return 0;
     return -1;
+}
+
+static void set_lidar_state(struct ca_backend *backend, bool enabled)
+{
+    if (!enabled || enabled != backend->lidar_enabled) {
+        backend->have_lidar = false;
+        ca_metadata_set_lidar(0.0f, 0U);
+    }
+    backend->lidar_enabled = enabled;
 }
 
 int ca_backend_handle_siyi(struct ca_backend *backend,
@@ -916,8 +938,12 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
     }
     ca_binlog_vendor(packet.opcode, packet.payload, packet.payload_length);
     ca_angle_target_invalidate_siyi(&backend->angle_target, packet.opcode, packet.payload, packet.payload_length);
-    return send_private(backend, 0x08, MT11_TUNNEL, packet_data,
-                        (uint16_t)length);
+    int result = send_private(backend, 0x08, MT11_TUNNEL, packet_data, (uint16_t)length);
+    if (result == 0 && packet.opcode == 0x32U && packet.payload_length == 1U && packet.payload[0] <= 1U) {
+        set_lidar_state(backend, packet.payload[0] != 0U);
+        backend->lidar_override = true;
+    }
+    return result;
 }
 
 int ca_backend_write_external_uart(struct ca_backend *backend, const uint8_t *data, size_t length)
@@ -985,6 +1011,38 @@ static int send_public_command(struct ca_backend *backend, uint8_t opcode,
 int ca_backend_request_gimbal_attitude(struct ca_backend *backend)
 {
     return send_public_command(backend, 0x0dU, NULL, 0U);
+}
+
+int ca_backend_set_lidar(struct ca_backend *backend, bool enabled)
+{
+    const uint8_t payload[] = {(uint8_t)(enabled ? 1U : 0U)};
+    if (backend == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (send_public_command(backend, 0x32U, payload, sizeof(payload)) < 0) return -1;
+    set_lidar_state(backend, enabled);
+    backend->app_lidar_enabled = enabled;
+    return 0;
+}
+
+bool ca_backend_take_lidar_override(struct ca_backend *backend)
+{
+    bool overridden = backend->lidar_override;
+    backend->lidar_override = false;
+    return overridden;
+}
+
+int ca_backend_request_lidar(struct ca_backend *backend)
+{
+    return send_public_command(backend, 0x15U, NULL, 0U);
+}
+
+bool ca_backend_lidar(const struct ca_backend *backend, struct ca_lidar_range *range)
+{
+    if (backend == NULL || range == NULL || !backend->have_lidar) return false;
+    *range = backend->lidar;
+    return true;
 }
 
 bool ca_backend_gimbal_attitude(const struct ca_backend *backend,

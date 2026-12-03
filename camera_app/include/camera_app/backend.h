@@ -110,6 +110,15 @@ int ca_backend_handle_private(ca_backend *backend, const ca_private_frame *frame
 /* Return bytes to the MCU-owned external UART, independently of uart.protocol. */
 int ca_backend_write_external_uart(struct ca_backend *backend, const uint8_t *data, size_t length);
 void ca_backend_periodic(struct ca_backend *backend);
+/* Lidar, on targets with APCAM_HAVE_LIDAR. A range of 0 is no return. */
+struct ca_lidar_range {
+    float range_m;
+    uint64_t timestamp_ms;
+};
+int ca_backend_set_lidar(struct ca_backend *backend, bool enabled);
+bool ca_backend_take_lidar_override(struct ca_backend *backend);
+int ca_backend_request_lidar(struct ca_backend *backend);
+bool ca_backend_lidar(const struct ca_backend *backend, struct ca_lidar_range *range);
 int ca_backend_request_gimbal_attitude(struct ca_backend *backend);
 bool ca_backend_gimbal_attitude(const struct ca_backend *backend,
                                 struct ca_gimbal_attitude *attitude);

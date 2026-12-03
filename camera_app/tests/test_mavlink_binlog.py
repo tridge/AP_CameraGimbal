@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 from test_mavlink_integration import mavutil, reserve_tcp_udp_port, terminate, wait_path
 
@@ -38,7 +39,7 @@ def main():
         with (root/'test.log').open('w+') as output:
             try:
                 gimbal = subprocess.Popen([sys.executable, simulator, '--port', str(gimbal_port),
-                    '--ready-file', str(gimbal_ready)], stdout=output, stderr=output)
+                    '--laser-off', '--ready-file', str(gimbal_ready)], stdout=output, stderr=output)
                 processes.append(gimbal)
                 wait_path(gimbal_ready, gimbal)
                 camera = subprocess.Popen([binary], env=env, stdout=output, stderr=output)
@@ -146,14 +147,40 @@ def main():
                           result=M.PARAM_ACK_VALUE_UNSUPPORTED, connection=udp)
                 parameter('CAM_ZOOM', 3.5, ext=True, target=101, result=255)
 
+                # LIDAR_ENABLE defaults to when armed: no range is sent before arming.
+                assert link.recv_match(type='DISTANCE_SENSOR', blocking=False) is None
                 # FC telemetry/arming are separate from command envelopes, but retain sender IDs.
                 link.mav.srcSystem, link.mav.srcComponent = 1, 1
                 link.mav.heartbeat_send(M.MAV_TYPE_FIXED_WING, M.MAV_AUTOPILOT_ARDUPILOTMEGA,
-                                        M.MAV_MODE_FLAG_SAFETY_ARMED, 10, M.MAV_STATE_ACTIVE)
+                                        0, 10, M.MAV_STATE_ACTIVE)
                 link.mav.attitude_send(1000, 0, 0, .5, 0, 0, .1)
                 link.mav.global_position_int_send(1000, -353612345, 1491654321, 600000, 100000, 100, 200, -30, 100)
                 link.mav.autopilot_state_for_gimbal_device_send(1, 154, 1000000, [1,0,0,0],
                                                                0, 0, 1, 2, 3, 0, 0, 0)
+                # Record the disarmed pose before the first range request.
+                time.sleep(0.08)
+                link.mav.heartbeat_send(M.MAV_TYPE_FIXED_WING, M.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                        M.MAV_MODE_FLAG_SAFETY_ARMED, 10, M.MAV_STATE_ACTIVE)
+                distance = receive(link, 'DISTANCE_SENSOR')
+                assert distance.get_srcComponent() == 100 and 1000 < distance.current_distance < 1500, distance
+                assert distance.type == M.MAV_DISTANCE_SENSOR_LASER, distance
+                assert distance.orientation == M.MAV_SENSOR_ROTATION_CUSTOM, distance
+                # the boresight in the body frame, from the vehicle and gimbal attitudes
+                assert abs(sum(q * q for q in distance.quaternion) - 1) < 0.01, distance
+                assert distance.covariance == 255, distance
+                # With vehicle attitude updates stopped, later ranges carry no boresight.
+                first_range_ms = distance.time_boot_ms
+                while distance.time_boot_ms - first_range_ms < 500:
+                    distance = receive(link, 'DISTANCE_SENSOR')
+                assert not any(distance.quaternion), distance
+                # Link loss switches the laser off. A fresh armed heartbeat restores it.
+                time.sleep(5.5)
+                while link.recv_match(blocking=False) is not None:
+                    pass
+                assert link.recv_match(type='DISTANCE_SENSOR', blocking=True, timeout=1.0) is None
+                link.mav.heartbeat_send(M.MAV_TYPE_FIXED_WING, M.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                        M.MAV_MODE_FLAG_SAFETY_ARMED, 10, M.MAV_STATE_ACTIVE)
+                receive(link, 'DISTANCE_SENSOR')
                 link.mav.heartbeat_send(M.MAV_TYPE_FIXED_WING, M.MAV_AUTOPILOT_ARDUPILOTMEGA,
                                         0, 11, M.MAV_STATE_ACTIVE)
                 link.mav.srcSystem, link.mav.srcComponent = 42, 190
@@ -185,11 +212,14 @@ def main():
                                 got = getattr(msg, key)
                             assert (math.isnan(got) if isinstance(value, float) and math.isnan(value) else got == value), (kind, key, got, value)
                 assert all((m.SS, m.SC) == (1, 1) for k in ('MAVH','ATT','POS') for m in records[k])
-                assert len(records['MAVH']) == 2
-                assert [m.Mode for m in records['MAVH']] == [10, 11]
+                assert len(records['MAVH']) == 4
+                assert [m.Mode for m in records['MAVH']] == [10, 10, 10, 11]
                 assert len(records['ATT']) == 2 and len(records['POS']) == 1
                 assert {m.Active for m in records['VID']} == {0, 1}
                 assert not records.get('CMD'), 'old ambiguous CMD records are still emitted'
+                assert records['LIDR'] and all(m.En == 1 and 10 < m.Range < 15 for m in records['LIDR'])
+                lidar = [m.Message for m in records['MSG'] if m.Message.startswith('Lidar')]
+                assert lidar == ['Lidar on', 'Lidar off', 'Lidar on', 'Lidar off'], lidar
                 print('PASS decoded MAVC/GMBC/MAVP/MAVH, sender/target IDs, exact parameters, raw values, accepted/rejected/ignored requests, recording and FC telemetry')
             except BaseException:
                 output.flush(); output.seek(0)

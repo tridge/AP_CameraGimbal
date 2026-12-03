@@ -122,6 +122,9 @@ static const struct ca_camera_parameter parameters[] = {
 #undef CAL_LENS
     CONFIG("TRACK_METHOD", "Location tracking control method"),
     CONFIG("LOG_DISARMED", "Log when disarmed"),
+#if APCAM_HAVE_LIDAR
+    CONFIG("LIDAR_ENABLE", "Lidar"),
+#endif
 #if APCAM_HAVE_PHOTO && (APCAM_HAVE_THERMAL || defined(CAMERA_APP_ZT30_DEV))
     CONFIG("SURV_LENS", "Survey camera"),
     CONFIG("SURV_PATTERN", "Survey pattern"),

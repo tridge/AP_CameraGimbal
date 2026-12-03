@@ -132,6 +132,12 @@ enum ca_autorecord_mode {
     CA_AUTORECORD_WHILE_ARMED = 2,
 };
 
+enum ca_lidar_mode {
+    CA_LIDAR_DISABLED = 0,
+    CA_LIDAR_ENABLED = 1,
+    CA_LIDAR_WHEN_ARMED = 2,
+};
+
 enum ca_tracking_method {
     CA_TRACK_ANGLE = 0,
     CA_TRACK_RATE = 1,
@@ -298,6 +304,7 @@ struct ca_config {
     bool position_targeting;
     enum ca_tracking_method tracking_method;
     bool log_disarmed;
+    enum ca_lidar_mode lidar;
     unsigned mavlink_system_id;
     unsigned mavlink_camera_component_id;
     unsigned mavlink_tcp_port;
