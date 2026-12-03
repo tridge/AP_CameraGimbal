@@ -452,7 +452,7 @@ Live image dimensions are read from the encoder SPS, including crop, to derive
 vertical FOV from horizontal FOV. Both FOVs remain nominal pinhole estimates.
 UTC and pose use the existing streaming/recording handoff snapshot rather than
 hardware exposure time; recording uses the configured constant frame rate, as
-with MP4. Ground intersections, terrain-derived corners and slant range are not
+with MP4. Ground intersections and terrain-derived corners are not
 generated. The independent lossless 16-bit thermal stream and its Matroska
 recordings retain their existing format.
 
@@ -481,6 +481,7 @@ by UTF-8 JSON without a trailing NUL. The schema is `apcg.telemetry.v1`:
 | `gimbal_attitude` | Mounting-corrected `roll_rad`, `pitch_rad`, `yaw_rad`, `age_ms` and optional measured `yaw_rate_rad_s`; yaw and its rate are relative to the vehicle. |
 | `heading_rad` | Vehicle heading from the position message, in radians. |
 | `zoom` | Camera zoom factor, or null if unknown. |
+| `lidar` | MT11 laser range along the line of sight: `range_m` and `age_ms`. Present only while the laser is on and has a return. In MISB streams it is tag 21, slant range. |
 | `hfov_deg` | Effective horizontal field of view of this video stream in degrees, including optical zoom and digital crop; null if unknown. |
 | `optics` | `lens` (`wide`, `zoom`, `thermal`, or `none` for a side-by-side frame) and `state`. With `state` `applied`, `gimbal_attitude` and `hfov_deg` already include that lens's [calibration](../docs/camera-calibration.md), and `trim_cd` (roll, tilt, pan in centidegrees), `focal_e4`, `cal_id` and `nominal_hfov_deg` say what was applied; do not apply a calibration again. With `raw` nothing was applied. Absent in recordings from older firmware: unknown. |
 
@@ -685,6 +686,7 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `MAV_POS_TARGET` | `mavlink.position_targeting` | 0 disabled, 1 enabled |
 | `TRACK_METHOD` | `mavlink.tracking_method` | 0 angle, 1 rate (default) |
 | `LOG_DISARMED` | `logging.disarmed` | 0 log while armed, 1 also log while disarmed |
+| `LIDAR_ENABLE` | `lidar.enable` | MT11 laser rangefinder: 0 disabled, 1 enabled, 2 when armed (default). The laser is commanded at startup and when the setting or the wanted state changes. A later laser command from a SIYI client cancels any remaining retries. When Armed uses the same arming state as recording while armed. The camera must share the vehicle's system ID and receive heartbeats from component 1. The laser starts off and turns off again after five seconds without a matching heartbeat, so a system that gives the camera no MAVLink arming state needs 1. |
 | `PHOTO_SCOPE` | `capture.photo_scope` | 0 thermal, 1 all lenses |
 | `MOUNT_ORIENT` | `mount.orientation` | 0 auto, 1 upright, 2 inverted |
 | `UART_PROTOCOL` | `uart.protocol` | 0 none, 1 SIYI, 2 MAVLink |
@@ -893,12 +895,16 @@ need duplicate Linux implementations:
 | `0x26`--`0x2A` | Encoder, control-mode, threshold and voltage operations |
 | `0x32`, `0x71` | Laser state and weak-control setting |
 
-The MT11 MAVProxy profile intentionally avoids the `0x25` continuous streams,
-laser polling and threshold/voltage polling because the ArduPilot Lua script
-owns MT11 attitude and laser acquisition. The tunnel remains available for
-direct clients. Setting MAVProxy `show_lidar_target` to `True` polls the
-gimbal-computed `0x17` coordinate at 2 Hz and displays each valid result on the
-map as a red cross; it does not enable the laser, which remains owned by Lua.
+The MT11 MAVProxy profile leaves continuous streams and range, threshold and
+voltage polling to other clients. The camera app commands the laser at startup
+and when the `LIDAR_ENABLE` setting or desired state changes. It polls `0x15`
+while the desired state is on. The Lua script can also request attitude and range
+through the tunnel. Each MCU range sample answers the newest pending read from
+each waiting client. Continuous `0x25 02` range subscribers also receive each
+sample, even without a pending `0x15` read. Only clients with pending `0x32`
+requests receive laser-state replies. Setting MAVProxy `show_lidar_target` to
+`True` polls the gimbal-computed `0x17` coordinate at 2 Hz and displays each
+valid result on the map as a red cross without changing the laser state.
 
 ### Active MT11 implementation gaps
 
@@ -1465,6 +1471,7 @@ original GCS if a flight controller generates a new command on its behalf.
 | `MAVC` | Command number, source/target IDs, frame, seven parameters, result and `WL` (1 for LONG, 0 for INT). |
 | `GMBC` | `GIMBAL_DEVICE_SET_ATTITUDE` source/target IDs, flags, original quaternion, all three angular rates (rad/s), and local handling result. Includes angle/rate, neutral/retract, manual-control lockout and unavailable vehicle-attitude cases. |
 | `MAVP` | `PARAM_SET` / `PARAM_EXT_SET` source/target IDs, name, parameter type (`PT`), extended-protocol flag (`Ext`), requested numeric value (`Val`), raw value bytes and handling result. Includes rejected and unknown parameters. |
+| `LIDR` | MT11 laser rangefinder: `Range` in metres along the camera boresight (0 when there is no return) and `En`, the laser state the camera app last commanded (another client may have turned the laser on). One record per range from the gimbal MCU, about every 0.7 s while the laser is on; they can continue for some seconds after it is turned off. After a laser-off command, further samples are logged but excluded from video and MAVLink telemetry until a laser-on command. Each enabled range with a return, up to 655 m and at most 250 ms old at publication, is also sent as `DISTANCE_SENSOR` from the camera component, with orientation `MAV_SENSOR_ROTATION_CUSTOM` and, when the vehicle and gimbal attitudes are known, the boresight's quaternion in the vehicle body frame. |
 | `MAVH` | Flight-controller heartbeats consumed for armed-state recording: source IDs, custom/base mode, vehicle/autopilot type, system status and MAVLink version. Written before the resulting recording change and before stopping a disarmed log. |
 
 `MAVC` follows ArduPilot's field names, with double-precision `X`/`Y` so both
@@ -1508,7 +1515,8 @@ the backend opens so its startup commands are included.
 Incoming records contain complete, CRC-valid frames, including keepalives,
 unknown commands and commands rejected by control policy. Outgoing records
 capture send attempts or queue submissions once per packet, rather than once
-per partial write. `Res=0` means received or successfully sent/queued locally;
+per partial write. An unmatched SIYI broadcast produces one outgoing record per
+recipient, including each connected TCP client. `Res=0` means received or successfully sent/queued locally;
 negative values are send errors (`-errno`), not a remote acknowledgement.
 Later failures of queued transmissions do not change the record. Corrupt or
 incomplete input is not included; use network capture for those wire bytes.
