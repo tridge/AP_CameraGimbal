@@ -184,11 +184,20 @@ Raw thermal review is substantially faster and retains exact sensor values.
    that goes when the pointer leaves the video; a click or tap keeps that pixel
    selected.
 2. **Choose a palette and stretch.** White hot, black hot, Inferno, iron,
-   Viridis and GloryHot change only display pixels. Auto uses the 1st/99th
-   percentiles; Low/High show its current window and remain editable. Editing
-   either limit locks a linear window. Gamma window starts with the full sensor
-   range when selected from Auto, preserving the hot tail that percentile
-   clipping can saturate. Adjust Gamma from 0.1–5: 1 is linear, above 1 darkens
+   Viridis and GloryHot change only display pixels. For raw thermal with a
+   temperature calibration, Auto gives the lower 60% of the palette to the
+   background. Starting at the median of samples up to 80 °C, it follows the
+   histogram until the density falls away, rising at most 20 °C from the
+   median and never above 80 °C. The rest of the palette uses a fixed log
+   scale, reaching the top colour 30 °C above the background. With GloryHot
+   the background is grey. The thermal inset and the video projected onto
+   the map use the same colours. High shows the top colour's temperature.
+   Low shows the cold end of the background, or the grey-to-colour threshold
+   for GloryHot. Switching to Linear window keeps that threshold and changes
+   the shading to linear. Other pictures given a palette use the 1st/99th
+   percentiles in Auto. Low/High remain editable. Editing either limit locks a linear
+   window. Gamma window starts with the full sensor range when selected from
+   Auto. Adjust Gamma from 0.1–5: 1 is linear, above 1 darkens
    the background, and below 1 brightens lower values. Both window limits apply
    to every palette and curve. GloryHot uses grayscale below Low and a
    blue/cyan/green/yellow/red ramp above Low, reaching red at High. Raw Celsius

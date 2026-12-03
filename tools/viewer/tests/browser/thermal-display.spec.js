@@ -120,7 +120,7 @@ test('committing a numeric display edit does not render the frame a second time'
   }
 });
 
-test('GloryHot preserves the Auto Low boundary when switching to a manual window', async ({
+test('GloryHot keeps the warmer background grey when switching to a manual window', async ({
   page,
 }) => {
   await start(page);
@@ -129,16 +129,23 @@ test('GloryHot preserves the Auto Low boundary when switching to a manual window
   await page.evaluate(() => {
     const state = window.fireViewer.state;
     state.decoded.data.fill(22002);
+    state.decoded.data.fill(21962, 0, Math.floor(state.decoded.data.length / 4));
     state.frame.thermalMetadata.temperature_scale_k = Math.fround(0.0123);
     state.frame.thermalMetadata.temperature_offset_k = 0;
   });
   await page.locator('#palette').selectOption('GloryHot');
+  const high = Number(await page.locator('#stretch-high').inputValue());
+  await expect(page.locator('#display-note')).toContainText(
+    `top colour at about ${Number(high.toFixed(1))} °C and above`,
+  );
   const temperature = 22002 * Math.fround(0.0123) - 273.15;
-  expect(Number(await page.locator('#stretch-low').inputValue())).toBe(temperature);
+  expect(Number(await page.locator('#stretch-low').inputValue())).toBeGreaterThanOrEqual(
+    temperature,
+  );
   const automatic = await pixel(page, 300, 200);
   expect(new Set(automatic.slice(0, 3)).size).toBe(1);
   await page.locator('#stretch').selectOption('fixed');
-  expect(await pixel(page, 300, 200)).toEqual(automatic);
+  expect(new Set((await pixel(page, 300, 200)).slice(0, 3)).size).toBe(1);
   await page.locator('#stretch').selectOption('gamma');
   expect(new Set((await pixel(page, 300, 200)).slice(0, 3)).size).toBe(1);
 });

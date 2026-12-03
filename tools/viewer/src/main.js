@@ -48,6 +48,8 @@ import {
   stretch,
   colorize,
   adjustRgba,
+  toneTable,
+  toneForCalibration,
   sampleRange,
   thermalPeaks,
   rawPixel,
@@ -1286,7 +1288,11 @@ function syncContrastControls() {
   $('stretch-units').textContent =
     units === 'celsius' ? '°C' : units === 'counts' ? 'raw counts' : 'intensity (0–255)';
   $('stretch').querySelector('[value="auto"]').textContent =
-    units === 'intensity' && videoPalette() === 'Original' ? 'Original levels' : 'Auto 1–99%';
+    units === 'intensity' && videoPalette() === 'Original'
+      ? 'Original levels'
+      : units === 'celsius'
+        ? 'Auto'
+        : 'Auto 1–99%';
 }
 function displaySamples() {
   const d = state.decoded;
@@ -1313,13 +1319,19 @@ function displaySettings(samples) {
   const mode = $('stretch').value;
   state.contrastMode = mode;
   let window,
+    tone = null,
     gamma = mode === 'gamma' ? $('display-gamma').valueAsNumber : 1;
   if (mode === 'auto') {
-    const limits =
-      state.decoded.kind !== 'gray16' && videoPalette() === 'Original'
-        ? [0, 255]
-        : stretch(samples);
-    window = setDisplayLimits(limits);
+    const original = state.decoded.kind !== 'gray16' && videoPalette() === 'Original';
+    // only temperatures have a scale of degrees for the curve
+    if (state.contrastUnits === 'celsius' && !thermalWorkbench.plane)
+      tone = toneTable(samples, state.frame.thermalMetadata);
+    if (tone)
+      window = setDisplayLimits([
+        $('palette').value === 'GloryHot' ? tone.knee : tone.low,
+        tone.top,
+      ]);
+    else window = setDisplayLimits(original ? [0, 255] : stretch(samples));
   } else window = [$('stretch-low').valueAsNumber, $('stretch-high').valueAsNumber];
   const badWindow = !window.every(finite) || window[1] <= window[0];
   const badGamma = !finite(gamma) || gamma < 0.1 || gamma > 5;
@@ -1333,7 +1345,9 @@ function displaySettings(samples) {
     badWindow || badGamma
       ? (badWindow ? 'High must exceed Low. ' : 'Gamma must be between 0.1 and 5. ') +
         'Showing the last valid display settings.'
-      : 'Editing Low/High locks the window. Gamma > 1 darkens the background; < 1 brightens it. GloryHot colours values above Low; cooler values stay grayscale.';
+      : tone
+        ? toneNote(tone)
+        : 'Editing Low/High locks the window. Gamma > 1 darkens the background; < 1 brightens it. GloryHot colours values above Low; cooler values stay grayscale.';
   if (thermalWorkbench.plane)
     $('display-note').textContent =
       'Processed results use an automatic window in score units. Switch Compare to Original to adjust these display controls.';
@@ -1344,6 +1358,7 @@ function displaySettings(samples) {
     if (previous) {
       window = previous.window;
       gamma = previous.gamma;
+      if (previous.tone) tone = toneForCalibration(previous.tone, state.frame.thermalMetadata);
     } else {
       const raw = sampleRange(samples);
       window =
@@ -1352,13 +1367,24 @@ function displaySettings(samples) {
           : raw;
       gamma = 1;
     }
-  } else state.validDisplay = { window, gamma };
+  } else state.validDisplay = { window, gamma, tone };
   return {
     limits: stretch(samples, window, state.frame.thermalMetadata, {
       raw: state.contrastUnits !== 'celsius',
     }),
     gamma,
+    tone,
   };
+}
+// what the automatic colours of this frame show
+function toneNote(tone) {
+  const glory = $('palette').value === 'GloryHot',
+    start = `${glory ? 'Grey' : 'Lower part of the palette'}: the background`,
+    end = `${glory ? 'Colours' : 'Upper part'}: hotter than that`;
+  const [knee, top] = [tone.knee, tone.top].map((value) =>
+    Number(celsius(value, state.frame.thermalMetadata).toFixed(1)),
+  );
+  return `Auto. ${start} up to about ${knee} °C. ${end}, the top colour at about ${top} °C and above.`;
 }
 function renderImageSafely() {
   // a pending frame is drawn by presentFrame with its own result
