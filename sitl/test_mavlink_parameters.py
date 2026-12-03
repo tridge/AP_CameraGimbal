@@ -38,7 +38,7 @@ EXPECTED = {
     "SURV_PATTERN", "SURV_LENS", "SURV_OVERLAP", "SURV_FORE", "SURV_AFT", "SURV_SIDE", "SURV_BURST", "SURV_BURST_MS",
     "SURV_DWELL_MS", "SURV_SETTLE_MS", "SURV_ERROR_CD", "SURV_RATE_CD", "SURV_TERR_MS",
     "SURV_TERR_M", "SURV_TERR_TOL", "SURV_MIN_SPEED", "SURV_TURN_DEG", "SURV_AIM",
-    "LOG_DISARMED", "OSD_CROSS", "OSD_THERMAL_FOV", "OSD_RECORD",
+    "LOG_DISARMED", "LIDAR_ENABLE", "OSD_CROSS", "OSD_THERMAL_FOV", "OSD_RECORD",
     "PHOTO_SCOPE", "MOUNT_ORIENT", "UART_PROTOCOL", "THERMAL_PALETTE", "THERMAL_GAIN",
     "RAW_STREAM_FPS", "RAW_RECORD_FPS",
     "DET_ENABLE", "DET_GAP", "DET_ALLOW", "DET_RATE_HZ", "DET_CONFIRM_MS", "DET_LOST_MS", "DET_RADIUS_M", "DET_LOG",
@@ -237,7 +237,7 @@ def main():
                     for field in ("ROLL", "TILT", "PAN", "FOCAL", "ID"))
     if args.backend != "mt11":
         EXPECTED.difference_update({"REC_CODEC", "OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT",
-                                    "THERMAL_GAIN"})
+                                    "THERMAL_GAIN", "LIDAR_ENABLE"})
         EXPECTED.difference_update({name for name in EXPECTED if name.startswith("DET_")})
     repo = pathlib.Path(__file__).resolve().parents[1]
     build = (args.build or repo / "build" / ("sitl" if args.backend == "mt11" else "a8-sitl")).resolve()
