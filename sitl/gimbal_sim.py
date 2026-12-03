@@ -131,6 +131,7 @@ class Gimbal:
         self.commanded_rates = (0.0, 0.0)
         self.target = None
         self.mode = 0
+        self.laser = None       # None: a range is given whatever the laser state
         self.zoom = 1.0
         self.zoom_rate = 0.0
         self.sequence = 1
@@ -279,6 +280,8 @@ class Gimbal:
                            clamp(pitch, self.properties["gimbal_pitch_min"], self.properties["gimbal_pitch_max"]))
             reply = self.attitude()[:6]
         elif opcode == 0x15 and not payload:
+            if self.laser is False:
+                return None     # as the MT11: no range while the laser is off
             distance_dm = round(125 + 20 * math.sin((time.monotonic() - self.started) * 0.7))
             reply = struct.pack("<H", distance_dm)
         elif opcode == 0x17 and not payload:
@@ -290,6 +293,8 @@ class Gimbal:
         elif opcode == 0x19 and not payload:
             reply = bytes((self.mode,))
         elif opcode in (0x22, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x32, 0x3E, 0x71):
+            if opcode == 0x32 and payload and self.laser is not None:
+                self.laser = payload[0] != 0
             reply = b"\x01"
         if reply is None:
             return None
@@ -454,6 +459,8 @@ def parse_args():
     parser.add_argument("--backend", choices=tuple(TARGETS), default="mt11")
     parser.add_argument("--orientation", choices=("upright", "inverted"), default="upright")
     parser.add_argument("--no-version-reply", action="store_true", help="simulate unknown MCU firmware versions")
+    parser.add_argument("--laser-off", action="store_true",
+                        help="give no laser range until the laser is turned on, as the MT11 does")
     parser.add_argument("--ready-file", type=Path,
                         help="create this file after the UDP socket is bound")
     return parser.parse_args()
@@ -476,6 +483,8 @@ def main():
     bound_host, bound_port = sock.getsockname()
     gimbal = Gimbal(2 if args.orientation == "inverted" else 1, args.backend)
     gimbal.no_version_reply = args.no_version_reply
+    if args.laser_off:
+        gimbal.laser = False
     if args.ready_file is not None:
         args.ready_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = args.ready_file.with_name(
