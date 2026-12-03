@@ -26,7 +26,7 @@ from splat_model import view_values  # noqa: E402
 
 
 def thermal_rgb(temp, lut, lo, hi, bg=None, grey=False, gmin=None):
-    """Colour temperatures as the web viewer does. With bg (the auto range's knee): lo..bg linear over
+    """Colour temperatures. With bg (the auto range's knee): lo..bg linear over
     the bottom 70% of the palette, bg..hi log-compressed into the top 30%; otherwise linear lo..hi.
     grey (GloryHot): grey lo..bg and colours bg..hi on the log curve with bg, else grey gmin..lo."""
     if bg is not None:
@@ -299,7 +299,7 @@ def main():
                 lo_c, bg_c, hi_c = st['lo'].value, st['hi'].value, st['hi'].value
             grey = st['cmap'].value in GREY_BELOW
             if st['auto'].value:
-                # as the web viewer: 1%..99.5% over the bottom 70% of the palette, hotter up to the
+                # 1%..99.5% over the bottom 70% of the palette, hotter up to the
                 # peak log-compressed into the top 30%, so heat sources stand out instead of saturating
                 lo = lo_c
                 bg = max(bg_c, lo + 1)

@@ -134,8 +134,12 @@ Each viewer process takes about 600 MB of GPU memory; `--max-running` caps how m
 `viewer/` is a static web viewer that renders splats on the visitor's GPU with
 [Spark](https://sparkjs.dev/) (three.js, WebGL2), so the server only serves files. It shows
 thermal splats with the same temperature decoding and colormaps as `view_splat.py` (colormap,
-auto or fixed range, temperature under the pointer) and RGB splats in true colour. It renders
-only when the view changes, and caps the render size (lower while orbiting) so integrated
+auto or fixed range, temperature under the pointer) and RGB splats in true colour. Its auto range
+differs from `view_splat.py`'s: it gives the lower 60% of the palette to the view's background
+and the rest to a fixed log scale reaching the top colour 30 °C above the background.
+Starting at the median of samples up to 80 °C, it follows the histogram until the density
+falls away, rising at most 20 °C from the median and never above 80 °C. It renders only
+when the view changes, and caps the render size (lower while orbiting) so integrated
 GPUs cope. Live example: https://uav.tridgell.net/Splats/
 
 The build (`viewer/dist/`) is also a stand-alone viewer page, `index.html`, that opens a splat
