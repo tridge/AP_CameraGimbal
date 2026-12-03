@@ -1,6 +1,6 @@
 /** Picture-in-picture: the raw thermal frame that goes with the video frame on screen. */
 import { FrameDecoder } from '../media/native-decoder.js';
-import { colorize, stretch } from '../domain/thermal.js';
+import { calibration, colorize, stretch, toneTable } from '../domain/thermal.js';
 
 export const STALE_SECONDS = 1;
 
@@ -123,7 +123,9 @@ export class InsetView {
     }
   }
   draw(frame, decoded) {
-    const rgba = colorize(decoded.data, this.palette, stretch(decoded.data, null, null)),
+    const metadata = frame.thermalMetadata,
+      tone = calibration(metadata) ? toneTable(decoded.data, metadata) : null,
+      rgba = colorize(decoded.data, this.palette, tone ? null : stretch(decoded.data), { tone }),
       image = new OffscreenCanvas(decoded.width, decoded.height);
     image.getContext('2d').putImageData(new ImageData(rgba, decoded.width, decoded.height), 0, 0);
     const canvas = this.canvas,

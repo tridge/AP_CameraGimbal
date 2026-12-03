@@ -64,12 +64,20 @@ test('rapid next requests advance while invalid Celsius edits retain the last va
   await start(page);
   await openFile(page, fixture('thermal.mkv'), { kind: 'gray16' });
   await waitIndexed(page);
-  await page.locator('#stretch').selectOption('fixed');
-  await page.locator('#stretch-high').fill('-10');
+  const rendered = (x) =>
+    page.evaluate(
+      (x) => window.fireViewer.state.image.getContext('2d').getImageData(x, 100, 1, 1).data[0],
+      x,
+    );
+  const auto = await rendered(100);
+  const sameTemperature = await rendered(196);
+  const high = await page.locator('#stretch-high').inputValue();
+  await page.locator('#stretch-high').fill('');
   await page.locator('#stretch-high').press('Tab');
   await expect(page.locator('#display-note')).toContainText('last valid display settings');
   await expect(page.locator('#stretch-high')).toHaveAttribute('aria-invalid', 'true');
   await expect(page.locator('#stretch')).toHaveValue('fixed');
+  expect(await rendered(100)).toBe(auto);
   // Synchronous real control events guarantee these requests overlap a decode.
   await page.locator('#next').evaluate((button) => {
     button.click();
@@ -91,7 +99,11 @@ test('rapid next requests advance while invalid Celsius edits retain the last va
   expect(await page.evaluate(() => window.fireViewer.state.decoded.data[30 * 640 + 20])).toBe(
     17606 + 3 * 64,
   );
-  await expect(page.locator('#stretch-high')).toHaveValue('-10');
+  await expect(page.locator('#stretch-high')).toHaveValue('');
+  // Frame 4 is 192 counts warmer, equivalent to moving 96 pixels right in frame 1.
+  expect(await rendered(100)).toBe(sameTemperature);
+  await page.locator('#stretch-high').fill(high);
+  expect(await rendered(100)).not.toBe(sameTemperature);
   await page.locator('#stretch-high').fill('50');
   await expect(page.locator('#stretch-high')).toHaveAttribute('aria-invalid', 'false');
 });
