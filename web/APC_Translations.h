@@ -176,6 +176,7 @@ enum string_id {
     S_P_MAVLINK_UDP,
     S_H_MAVLINK_UDP,
     S_P_LOG_DISARMED, S_H_LOG_DISARMED,
+    S_P_LIDAR, S_H_LIDAR,
     S_P_OSD_CROSS, S_H_OSD_CROSS, S_P_OSD_RECORD, S_H_OSD_RECORD, S_P_OSD_THERMAL_FOV, S_H_OSD_THERMAL_FOV,
     S_P_TRACK_METHOD, S_H_TRACK_METHOD, S_OPT_TRACK_ANGLE, S_OPT_TRACK_RATE,
     S_RESTART_REQUIRED,
@@ -999,6 +1000,8 @@ static constexpr Translations translations = [] {
     result[S_H_OSD_RECORD] = {"Include enabled overlays in recordings. Disabled keeps recordings clean while live video still shows overlays. Applies immediately.", "在录像中包含已启用的叠加图形。禁用时仅在实时视频中显示。立即生效。", "有効なオーバーレイを録画に含めます。無効の場合もライブ映像には表示されます。即時適用。"};
     result[S_P_OSD_THERMAL_FOV] = {"Thermal FOV box in RGB", "RGB 中的热成像视场框", "RGB 映像の熱画像視野枠"};
     result[S_H_OSD_THERMAL_FOV] = {"Dashed thermal field-of-view box in RGB video; follows RGB zoom. Recording overlays are controlled separately. Assumes aligned lenses; nearby objects may differ due to parallax. Applies immediately.", "RGB 视频中的热成像虚线视场框，随变焦变化。录像叠加图形可单独控制。假设镜头对齐，近距离存在视差。立即生效。", "RGB 映像にズーム連動の熱画像視野枠を表示。録画への表示は別途設定できます。光軸一致を仮定し近距離では視差があります。即時適用。"};
+    result[S_P_LIDAR] = {"Lidar", "激光测距", "LiDAR"};
+    result[S_H_LIDAR] = {"When the laser rangefinder is on. Its range is logged and sent over MAVLink as DISTANCE_SENSOR. Applies on Save.", "激光测距仪的开启时机。距离会记录到日志并通过 MAVLink DISTANCE_SENSOR 发送，保存后生效。", "レーザー距離計をオンにする条件。距離はログに記録し、MAVLink の DISTANCE_SENSOR で送信します。保存時に反映します。"};
     result[S_P_TRACK_METHOD] = {"Tracking control method", "跟踪控制方式", "追尾制御方式"};
     result[S_H_TRACK_METHOD] = {"Angle sends absolute positions. Rate follows predicted target motion with pointing-error correction. Applies to geographic ROI tracking; changes apply when saved.", "角度模式发送绝对位置；速率模式结合预测运动与指向误差修正。用于地理 ROI 跟踪，保存后生效。", "角度は絶対位置、速度は予測運動と指向誤差補正で制御します。地理 ROI 追尾に使用し、保存時に反映します。"};
     result[S_OPT_TRACK_ANGLE] = {"Angle", "角度", "角度"};

@@ -752,6 +752,7 @@ try:
         "osd_recording": "true",
         "osd_thermal_fov": "true",
         "log_disarmed": "false",
+        "lidar_enable": "when_armed",
         "thermal_palette": "white_hot",
         "thermal_gain": "low",
         "raw_stream_fps": "8",
