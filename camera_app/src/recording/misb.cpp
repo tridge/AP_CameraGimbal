@@ -105,6 +105,9 @@ size_t ca_misb_klv(const ca_metadata *m, const timespec *utc,
         if (width && height)
             set.unsigned_angle(17, 2*atan(tan(m->hfov_deg/degrees/2)*height/width)*degrees, 180, 2);
     }
+    // Tag 21, slant range: uint32 over 0..5,000,000 m
+    if (m->have_lidar && std::isfinite(m->lidar_range_m) && m->lidar_range_m > 0)
+        set.item(21, uint64_t(std::llround(double(m->lidar_range_m) / 5000000.0 * 4294967295.0)), 4);
     if (vehicle && m->have_gimbal_attitude &&
         attitude(m->gimbal_roll_rad,m->gimbal_pitch_rad,m->gimbal_yaw_rad)) {
         double platform[3][3], camera[3][3], relative[3][3]{};

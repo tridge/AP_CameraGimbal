@@ -161,7 +161,7 @@ static void upload_periodic(struct ca_mavlink_server *server, uint64_t now)
     server->upload_tick_ms = now ? now : 1U;
     const bool starting = now - server->upload_started_ms < server->upload_holdoff_ms;
     const bool armed = starting || (server->have_vehicle_armed &&
-                       (server->vehicle_armed || now - server->vehicle_heartbeat_ms > 5000U));
+                       (server->vehicle_armed || now - server->vehicle_heartbeat_ms > VEHICLE_HEARTBEAT_TIMEOUT_MS));
     upload_configure(server);
     // The web page's "Upload now" button creates this file. Checked four times a second.
     if (now - server->upload_trigger_ms >= 250U) {

@@ -33,6 +33,8 @@ static struct {
     float gimbal_yaw_rad;
     float gimbal_yaw_rate_rad_s;
     float gimbal_pitch_rate_rad_s;
+    uint64_t lidar_ms;
+    float lidar_range_m;
     float zoom;
 } state = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
@@ -127,6 +129,16 @@ void ca_metadata_set_zoom(float zoom)
     pthread_mutex_unlock(&state.lock);
 }
 
+void ca_metadata_set_lidar(float range_m, uint64_t timestamp_ms)
+{
+    pthread_mutex_lock(&state.lock);
+    state.lidar_ms = range_m > 0.0f ? timestamp_ms : 0U;
+    state.lidar_range_m = range_m;
+    pthread_mutex_unlock(&state.lock);
+}
+
+#define LIDAR_MAX_AGE_MS 1000U
+
 static bool fresh(uint64_t now, uint64_t updated)
 {
     return updated != 0U && now - updated <= CA_METADATA_MAX_AGE_MS;
@@ -156,6 +168,7 @@ void ca_metadata_snapshot(struct ca_metadata *snapshot)
     }
     snapshot->have_vehicle_attitude = fresh(now, state.vehicle_attitude_ms);
     if (snapshot->have_vehicle_attitude) {
+        snapshot->vehicle_attitude_timestamp_ms = state.vehicle_attitude_ms;
         snapshot->vehicle_attitude_age_ms = (unsigned)(now - state.vehicle_attitude_ms);
         snapshot->vehicle_roll_rad = state.vehicle_roll_rad;
         snapshot->vehicle_pitch_rad = state.vehicle_pitch_rad;
@@ -164,12 +177,19 @@ void ca_metadata_snapshot(struct ca_metadata *snapshot)
     }
     snapshot->have_gimbal_attitude = fresh(now, state.gimbal_attitude_ms);
     if (snapshot->have_gimbal_attitude) {
+        snapshot->gimbal_attitude_timestamp_ms = state.gimbal_attitude_ms - 1U;
         snapshot->gimbal_attitude_age_ms = (unsigned)(now - state.gimbal_attitude_ms);
         snapshot->gimbal_roll_rad = state.gimbal_roll_rad;
         snapshot->gimbal_pitch_rad = state.gimbal_pitch_rad;
         snapshot->gimbal_yaw_rad = state.gimbal_yaw_rad;
         snapshot->gimbal_yaw_rate_rad_s = state.gimbal_yaw_rate_rad_s;
         snapshot->gimbal_pitch_rate_rad_s = state.gimbal_pitch_rate_rad_s;
+    }
+    // the MCU samples about every 0.7 s: older than a second is no longer this view
+    snapshot->have_lidar = state.lidar_ms != 0U && now >= state.lidar_ms && now - state.lidar_ms <= LIDAR_MAX_AGE_MS;
+    if (snapshot->have_lidar) {
+        snapshot->lidar_age_ms = (unsigned)(now - state.lidar_ms);
+        snapshot->lidar_range_m = state.lidar_range_m;
     }
     snapshot->zoom = state.zoom;
     pthread_mutex_unlock(&state.lock);
@@ -263,6 +283,10 @@ bool ca_metadata_at(uint64_t when, ca_metadata *out, ca_metadata_interval *inter
                 0 : out->gimbal_attitude_age_ms+gap_ms;
     }
     if(out->have_velocity) out->velocity_age_ms+=gap_ms;
+    if(out->have_lidar) {
+        out->lidar_age_ms+=gap_ms;
+        out->have_lidar=out->lidar_age_ms<=LIDAR_MAX_AGE_MS;
+    }
     pthread_mutex_unlock(&history.lock);
     return true;
 }

@@ -67,6 +67,7 @@ static const struct fmt_record formats[] = {
     FMT(CA_LOG_POS,ca_log_pos,"POS","QILLfffffBB","TimeUS,BootMS,Lat,Lng,Alt,RelAlt,VN,VE,VD,SS,SC"),
     FMT(CA_LOG_ATT,ca_log_att,"ATT","QIBffffffBB","TimeUS,TBoot,Src,Roll,Pitch,Yaw,RollRate,PitchRate,YawRate,SS,SC"),
     FMT(CA_LOG_GIMB,ca_log_gimb,"GIMB","QQffffff","TimeUS,SampleUS,Roll,Pitch,Yaw,RollRate,PitchRate,YawRate"),
+    FMT(CA_LOG_LIDR,ca_log_lidr,"LIDR","QfB","TimeUS,Range,En"),
     FMT(CA_LOG_TRKF,ca_log_trkf,"TRKF","QQBfffffffff","TimeUS,FrameMS,St,Q,PE,YE,PF,YF,Roll,Pitch,Yaw,FOV"),
     FMT(CA_LOG_TFRA,ca_log_tfra,"TFRA","QQQ","TimeUS,PTS,SdkPTS"),
     FMT(CA_LOG_TDET,ca_log_tdet,"TDET","QQBBHIfIIfffI","TimeUS,FrameUS,Flg,Pos,Gap,Hot,Thr,Mask,Win,X,Y,Peak,ScanUS"),
@@ -189,6 +190,10 @@ void ca_binlog_feedback(const struct ca_gimbal_attitude *a)
     CA_BINLOG(CA_LOG_GIMB,ca_log_gimb,.sample_us=a->timestamp_ms*1000U,
         .roll=a->roll_rad*deg,.pitch=a->pitch_rad*deg,.yaw=a->yaw_rad*deg,
         .rollrate=a->roll_rate_rad_s*deg,.pitchrate=a->pitch_rate_rad_s*deg,.yawrate=a->yaw_rate_rad_s*deg);
+}
+void ca_binlog_lidar(float range_m, bool enabled)
+{
+    CA_BINLOG(CA_LOG_LIDR,ca_log_lidr,.range=range_m,.enabled=enabled);
 }
 void ca_binlog_vendor(uint8_t opcode, const uint8_t *payload, uint16_t length)
 {

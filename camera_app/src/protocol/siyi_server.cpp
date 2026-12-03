@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "camera_app/siyi_server.h"
+#include "apcam/target.h"
 
 #include "camera_app/external_uart.h"
 #include "camera_app/binlog.h"
@@ -65,6 +66,7 @@ struct tcp_client {
 struct pending_route {
     bool used;
     uint8_t opcode;
+    uint16_t sequence;
     struct route route;
     uint64_t order;
     uint64_t deadline_ms;
@@ -86,6 +88,10 @@ struct ca_siyi_server {
     bool active_emitted;
     struct route last[256];
     bool have_last[256];
+#if APCAM_HAVE_LIDAR
+    struct route range_stream[CA_SIYI_PENDING];
+    unsigned next_range_slot;
+#endif
     struct route last_udp;
     bool have_last_udp;
     struct pending_route pending[CA_SIYI_PENDING];
@@ -341,13 +347,50 @@ static void purge_pending(struct ca_siyi_server *server, uint64_t now)
     }
 }
 
-static void add_pending(struct ca_siyi_server *server, uint8_t opcode,
+#if APCAM_HAVE_LIDAR
+static bool same_route(const struct route &a, const struct route &b)
+{
+    if (a.kind != b.kind) return false;
+    if (a.kind == ROUTE_TCP) return a.slot == b.slot && a.generation == b.generation;
+    if (a.kind == ROUTE_UDP) return a.address_length == b.address_length &&
+        memcmp(&a.address, &b.address, a.address_length) == 0;
+    return a.kind == ROUTE_UART;
+}
+
+static void set_range_stream(ca_siyi_server *server, const struct route &route, bool enable)
+{
+    unsigned slot = server->next_range_slot;
+    for (unsigned i = 0; i < CA_SIYI_PENDING; i++) {
+        if (same_route(server->range_stream[i], route)) {
+            if (!enable) server->range_stream[i] = {};
+            return;
+        }
+        if (!route_valid(server, &server->range_stream[i])) slot = i;
+    }
+    if (enable) {
+        server->range_stream[slot] = route;
+        server->next_range_slot = (slot + 1U) % CA_SIYI_PENDING;
+    }
+}
+#endif
+
+static void add_pending(struct ca_siyi_server *server, const ca_siyi_packet &packet,
                         const struct route *route)
 {
     unsigned selected = CA_SIYI_PENDING;
     uint64_t oldest = UINT64_MAX;
     uint64_t now = monotonic_ms();
     purge_pending(server, now);
+#if APCAM_HAVE_LIDAR
+    if (packet.opcode == 0x15U) {
+        for (auto &pending : server->pending) {
+            if (pending.used && pending.opcode == packet.opcode && same_route(pending.route, *route)) {
+                pending.used = false;
+                break;
+            }
+        }
+    }
+#endif
     for (unsigned i = 0; i < CA_SIYI_PENDING; i++) {
         if (!server->pending[i].used) {
             selected = i;
@@ -360,15 +403,15 @@ static void add_pending(struct ca_siyi_server *server, uint8_t opcode,
     }
     server->pending[selected] = (struct pending_route) {
         .used = true,
-        .opcode = opcode,
+        .opcode = packet.opcode,
+        .sequence = packet.sequence,
         .route = *route,
         .order = ++server->pending_order,
         .deadline_ms = now + CA_SIYI_PENDING_MS,
     };
 }
 
-static bool take_pending(struct ca_siyi_server *server, uint8_t opcode,
-                         struct route *route)
+static pending_route *take_pending(struct ca_siyi_server *server, uint8_t opcode)
 {
     unsigned selected = CA_SIYI_PENDING;
     uint64_t oldest = UINT64_MAX;
@@ -381,18 +424,22 @@ static bool take_pending(struct ca_siyi_server *server, uint8_t opcode,
             selected = i;
         }
     }
-    if (selected == CA_SIYI_PENDING) return false;
-    *route = server->pending[selected].route;
+    if (selected == CA_SIYI_PENDING) return nullptr;
     server->pending[selected].used = false;
-    return true;
+    return &server->pending[selected];
 }
 
 static void broadcast_unmatched(struct ca_siyi_server *server,
                                 const uint8_t *packet, size_t length)
 {
     for (unsigned i = 0; i < CA_SIYI_TCP_CLIENTS; i++) {
-        if (server->clients[i].fd >= 0 &&
-            queue_client(server, i, packet, length) < 0) {
+        const tcp_client &client = server->clients[i];
+        if (client.fd < 0) continue;
+        const struct route route = {
+            .kind = ROUTE_TCP, .address = {}, .address_length = 0,
+            .slot = i, .generation = client.generation,
+        };
+        if (send_route(server, &route, packet, length) < 0) {
             ca_log("SIYI TCP client %u reply failed: %s", i + 1U,
                    strerror(errno));
             close_client(server, i);
@@ -406,6 +453,18 @@ static void broadcast_unmatched(struct ca_siyi_server *server,
         const struct route route = {.kind = ROUTE_UART};
         if (send_route(server, &route, packet, length) < 0) {
             ca_log("SIYI UART unsolicited reply failed: %s", strerror(errno));
+        }
+    }
+}
+
+static void send_reply(struct ca_siyi_server *server, const struct route &route,
+                       const uint8_t *packet, size_t length)
+{
+    if (send_route(server, &route, packet, length) < 0) {
+        ca_log("SIYI routed reply failed: %s", strerror(errno));
+        if (route.kind == ROUTE_TCP &&
+            route.slot < CA_SIYI_TCP_CLIENTS) {
+            close_client(server, route.slot);
         }
     }
 }
@@ -425,7 +484,31 @@ void ca_siyi_server_emit(void *opaque, const uint8_t *packet, size_t length)
         have_route = true;
     } else if (ca_siyi_parse_one(packet, length, &parsed, &consumed) == 1 &&
                consumed == length) {
-        if (take_pending(server, parsed.opcode, &route)) {
+        pending_route *pending = take_pending(server, parsed.opcode);
+#if APCAM_HAVE_LIDAR
+        if (parsed.opcode == 0x15U && parsed.payload_length >= 2U) {
+            bool replied[CA_SIYI_PENDING] = {};
+            while (pending) {
+                uint8_t reply[CA_SIYI_MAX_PACKET];
+                size_t bytes = ca_siyi_build(reply, sizeof(reply), parsed.control, pending->sequence,
+                                             parsed.opcode, parsed.payload, parsed.payload_length);
+                for (unsigned i = 0; i < CA_SIYI_PENDING; i++) {
+                    if (same_route(server->range_stream[i], pending->route)) replied[i] = true;
+                }
+                send_reply(server, pending->route, reply, bytes);
+                pending = take_pending(server, parsed.opcode);
+            }
+            for (unsigned slot = 0; slot < CA_SIYI_PENDING; slot++) {
+                const auto &subscriber = server->range_stream[slot];
+                if (!replied[slot] && route_valid(server, &subscriber))
+                    send_reply(server, subscriber, packet, length);
+            }
+            return;
+        }
+        if (!pending && (parsed.opcode == 0x15U || parsed.opcode == 0x32U)) return;
+#endif
+        if (pending) {
+            route = pending->route;
             have_route = true;
         } else if (server->have_last[parsed.opcode] &&
                    route_valid(server, &server->last[parsed.opcode])) {
@@ -434,13 +517,7 @@ void ca_siyi_server_emit(void *opaque, const uint8_t *packet, size_t length)
         }
     }
     if (have_route) {
-        if (send_route(server, &route, packet, length) < 0) {
-            ca_log("SIYI routed reply failed: %s", strerror(errno));
-            if (route.kind == ROUTE_TCP &&
-                route.slot < CA_SIYI_TCP_CLIENTS) {
-                close_client(server, route.slot);
-            }
-        }
+        send_reply(server, route, packet, length);
         return;
     }
     broadcast_unmatched(server, packet, length);
@@ -477,7 +554,12 @@ static int dispatch_packet(struct ca_siyi_server *server,
     int result = request(opaque, packet, length);
     bool emitted = server->active_emitted;
     server->active_valid = false;
-    if (!emitted) add_pending(server, parsed.opcode, route);
+#if APCAM_HAVE_LIDAR
+    if (result == 0 && parsed.opcode == 0x25U && parsed.payload_length == 2U && parsed.payload[0] == 2U) {
+        set_range_stream(server, *route, parsed.payload[1] != 0U);
+    }
+#endif
+    if (!emitted && result == 0) add_pending(server, parsed, route);
     return result;
 }
 

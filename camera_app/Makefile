@@ -869,7 +869,7 @@ test: tests/test_misb survey-test rpi_libcam_caddx-test timezone-test system-sta
 	./$(STILL_TEST_TARGET)
 	./$(AUTOFOCUS_TEST_TARGET)
 	./$(MT11_IMX586_TEST_TARGET)
-	python3 tests/test_integration.py ./$(HOST_TARGET)
+	$(PYTHON) tests/test_integration.py ./$(HOST_TARGET)
 	python3 tests/test_a8_attitude.py ./$(A8_HOST_TARGET)
 	python3 tests/test_rpi_video_uri.py ./$(RPI_HOST_TARGET)
 	python3 tests/test_rpi_rate_tracking.py ./$(RPI_HOST_TARGET)

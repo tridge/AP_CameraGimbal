@@ -27,18 +27,24 @@ struct ca_metadata {
     float vn_m_s, ve_m_s, vd_m_s;
     bool have_vehicle_attitude;
     unsigned vehicle_attitude_age_ms;
+    uint64_t vehicle_attitude_timestamp_ms;
     float vehicle_roll_rad;
     float vehicle_pitch_rad;
     float vehicle_yaw_rad;
     float vehicle_yaw_rate_rad_s;
     bool have_gimbal_attitude;
     unsigned gimbal_attitude_age_ms;
+    uint64_t gimbal_attitude_timestamp_ms;
     /* yaw in the vehicle frame */
     float gimbal_roll_rad;
     float gimbal_pitch_rad;
     float gimbal_yaw_rad;
     float gimbal_yaw_rate_rad_s;
     float gimbal_pitch_rate_rad_s;
+    /* laser range along the line of sight; absent when off or no return */
+    bool have_lidar;
+    unsigned lidar_age_ms;
+    float lidar_range_m;
     /* 0 when unknown */
     float zoom;
     /* Effective horizontal FOV after optical/digital zoom, degrees; 0 unknown.
@@ -65,6 +71,8 @@ void ca_metadata_set_gimbal_attitude_motion(float roll_rad, float pitch_rad,
                                             float yaw_rad, float yaw_rate_rad_s,
                                             uint64_t timestamp_ms);
 void ca_metadata_set_zoom(float zoom);
+/* A range of 0 or less clears it. */
+void ca_metadata_set_lidar(float range_m, uint64_t timestamp_ms);
 /* copies the current state; sources older than CA_METADATA_MAX_AGE_MS are
  * reported as absent */
 void ca_metadata_snapshot(struct ca_metadata *snapshot);

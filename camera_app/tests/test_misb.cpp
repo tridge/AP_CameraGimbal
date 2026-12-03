@@ -219,7 +219,7 @@ int main()
     auto packet=[&]() { size_t n=ca_misb_klv(&m,&utc,1920,1080,data,sizeof(data)); assert(n); return decode(data,n); };
     auto items=packet();
     assert(integer(items,2)==UINT64_C(1700000000123456));
-    for(unsigned tag:{5,6,7,13,14,15,16,17,18,19,20,90,91}) assert(!items.count(tag));
+    for(unsigned tag:{5,6,7,13,14,15,16,17,18,19,20,21,90,91}) assert(!items.count(tag));
     m.have_position=true; m.lat_e7=-353632610; m.lon_e7=1491652300;
     m.alt_amsl_m=620.25; m.alt_relative_m=9999;
     m.have_vehicle_attitude=m.have_gimbal_attitude=true;
@@ -230,6 +230,11 @@ int main()
     assert(fabs(unsigned_angle(items,15,19900)-900-620.25)<.16);
     assert(fabs(unsigned_angle(items,16,180)-88)<.002);
     assert(fabs(unsigned_angle(items,17,180)-57.021613)<.002);
+    assert(!items.count(21));
+    m.have_lidar=true; m.lidar_range_m=123.4f;
+    items=packet();
+    assert(fabs(integer(items,21)/4294967295.0*5000000-123.4)<.001);
+    m.have_lidar=false;
     // Level earth-stabilized camera on a banked platform: relative roll
     // compensates the bank, even though gimbal roll feedback reads zero.
     constexpr double rad=3.14159265358979323846/180;

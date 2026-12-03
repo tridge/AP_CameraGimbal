@@ -109,6 +109,11 @@ int main(void)
     m.hfov_deg = INFINITY;
     assert(ca_video_metadata_json(&m, &utc, 0, json, sizeof(json)) > 0U);
     assert(strstr(json, "\"hfov_deg\":null") != NULL);
+    assert(strstr(json, "\"lidar\"") == NULL);
+    m.have_lidar = true; m.lidar_range_m = 123.4f; m.lidar_age_ms = 40;
+    assert(ca_video_metadata_json(&m, &utc, 0, json, sizeof(json)) > 0U);
+    assert(strstr(json, "\"lidar\":{\"range_m\":123.4,\"age_ms\":40}") != NULL);
+    m.have_lidar = false;
     test_sei(CA_VIDEO_H264);
     test_sei(CA_VIDEO_H265);
     for (unsigned hevc = 0U; hevc < 2U; hevc++) {

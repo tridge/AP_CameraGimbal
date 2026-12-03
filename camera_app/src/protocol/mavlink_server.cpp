@@ -71,6 +71,7 @@
 #define CA_EVENT_CLIENT_BASE UINT64_C(0x100)
 #define CA_MAVLINK_UART_OUTPUT (MAVLINK_MAX_PACKET_LEN * 16U)
 #define VEHICLE_ATTITUDE_TIMEOUT_MS ca_yaw_history::hold_ms
+#define VEHICLE_HEARTBEAT_TIMEOUT_MS 5000U
 #define VEHICLE_POSITION_TIMEOUT_MS 1500U
 #define VEHICLE_PREDICTION_MS ca_yaw_history::prediction_ms
 #define TARGET_LOCATION_INTERVAL_MS 100U
@@ -163,6 +164,14 @@ struct ca_mavlink_server {
     uint64_t last_heartbeat_ms;
     uint64_t last_attitude_request_ms;
     uint64_t last_attitude_status_ms;
+#if APCAM_HAVE_LIDAR
+    uint8_t lidar_sends;          // remaining repeats of the laser state
+    bool lidar_on;
+    uint8_t lidar_mode;           // the setting the laser was last set for
+    uint64_t lidar_set_ms;
+    uint64_t lidar_request_ms;
+    uint64_t lidar_sample_ms;
+#endif
     uint64_t last_image_tracking_ms;
     uint32_t image_tracking_interval_ms;
     uint64_t last_telemetry_request_ms;
@@ -212,7 +221,7 @@ struct ca_mavlink_server {
     int logged_saved[128], logged_applied[128];
     float logged_camera[128];
     struct ca_log_mode logged_mode;
-    uint64_t vehicle_heartbeat_ms; /* for uploads */
+    uint64_t vehicle_heartbeat_ms;
 #if APCAM_HAVE_UPLOAD
     struct ca_uploader *uploader;
     char upload_ca_file[256], rclone_config[256], record_root[256];
@@ -3705,6 +3714,74 @@ static void update_zoom(struct ca_mavlink_server *server, uint64_t now)
     }
 }
 
+#if APCAM_HAVE_LIDAR
+static void update_lidar(struct ca_mavlink_server *server, uint64_t now)
+{
+    const bool on = server->settings.lidar == CA_LIDAR_ENABLED ||
+        (server->settings.lidar == CA_LIDAR_WHEN_ARMED && server->have_vehicle_armed &&
+         server->vehicle_armed && now - server->vehicle_heartbeat_ms <= VEHICLE_HEARTBEAT_TIMEOUT_MS);
+    if (ca_backend_take_lidar_override(server->backend)) server->lidar_sends = 0U;
+    // Sent at startup and on a change of the state or the setting: another
+    // client may then set the laser itself.
+    if (on != server->lidar_on || server->settings.lidar != server->lidar_mode || server->lidar_set_ms == 0U) {
+        if (on != server->lidar_on || server->lidar_set_ms == 0U) ca_binlog_message(on ? "Lidar on" : "Lidar off");
+        server->lidar_on = on;
+        server->lidar_mode = (uint8_t)server->settings.lidar;
+        server->lidar_sends = 3U; // repeated in case a UART frame is lost
+    }
+    if (server->lidar_sends != 0U && (server->lidar_set_ms == 0U || now - server->lidar_set_ms >= 50U)) {
+        server->lidar_set_ms = now;
+        if (ca_backend_set_lidar(server->backend, on) == 0) server->lidar_sends--;
+    }
+    struct ca_lidar_range range;
+    const bool have_range = ca_backend_lidar(server->backend, &range);
+    // the MCU sends the range about every 0.7 s whatever the request rate
+    if (on && now - server->lidar_request_ms >= 500U) {
+        server->lidar_request_ms = now;
+        (void)ca_backend_request_lidar(server->backend);
+    }
+    // a range is used whoever turned the laser on
+    if (!have_range || range.timestamp_ms == server->lidar_sample_ms) return;
+    server->lidar_sample_ms = range.timestamp_ms;
+    ca_metadata_set_lidar(range.range_m, range.timestamp_ms);
+    // DISTANCE_SENSOR cannot carry a longer range
+    const float range_cm = roundf(range.range_m * 100.0f);
+    if (monotonic_ms() - range.timestamp_ms > 250U ||
+        range_cm <= 0.0f || range_cm > APCAM_LIDAR_MAX_CM || !have_peer(server)) return;
+    mavlink_message_t message;
+    mavlink_distance_sensor_t sensor = {
+        .time_boot_ms = range.timestamp_ms >= server->started_ms ?
+            (uint32_t)(range.timestamp_ms - server->started_ms) : 0U,
+        .min_distance = APCAM_LIDAR_MIN_CM,
+        .max_distance = APCAM_LIDAR_MAX_CM,
+        .current_distance = (uint16_t)range_cm,
+        .type = MAV_DISTANCE_SENSOR_LASER,
+        .id = 0,
+        // along the camera boresight
+        .orientation = MAV_SENSOR_ROTATION_CUSTOM,
+        .covariance = UINT8_MAX,
+    };
+    // The boresight in the vehicle body frame: conj(vehicle) * camera. Left
+    // zero, which is "invalid", without both attitudes.
+    struct ca_metadata metadata;
+    if (ca_metadata_at(range.timestamp_ms, &metadata, nullptr) &&
+        metadata.have_gimbal_attitude && range.timestamp_ms - metadata.gimbal_attitude_timestamp_ms <= 250U &&
+        metadata.have_vehicle_attitude && range.timestamp_ms - metadata.vehicle_attitude_timestamp_ms <= 250U) {
+        float v[4], c[4];
+        euler_to_quaternion(metadata.vehicle_roll_rad, metadata.vehicle_pitch_rad, metadata.vehicle_yaw_rad, v);
+        euler_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
+                            metadata.vehicle_yaw_rad + metadata.gimbal_yaw_rad, c);
+        sensor.quaternion[0] = v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3];
+        sensor.quaternion[1] = v[0] * c[1] - v[1] * c[0] - v[2] * c[3] + v[3] * c[2];
+        sensor.quaternion[2] = v[0] * c[2] + v[1] * c[3] - v[2] * c[0] - v[3] * c[1];
+        sensor.quaternion[3] = v[0] * c[3] - v[1] * c[2] + v[2] * c[1] - v[3] * c[0];
+    }
+    (void)mavlink_msg_distance_sensor_encode_status(server->system_id,
+        server->camera_component_id, &server->encode_status, &message, &sensor);
+    broadcast_message(server, &message);
+}
+#endif
+
 void ca_mavlink_server_periodic(struct ca_mavlink_server *server)
 {
     if (server == NULL) return;
@@ -3758,6 +3835,23 @@ void ca_mavlink_server_periodic(struct ca_mavlink_server *server)
         send_ext_parameter(server, &list->route, list->next++);
         if (list->next >= ca_camera_param_count()) list->active = false;
     }
+    struct ca_gimbal_attitude attitude;
+    if (ca_backend_gimbal_attitude(server->backend, &attitude) &&
+        now >= attitude.timestamp_ms && now - attitude.timestamp_ms < 1000U) {
+        ca_metadata_set_gimbal_attitude_motion(attitude.roll_rad,
+                                               attitude.pitch_rad,
+                                               attitude.yaw_rad, attitude.yaw_rate_rad_s,
+                                               attitude.timestamp_ms);
+        if (have_peer(server) && now - server->last_attitude_status_ms >= 200U) {
+            mavlink_message_t message;
+            server->last_attitude_status_ms = now;
+            pack_gimbal_status(server, &message, &attitude);
+            broadcast_message(server, &message);
+        }
+    }
+#if APCAM_HAVE_LIDAR
+    update_lidar(server, monotonic_ms());
+#endif
     ca_metadata_record_sample(now);
     update_survey(server, now);
 #if APCAM_HAVE_RAW_THERMAL
@@ -3787,21 +3881,7 @@ void ca_mavlink_server_periodic(struct ca_mavlink_server *server)
         server->last_attitude_request_ms = now;
         (void)ca_backend_request_gimbal_attitude(server->backend);
     }
-    struct ca_gimbal_attitude attitude;
     ca_metadata_set_zoom(ca_media_zoom(server->media));
-    if (ca_backend_gimbal_attitude(server->backend, &attitude) &&
-        now >= attitude.timestamp_ms && now - attitude.timestamp_ms < 1000U) {
-        ca_metadata_set_gimbal_attitude_motion(attitude.roll_rad,
-                                               attitude.pitch_rad,
-                                               attitude.yaw_rad, attitude.yaw_rate_rad_s,
-                                               attitude.timestamp_ms);
-        if (have_peer(server) && now - server->last_attitude_status_ms >= 200U) {
-            mavlink_message_t message;
-            server->last_attitude_status_ms = now;
-            pack_gimbal_status(server, &message, &attitude);
-            broadcast_message(server, &message);
-        }
-    }
     upload_periodic(server, now);
 }
 

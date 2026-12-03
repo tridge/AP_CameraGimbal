@@ -57,6 +57,13 @@ private:
         {"while_armed", CA_AUTORECORD_WHILE_ARMED},
     };
 
+#if APCAM_HAVE_LIDAR
+    inline static constexpr ca_config_option lidar_options[] = {
+        {"disabled", CA_LIDAR_DISABLED}, {"enabled", CA_LIDAR_ENABLED},
+        {"when_armed", CA_LIDAR_WHEN_ARMED},
+    };
+#endif
+
     inline static constexpr ca_config_option orientation_options[] = {
 #if APCAM_TARGET != APCAM_TARGET_C11
         {"auto", CA_MOUNT_AUTO},
@@ -269,6 +276,10 @@ private:
 #undef CAL_FIELD
         {"logging", "disarmed", Kind::Bool, offsetof(struct ca_config, log_disarmed),
          sizeof(((struct ca_config *)0)->log_disarmed), NULL, 0U, 0, 0, "LOG_DISARMED"},
+#if APCAM_HAVE_LIDAR
+        {"lidar", "enable", Kind::Enum, offsetof(struct ca_config, lidar), sizeof(enum ca_lidar_mode),
+         lidar_options, sizeof(lidar_options) / sizeof(lidar_options[0]), 0, 0, "LIDAR_ENABLE"},
+#endif
         {"general", "timezone", Kind::Timezone,
          offsetof(struct ca_config, timezone),
          sizeof(((struct ca_config *)0)->timezone), NULL, 0U, 0, 0, NULL},
