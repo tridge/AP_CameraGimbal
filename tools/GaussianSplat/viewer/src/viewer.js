@@ -24,6 +24,7 @@ import {
   SplatMesh,
 } from '@sparkjsdev/spark';
 import { embeddedMeta } from './splat-meta.js';
+import { TONE, manualLow, toneCurve } from './tone.js';
 import {
   TERRAIN_CREDIT,
   Terrain,
@@ -317,6 +318,8 @@ async function main() {
   let toC = (v) => v;
   let home = null;
   let sceneLo = null; // the last auto range's low: GloryHot's grey floor in a manual range
+  const CURVE_N = 512; // levels of the auto range's curve
+  let curve = null;
   const greyBelow = (name) => name === 'gloryhot';
 
   // ceiling: Gaussians above it get opacity 0 (a plane edit, inverted: it acts above the plane);
@@ -1165,34 +1168,43 @@ async function main() {
     }
     lut.needsUpdate = true;
     post.material.uniforms.glory.value = greyBelow(name) ? 1 : 0;
-    applyRange(ui.auto.checked ? autoBg : null);
+    applyRange(ui.auto.checked ? autoTone : null);
   }
 
-  // bg > lo: the auto range's knee (lo..bg linear over the bottom 70% of the palette, bg..hi
-  // log-compressed into the top 30%, as drape_thermal.py); otherwise linear lo..hi
-  // GloryHot (grey below the colour range): grey lo..bg and colours bg..hi with the knee, else
-  // grey below lo and colours lo..hi
-  let autoBg = null;
-  function applyRange(bg = null) {
+  // tone: the auto range's curve (tone.js), the background in the lower part of the palette
+  // and degrees above it in the upper part; otherwise linear lo..hi
+  // GloryHot (grey below the colour range): grey for the background and colours above it
+  // with the curve, else grey below lo and colours lo..hi
+  let autoTone = null;
+  function applyRange(tone = null) {
+    if (tone) {
+      // Preserve the exact limits when switching to manual range.
+      ui.lo.value = manualLow(tone, post.material.uniforms.glory.value);
+      ui.hi.value = tone.topC;
+    }
     const lo = parseFloat(ui.lo.value);
     const hi = parseFloat(ui.hi.value);
     if (Number.isFinite(lo) && Number.isFinite(hi)) {
       const u = post.material.uniforms;
       u.lo.value = lo;
       u.hi.value = Math.max(hi, lo + 0.1);
-      const knee = bg !== null && bg > lo && bg < u.hi.value;
-      u.bg.value = knee ? bg : 0;
-      u.knee.value = knee ? 1 : 0;
+      u.tone.value = tone ? 1 : 0;
       u.gmin.value = sceneLo !== null && sceneLo < lo ? sceneLo : lo - 10;
-      const h = u.hi.value.toFixed(1);
-      if (u.glory.value && u.knee.value) {
-        ui.rangeinfo.textContent = `Grey ${lo.toFixed(1)} to ${bg.toFixed(1)} °C, colours hotter up to ${h} °C.`;
-      } else if (u.glory.value) {
-        ui.rangeinfo.textContent = `Grey below ${lo.toFixed(1)} °C, colours up to ${h} °C.`;
-      } else if (u.knee.value) {
+      if (tone) {
+        curve.image.data.set(tone.table);
+        curve.needsUpdate = true;
+        u.c0.value = tone.t0;
+        u.cspan.value = tone.span;
+        u.cknee.value = tone.kneeC;
+        const f = (v) => Number(v.toFixed(1));
         ui.rangeinfo.textContent =
-          `Colours: ${lo.toFixed(1)} to ${bg.toFixed(1)} °C over most of the scale, ` +
-          `hotter up to ${h} °C compressed into the top.`;
+          (u.glory.value ? 'Grey' : 'Lower part of the palette') +
+          `: the background up to about ${f(tone.kneeC)} °C. ` +
+          (u.glory.value ? 'Colours' : 'Upper part') +
+          `: hotter than that, the top colour at about ${f(tone.topC)} °C and above.`;
+      } else if (u.glory.value) {
+        ui.rangeinfo.textContent =
+          `Grey below ${lo.toFixed(1)} °C, colours up to ${u.hi.value.toFixed(1)} °C.`;
       } else {
         ui.rangeinfo.textContent = '';
       }
@@ -1226,9 +1238,8 @@ async function main() {
     return Math.min(Math.max((buf[i] + buf[i + 1] + buf[i + 2]) / 3, 0), 1);
   }
 
-  // auto range: low is the 1% of covered pixels (sampled), the knee their 99.5% and high the
-  // hottest covered pixel (all of them: a small hot source can fall between samples), so the
-  // heat sources get the top of the palette instead of saturating it
+  // auto range: the tone curve of the covered pixels (sampled) and the hottest of them (all
+  // of them: a small hot source can fall between samples)
   function autoRange() {
     const buf = readTarget(full, 0, 0, full.width, full.height);
     const temps = [];
@@ -1244,13 +1255,9 @@ async function main() {
     const peak = toC(Math.min(Math.max(vmax, 0), 1));
     ui.stats.textContent = `peak ${floatTarget ? '' : '≈ '}${peak.toFixed(1)} °C in view`;
     temps.sort((a, b) => a - b);
-    const lo = temps[Math.floor(0.01 * (temps.length - 1))];
-    const bg = Math.max(temps[Math.floor(0.995 * (temps.length - 1))], lo + 1);
-    ui.lo.value = lo.toFixed(1);
-    ui.hi.value = Math.max(peak, bg + 1).toFixed(1);
-    sceneLo = lo;
-    autoBg = bg;
-    applyRange(bg);
+    autoTone = toneCurve(temps, peak, CURVE_N);
+    sceneLo = autoTone.lowC;
+    applyRange(autoTone);
   }
 
   function setupThermal() {
@@ -1284,6 +1291,8 @@ async function main() {
     }
     lut = new THREE.DataTexture(new Uint8Array(256 * 4), 256, 1, THREE.RGBAFormat);
     lut.magFilter = lut.minFilter = THREE.LinearFilter;
+    curve = new THREE.DataTexture(new Uint8Array(CURVE_N), CURVE_N, 1, THREE.RedFormat);
+    curve.magFilter = curve.minFilter = THREE.LinearFilter;
     post = new THREE.Mesh(
       new THREE.PlaneGeometry(2, 2),
       new THREE.RawShaderMaterial({
@@ -1296,8 +1305,11 @@ async function main() {
           norm: { value: 1 },
           lo: { value: 0 },
           hi: { value: 1 },
-          bg: { value: 0 },
-          knee: { value: 0 },
+          curve: { value: curve },
+          tone: { value: 0 },
+          c0: { value: 0 },
+          cspan: { value: 1 },
+          cknee: { value: 0 },
           glory: { value: 0 },
           gmin: { value: 0 },
           op: { value: 1 },
@@ -1305,22 +1317,23 @@ async function main() {
         vertexShader: `in vec3 position; out vec2 uv;
           void main() { uv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
         fragmentShader: `precision highp float; uniform sampler2D src; uniform sampler2D lut;
-          uniform float t0, k, norm, lo, hi, bg, knee, glory, gmin, op; in vec2 uv; out vec4 colour;
+          uniform sampler2D curve;
+          uniform float t0, k, norm, lo, hi, tone, c0, cspan, cknee, glory, gmin, op; in vec2 uv; out vec4 colour;
           void main() {
             vec4 s = texture(src, uv);
             float v = clamp((s.r + s.g + s.b) / 3.0, 0.0, 1.0);
             float t = t0 + k * (exp(v * norm) - 1.0);
-            float x = knee > 0.5
-              ? (t <= bg ? 0.7 * (t - lo) / max(bg - lo, 0.1)
-                         : 0.7 + 0.3 * log(1.0 + (t - bg) / 8.0) / log(1.0 + max(hi - bg, 0.1) / 8.0))
+            float n = ${CURVE_N}.0;
+            float x = tone > 0.5
+              ? texture(curve, vec2((sqrt(clamp((t - c0) / cspan, 0.0, 1.0)) * (n - 1.0) + 0.5) / n, 0.5)).r
               : (t - lo) / max(hi - lo, 0.1);
             bool grey = false;
             float g = 0.0;
             if (glory > 0.5) {
-              if (knee > 0.5) {
-                grey = t <= bg;
-                g = (t - lo) / max(bg - lo, 0.1);
-                x = (x - 0.7) / 0.3;
+              if (tone > 0.5) {
+                grey = t <= cknee;
+                g = x / ${TONE.BG.toFixed(3)};
+                x = (x - ${TONE.BG.toFixed(3)}) / ${(1 - TONE.BG).toFixed(3)};
               } else {
                 grey = t <= lo;
                 g = (t - gmin) / max(lo - gmin, 0.1);
