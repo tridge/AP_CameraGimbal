@@ -5,6 +5,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import find_spec
 import io
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools' / 'GaussianSplat'))
+import apply_trim
 import extract_ts_frames
 import splat_common as sc
 import telemetry_trim as tt
@@ -87,6 +89,139 @@ class Geometry(unittest.TestCase):
         np.testing.assert_allclose(ci['roll'], [0.2, 0.8])
         errors = Rotation.from_rotvec(np.radians([[2, 0, 0]] * 40 + [[75, 0, 0]]))
         self.assertLess(np.degrees(tt.robust_mean(errors, np.ones(41)).as_rotvec()[0]), 2.04)
+
+
+class ApplyTrim(unittest.TestCase):
+    def doc(self):
+        K = [[1500.0, 0, 320], [0, 1500.0, 256], [0, 0, 1]]
+        return dict(hfov_deg=24.2, K=K, frames=[
+            dict(name='a', rotation=np.eye(3).tolist(), provenance=dict(optics_state='raw'))])
+
+    def cal(self, trim=None, scale=1.02):
+        if trim is None:
+            trim = dict(roll=1.004, tilt=-2.0, pan=4.0)
+        lens = dict(id=tt.lens_id('thermal', trim, scale), trim_deg=trim, focal_scale=scale, nominal_hfov_deg=24.2)
+        return dict(schema='apcg.calibration.v1', semantics='total', camera_model='MT11',
+                    lenses=dict(thermal=lens))
+
+    def test_apply(self):
+        doc = dict(self.doc(), nominal_hfov_deg=None)
+        self.assertIn('focal scale', apply_trim.apply(doc, self.cal(), 'thermal'))
+        frame = doc['frames'][0]
+        want = Rotation.from_rotvec(sc.trim_in_camera_basis([1.0, -2.0, 4.0]), degrees=True).as_matrix()
+        np.testing.assert_allclose(frame['rotation'], want, atol=1e-12)
+        self.assertEqual(frame['provenance']['applied_trim_cd'], [100, -200, 400])
+        self.assertEqual(frame['provenance']['applied_cal_id'], self.cal()['lenses']['thermal']['id'])
+        self.assertEqual(frame['provenance']['optics_state'], 'applied')
+        self.assertAlmostEqual(doc['K'][0][0], 1530.0)
+        self.assertEqual(doc['nominal_hfov_deg'], 24.2)
+        self.assertLess(doc['hfov_deg'], 24.2)
+        # a second pass, or frames from a calibrated camera, are left alone
+        before = json.dumps(doc)
+        self.assertIsNone(apply_trim.apply(doc, self.cal(), 'thermal'))
+        self.assertEqual(json.dumps(doc), before)
+
+    def test_recover_after_apply(self):
+        doc = self.doc()
+        frame = doc['frames'][0]
+        frame.update(index=0, utc_us=1000)
+        apply_trim.apply(doc, self.cal(), 'thermal')
+        meta = dict(telemetry=dict(utc_us=1000, vehicle_attitude=dict(age_ms=0)), optics=dict(state='raw'))
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(tt, 'read_mkv_metadata', return_value=[(0, None, meta)]), \
+                mock.patch.object(tt, 'camera_rotation', return_value=np.eye(3)):
+            work = Path(tmp)
+            path = work / 'frames.json'
+            path.write_text(json.dumps(doc))
+            supplement = {}
+            tt.recover_recording(Path('orbit.mkv'), [work], supplement)
+            self.assertEqual(supplement[work.name]['frames']['a']['optics_state'], 'applied')
+            frame['rotation'] = np.eye(3).tolist()
+            path.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, 'disagrees with prior orientation'):
+                tt.recover_recording(Path('orbit.mkv'), [work], {})
+
+    def test_calibration_from_another_zoom(self):
+        doc, cal = self.doc(), self.cal()
+        cal['lenses']['thermal']['nominal_hfov_deg'] = 12.0
+        apply_trim.apply(doc, cal, 'thermal')
+        expected = 2 * math.atan(math.tan(math.radians(24.2) / 2) / 1.02)
+        self.assertAlmostEqual(doc['hfov_deg'], math.degrees(expected))
+
+    def test_camera_quantisation(self):
+        # half away from zero, in centidegrees and 1e-4
+        cal = self.cal(dict(roll=0.125, tilt=-0.125, pan=0), 1.00005)
+        doc = self.doc()
+        doc['frames'].append(dict(name='b', rotation=None, provenance=dict(optics_state='raw')))
+        apply_trim.apply(doc, cal, 'thermal')
+        self.assertEqual(doc['frames'][0]['provenance']['applied_trim_cd'], [13, -13, 0])
+        self.assertAlmostEqual(doc['K'][0][0], 1500.0 * 1.0001)
+        self.assertIsNone(doc['frames'][1]['rotation'])
+
+    def test_missing_calibration_id(self):
+        for fields in ({}, {'id': None}):
+            cal = self.cal()
+            lens = cal['lenses']['thermal']
+            del lens['id']
+            lens.update(fields)
+            doc = self.doc()
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, 'id does not match'):
+                apply_trim.apply(doc, cal, 'thermal')
+            self.assertEqual(doc, self.doc())
+
+    def test_empty_frames(self):
+        with self.assertRaisesRegex(ValueError, 'no frames'):
+            apply_trim.apply(dict(self.doc(), frames=[]), self.cal(), 'thermal')
+
+    def test_only_raw_frames(self):
+        for state in ('unknown', 'applied'):
+            doc = self.doc()
+            doc['frames'].append(dict(name='b', rotation=np.eye(3).tolist(), provenance=dict(optics_state=state)))
+            with self.assertRaises(ValueError):
+                apply_trim.apply(doc, self.cal(), 'thermal')
+        doc = self.doc()
+        del doc['frames'][0]['provenance']
+        with self.assertRaises(ValueError):
+            apply_trim.apply(doc, self.cal(), 'thermal')
+
+    def test_identity_and_fitted_poses(self):
+        cal = self.cal(dict(roll=0, tilt=0, pan=0), 1.0)
+        doc = self.doc()
+        self.assertIn('identity', apply_trim.apply(doc, cal, 'thermal'))
+        self.assertEqual(doc['frames'][0]['provenance'], dict(optics_state='raw'))
+        with self.assertRaises(ValueError):
+            apply_trim.apply(dict(self.doc(), pose_source='transferred'), self.cal(), 'thermal')
+        cal = self.cal()
+        cal['lenses']['thermal']['trim_deg']['roll'] = 2.0  # edited after the fit
+        with self.assertRaises(ValueError):
+            apply_trim.apply(self.doc(), cal, 'thermal')
+
+    def test_malformed_calibration(self):
+        for change in (dict(focal_scale=1.10004), dict(focal_scale=0.89999), dict(trim_deg=dict(roll=10.004, tilt=0, pan=0)),
+                       dict(image=dict(width=320)),
+                       dict(focal_scale=None), dict(focal_scale=float('inf')), dict(trim_deg=dict(roll=1)),
+                       dict(trim_deg=dict(roll='x', tilt=0, pan=0))):
+            cal = self.cal()
+            cal['lenses']['thermal'].update(change)
+            with self.assertRaises(ValueError):
+                apply_trim.apply(self.doc(), cal, 'thermal')
+
+    def test_replaced_pose_drops_camera_trim(self):
+        optics = dict(state='applied', trim_cd=[100, 0, 0], cal_id=3)
+        kept = sc.thermal_provenance(dict(optics=optics))
+        self.assertEqual((kept['optics_state'], kept['applied_trim_cd']), ('applied', [100, 0, 0]))
+        rebuilt = sc.thermal_provenance(dict(optics=optics, gimbal_pose_source=dict(source='siat')))
+        self.assertEqual(rebuilt['optics_state'], 'unknown')
+        self.assertNotIn('applied_trim_cd', rebuilt)
+        self.assertNotIn('applied_cal_id', rebuilt)
+
+    def test_refused(self):
+        with self.assertRaises(ValueError):
+            apply_trim.apply(self.doc(), self.cal(), 'zoom')
+        with self.assertRaises(ValueError):
+            apply_trim.apply(dict(self.doc(), camera_model='ZT30'), self.cal(), 'thermal')
+        with self.assertRaises(ValueError):
+            apply_trim.apply(self.doc(), dict(self.cal(), semantics='residual'), 'thermal')
 
 
 def write_model(root):

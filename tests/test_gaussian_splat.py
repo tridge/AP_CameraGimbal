@@ -57,6 +57,66 @@ def brute_first_hit(c, a, local, terrain, max_range=5000.0, step=0.01):
     return t[np.argmax(below)] if below.any() else None
 
 
+class SpeedTest(unittest.TestCase):
+    def test_rejects_path_overrides(self):
+        from speed_test import run_variant
+        for tool, flag, abbrev in [('sfm', '--colmap-dir', '--col'), ('train', '--sparse', '--spar'),
+                                   ('train', '--out', '--ou')]:
+            for args in (flag + ' shared', flag + '=shared', abbrev + '=shared'):
+                with self.subTest(args=args), self.assertRaisesRegex(ValueError, f'"{tool}" cannot set {flag}'):
+                    run_variant({}, Path('.'), {'name': 'trial', tool: args}, Path('.'))
+
+    def test_prune_previous_variants(self):
+        import speed_test
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            viewer = base / 'viewer'
+            viewer.mkdir()
+            run = base / 'runs' / 'old'
+            run.mkdir(parents=True)
+            for name in ('splat.spz', 'meta.json'):
+                (run / name).touch()
+            plan = dict(data={'a': {}}, variants=[dict(data='a', name='old')])
+            with mock.patch.object(speed_test, 'VIEWER', viewer), \
+                    mock.patch.object(speed_test, 'finished', return_value=dict(hotspot=None)):
+                site = base / 'site'
+                site.mkdir()
+                (site / 'variants.json').write_text('{"variants": [')
+                speed_test.build_site(plan, base, base)
+                self.assertEqual(json.loads((site / 'variants.json').read_text())['variants'][0]['name'], 'old')
+                splats = base / 'site' / 'splats'
+                (splats / '.DS_Store').touch()
+                (splats / 'other').mkdir()
+                plan['variants'] = []
+                speed_test.build_site(plan, base, base)
+                self.assertEqual({p.name for p in splats.iterdir()}, {'.DS_Store', 'other'})
+
+
+class Sfm(unittest.TestCase):
+    def test_ba_iterations(self):
+        from sfm import parse_args
+        self.assertEqual(parse_args(['work']).ba_iterations, 50)
+        self.assertEqual(parse_args(['work', '--ba-iterations', '1']).ba_iterations, 1)
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            parse_args(['work', '--ba-iterations', '0'])
+        self.assertIn('--ba-iterations must be at least 1', err.getvalue())
+
+    def test_empty_cached_database(self):
+        import sfm
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / 'colmap').mkdir()
+            (work / 'colmap' / 'database.db').touch()
+            (work / 'frames.json').write_text(json.dumps(dict(frames=[], target_enu=[0]*3, K=np.eye(3).tolist())))
+            colmap = mock.Mock()
+            colmap.Database.open.return_value.read_all_cameras.return_value = []
+            with mock.patch.object(sys, 'argv', ['sfm.py', tmp]), mock.patch.dict(sys.modules, torch=mock.Mock()), \
+                    mock.patch.object(sfm, 'import_pycolmap', return_value=colmap), \
+                    mock.patch('sys.stderr', new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+                sfm.main()
+            self.assertRegex(err.getvalue(), '0 cameras.*--fresh')
+
+
 class CalibrationProvenance(unittest.TestCase):
     def test_klv_missing_and_reserved_angles(self):
         from extract_ts_frames import UAS_KEY, parse_klv
@@ -291,24 +351,34 @@ class Levelling(unittest.TestCase):
         raw = [pixels + drift for drift in (0, 6, 12)]
 
         def decode(path, indices):
-            return ((i, meta, raw[i]) for i in sorted(indices))
+            return ((i, metas[i], raw[i]) for i in sorted(indices))
 
+        # At 34 C, raw maxima select frames 1 and 2. Levelling adds frame 0
+        # and drops frame 2, whose hottest pixel is cooler relative to its scene.
+        raw[2] = np.minimum(raw[2], 71)
+        metas = [dict(meta, maximum_c=float(im.max()) * 0.5) for im in raw]
+        # Transit frames outside the target view affect only the hotspot search median.
+        transit = dict(telemetry, position=dict(pos, lat_e7=pos['lat_e7'] + 100000))
+        raw.extend([np.minimum(pixels + 8, 65)] * 4)
+        metas.extend([dict(meta, telemetry=transit, maximum_c=32.5)] * 4)
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             recording = work / 'orbit.mkv'
             recording.touch()
             argv = ['extract_frames.py', str(recording), tmp, '--lat', str(LAT0), '--lon', str(LON0),
-                    '--no-terrain', '--no-locate-hotspot', '--level']
+                    '--no-terrain', '--hotspot-min-c', '34', '--level']
             with mock.patch.object(sys, 'argv', argv), mock.patch.object(extract, 'decode_frames', decode), \
-                    mock.patch.object(extract, 'read_mkv_metadata', return_value=[(i, 0, meta) for i in range(3)]):
+                    mock.patch.object(extract, 'read_mkv_metadata', return_value=[(i, 0, m) for i, m in enumerate(metas)]), \
+                    mock.patch.object(extract, 'locate_hotspot', wraps=extract.locate_hotspot) as locate:
                 extract.main()
+            self.assertEqual(locate.call_args.args[-1], {0, 1})
             doc = json.loads((work / 'frames.json').read_text())
             self.assertEqual(len(doc['frames']), 3)
             for frame, shift in zip(doc['frames'], (3, 0, -3)):
                 self.assertAlmostEqual(frame['level_shift_c'], shift)
                 self.assertAlmostEqual(frame['temperature_offset_k'], 273.15 + shift)
                 self.assertAlmostEqual(frame['minimum_c'], 3)
-                self.assertAlmostEqual(frame['maximum_c'], 34.5)
+                self.assertAlmostEqual(frame['maximum_c'], metas[frame['index']]['maximum_c'] + shift)
                 stored = extract.cv2.imread(str(work / 'thermal' / frame['name']), extract.cv2.IMREAD_UNCHANGED)
                 np.testing.assert_array_equal(stored, raw[frame['index']])
 
