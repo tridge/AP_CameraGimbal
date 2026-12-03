@@ -202,10 +202,17 @@ def main():
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
     t0 = time.time()
-    if not db_path.exists():
-        params = [K[0, 0], K[0, 2], K[1, 2]] + {'SIMPLE_RADIAL': [0.0], 'RADIAL': [0.0, 0.0]}.get(args.camera_model, [])
-        if args.camera_model == 'PINHOLE':
-            params = [K[0, 0], K[1, 1], K[0, 2], K[1, 2]]
+    params = [K[0, 0], K[0, 2], K[1, 2]] + {'SIMPLE_RADIAL': [0.0], 'RADIAL': [0.0, 0.0]}.get(args.camera_model, [])
+    if args.camera_model == 'PINHOLE':
+        params = [K[0, 0], K[1, 1], K[0, 2], K[1, 2]]
+    if db_path.exists():
+        db = pycolmap.Database.open(str(db_path))
+        cameras = db.read_all_cameras()
+        db.close()
+        if len(cameras) != 1 or cameras[0].model.name != args.camera_model or not np.allclose(
+                cameras[0].params, params, rtol=0, atol=1e-6):
+            fatal('cached camera intrinsics differ from this run; rerun sfm.py with --fresh')
+    else:
         reader = pycolmap.ImageReaderOptions(camera_model=args.camera_model,
                                              camera_params=','.join('%.6f' % p for p in params))
         extraction = pycolmap.FeatureExtractionOptions()
