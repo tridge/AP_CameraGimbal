@@ -4,16 +4,16 @@ The camera can copy its photos and recordings to **your own Google Drive or
 Dropbox**. Nothing goes through anyone else's server: the camera sends the files
 straight to the service, with a key that only your account can give it.
 
-- [Google Drive](#google-drive): sign in from the camera's web page. It takes a
-  minute and needs nothing else.
-- [Dropbox](#dropbox): you make a small "app" in your own Dropbox account and get
-  a key for it with rclone. It takes about 10 minutes, once.
+You sign in once, from the camera's web page. It takes a minute and needs no
+account set-up or extra software:
+
+- [Google Drive](#google-drive)
+- [Dropbox](#dropbox)
 
 Then finish with [Set it up on the camera](#set-it-up-on-the-camera).
 
 > Google and Dropbox change their web pages from time to time. If a button is
-> named a little differently from the one below, look for the closest match. The
-> steps and the names of the things you create stay the same.
+> named a little differently from the one below, look for the closest match.
 
 ## Which cameras
 
@@ -42,22 +42,8 @@ You need:
   and you sign in as `admin`;
 - **the camera connected to the internet**, as it is for uploading, and its clock
   set (it is set from the flight controller or the network);
-- a phone or computer with a web browser and internet access. It does not have to
-  be the one showing the camera's page.
-
-For **Dropbox** you also need **rclone** on a computer. The camera does not use
-rclone. You run it once to get your key. Install it from <https://rclone.org/install/>
-(Windows: `winget install Rclone.Rclone`, macOS: `brew install rclone`,
-Linux: `sudo apt install rclone`). Check it works by running `rclone version`.
-
-Two things that go wrong again and again with Dropbox, so read them now:
-
-1. **Replace the capitals.** When these instructions show something like
-   `"CLIENT_ID"` or `"APP_KEY"`, you must put your own value there. Typing the
-   words themselves gives errors such as *"The OAuth client was not found"*.
-2. **Treat the secret and the token like passwords.** Do not post them or commit
-   them anywhere. If one leaks, remove access (see
-   [Removing access](#removing-access)) and make a new one.
+- a phone or computer with a web browser and internet access. For Google Drive
+  it does not have to be the one showing the camera's page.
 
 ---
 
@@ -88,74 +74,28 @@ step 5.
 
 ## Dropbox
 
-You will make: an **app** (an app key and an app secret) with the right
-**permissions**, and a **token**. The camera is only allowed to use one folder,
-`Apps/<your app name>`, in your Dropbox, and nothing else.
+1. Open the camera's web page and go to **Parameters**, then the **Cloud Upload**
+   tab.
+2. Set **Cloud service** to **Dropbox**.
+3. Click **Sign in with Dropbox**, then **Open Dropbox's sign-in page**. It opens
+   in a new tab.
+4. Sign in to Dropbox there. Dropbox asks whether **AP_CameraGimbal** may use a
+   folder of its own in your Dropbox. Click **Allow**.
+5. Dropbox shows a code. Copy it, go back to the camera's tab, paste it into
+   **Code from Dropbox**, and click **Finish signing in**.
+6. The camera's page says **Signed in to Dropbox**.
 
-### 1. Create the app
+You can also open Dropbox's page on a phone (copy the link from the camera's page)
+and type the code into the camera's page by hand.
 
-1. Go to <https://www.dropbox.com/developers/apps> (the **App Console**) and sign
-   in.
-2. Click **Create app**.
-3. Choose **Scoped access**.
-4. Choose **App folder**.
-5. Give it a name that no one else has used, for example
-   `AP_CameraGimbal-yourname`, and click **Create app**.
+A code works only once, and only for a few minutes. If Dropbox does not accept
+it, check you copied all of it, or click **Sign in with Dropbox** for a new one.
 
-<!-- screenshot: dropbox-01-create-app.png -->
+The camera can use only its own folder, **Apps/AP_CameraGimbal**, and nothing else
+in your Dropbox.
 
-### 2. Set the permissions (before you get the token)
-
-Do this **before** step 4. A token only has the permissions the app had when the
-token was made.
-
-1. Open the **Permissions** tab.
-2. Tick **`files.metadata.read`**.
-3. Tick **`files.content.write`**.
-4. Click **Submit** at the bottom of the page. Ticking the boxes alone does
-   nothing until you Submit. Dropbox confirms that the scopes were updated.
-
-<!-- screenshot: dropbox-02-permissions.png -->
-
-If you change permissions later, you must get a new token (step 4).
-
-### 3. Add the redirect address and copy the key
-
-1. Open the **Settings** tab.
-2. Under **OAuth 2**, find **Redirect URIs**, add `http://localhost:53682/` and
-   click **Add**. rclone listens on this address to receive the sign-in.
-3. Copy the **App key**, and click **Show** next to **App secret** and copy that
-   too.
-
-<!-- screenshot: dropbox-03-settings.png -->
-
-### 4. Get your token with rclone
-
-On your computer, run this with **your own app key and secret** in place of the
-capitals, keeping the quote marks:
-
-```sh
-rclone authorize "dropbox" "APP_KEY" "APP_SECRET"
-```
-
-1. Open the link rclone prints (`http://127.0.0.1:53682/auth…`) if your browser
-   does not open it.
-2. Sign in to Dropbox and click **Allow**.
-3. rclone prints a block like:
-
-   ```
-   Paste the following into your remote machine --->
-   {"access_token":"sl.u.…","token_type":"bearer","refresh_token":"…","expiry":"…"}
-   <---End paste
-   ```
-
-4. Copy the **single line** from `{` to `}`. This is your **token**. It must
-   contain `refresh_token`.
-
-Do not use the **Generate access token** button in the App Console. It makes a
-token that stops working after a few hours.
-
-Now go to [Set it up on the camera](#set-it-up-on-the-camera).
+Now go to [Set it up on the camera](#set-it-up-on-the-camera) and carry on from
+step 5.
 
 ---
 
@@ -163,21 +103,18 @@ Now go to [Set it up on the camera](#set-it-up-on-the-camera).
 
 1. Open the camera's web page and go to **Parameters**, then the **Cloud Upload**
    tab.
-2. Set **Cloud service** to Google Drive or Dropbox. The credentials for that
-   service appear underneath.
-3. Google Drive: sign in as in [Google Drive](#google-drive) above. Dropbox: fill
-   in **App key**, **App secret** and **Token**.
-4. Dropbox: click **Save credentials**. The line above the boxes changes to
-   "Credentials saved". The secret and token are never shown again.
+2. Set **Cloud service** to Google Drive or Dropbox. Its sign-in appears
+   underneath.
+3. Sign in, as in [Google Drive](#google-drive) or [Dropbox](#dropbox) above.
+4. The line under the service's name says "Signed in". The key is never shown.
 5. Set **Folder** to a name such as `AP_CameraGimbal`. The camera creates it. For
-   Dropbox it is inside your app's folder.
+   Dropbox it is inside **Apps/AP_CameraGimbal**.
 6. Choose **What to upload** and **After uploading**. Leave **After uploading** on
    *keep* the first time, so nothing on the camera is deleted until you have
    checked the files arrived.
 7. Set **Upload to cloud** to **Enabled**.
-8. **Click Save settings** at the bottom of the page. Signing in and **Save
-   credentials** store only the key. Cloud service, Folder and Upload to cloud are
-   saved by **Save settings**.
+8. **Click Save settings** at the bottom of the page. Signing in stores only the
+   key. Cloud service, Folder and Upload to cloud are saved by **Save settings**.
 9. Click **Upload now**.
 
 **Messages to your ground station.** The camera also sends short text messages to
@@ -201,8 +138,8 @@ or recording. It also waits until the camera's clock has been set.
 
 - Google Drive: the folder you named, in **My Drive**, with `photos` and
   `recordings` inside it.
-- Dropbox: **Apps**, then your app's name, then the folder you named, with `photos`
-  and `recordings` inside it. The `Apps` folder is at the top level of your
+- Dropbox: **Apps**, then **AP_CameraGimbal**, then the folder you named, with
+  `photos` and `recordings` inside it. The `Apps` folder is at the top level of your
   Dropbox.
 
 ---
@@ -214,19 +151,18 @@ The camera shows the reason after **Last error** on the Cloud Upload tab.
 | What you see | Why, and what to do |
 |---|---|
 | *Google refused the credentials: the token has expired or been revoked* | Access was removed in your Google account (or a key from an older set-up has expired). Click **Sign in with Google** again. |
-| *The camera cannot reach Google* when signing in | The camera has no internet connection, or cannot look up names (check its DNS server or gateway). It needs the same connection to upload. |
+| *The camera cannot reach Google* (or *Dropbox*) when signing in | The camera has no internet connection, or cannot look up names (check its DNS server or gateway). It needs the same connection to upload. |
 | *The camera's clock is not set* when signing in | A secure connection needs the date. Set the time on the **Status** page, or wait for the flight controller to set it. |
 | *Access was not allowed on Google's page* | Allow was not clicked. Click **Sign in with Google** for a new code and try again. |
-| *This firmware was built without a Google client ID* | The firmware was built without ArduPilot's Google client (see [For developers](#for-developers)). Use an official build. |
+| *This firmware was built without a Google client ID* (or *Dropbox app key*) | The firmware was built without ArduPilot's app (see [For developers](#for-developers)). Use an official build. |
 | I made the folder in Drive myself and the camera made another one | The camera can see only what it created, so it makes its own folder. Move the files across, or delete your folder. |
-| *The Dropbox app does not have the … permission* | Tick the named permission on the app's **Permissions** tab, click **Submit**, then run `rclone authorize` again and save the new token. |
-| `rclone authorize` fails for Dropbox with a redirect error | Add `http://localhost:53682/` under **Redirect URIs** on the app's Settings tab. |
-| Dropbox says the token is not valid or has no refresh token | You may have used **Generate access token**. Use `rclone authorize "dropbox"` instead. |
-| The Cloud Upload page says the credentials were not saved | The token must be one line starting with `{` and containing both `access_token` and `refresh_token`. Copy the whole line from rclone. |
-| I signed in (or saved the credentials) but nothing uploads | Signing in is not enough. Set **Cloud service** and **Upload to cloud** and click **Save settings**. Check that "Cloud service in use" names the service you want. |
+| *Dropbox did not accept that code* | Part of the code is missing, or it was already used or is too old. Copy it again, or click **Sign in with Dropbox** for a new one. |
+| *This sign-in has expired or was cancelled* (Dropbox) | The page waited more than half an hour, or **Cancel** was pressed. Click **Sign in with Dropbox** again. |
+| *Dropbox refused the credentials: the token has been revoked* | Access was removed in your Dropbox account. Click **Sign in with Dropbox** again. |
+| I signed in but nothing uploads | Signing in is not enough. Set **Cloud service** and **Upload to cloud** and click **Save settings**. Check that "Cloud service in use" names the service you want. |
 | Status says *Waiting for the clock to be set* | The camera's date and time are not set yet. They come from the flight controller or the network. |
 | Status says uploads are *disabled* with a reason | The reason says what is missing: the folder name, the credentials or the CA certificates file. |
-| I cannot find the files in Dropbox | Look in **Apps**, then your app's name. They are not in the top level of your Dropbox. |
+| I cannot find the files in Dropbox | Look in **Apps**, then **AP_CameraGimbal**. They are not in the top level of your Dropbox. |
 | I deleted the files in my Drive or Dropbox and they do not come back | The camera remembers what it uploaded and only sends new or changed files. To send everything again, change the **Folder** name (a new folder starts afresh), or delete the file `/etc/ap_cameragimbal/upload-cache-<service>.txt` on the camera. |
 | Nothing uploads while the vehicle is armed | That is by design. Uploads wait until the vehicle has disarmed. **Upload now** works even while armed. |
 | The recording in progress is not in the cloud | The file being recorded is sent when the recording ends. |
@@ -235,18 +171,20 @@ The camera shows the reason after **Last error** on the Cloud Upload tab.
 
 ## Removing access
 
-- On the camera: Cloud Upload tab, **Sign out** (Google Drive) or **Remove
-  credentials** (Dropbox). This deletes the saved key from the camera.
+- On the camera: Cloud Upload tab, **Sign out**. This deletes the saved key from
+  the camera.
 - Google: <https://myaccount.google.com/permissions>, choose **AP_CameraGimbal**,
   **Remove access**. Do this too if the camera is lost.
-- Dropbox: <https://www.dropbox.com/account/connected_apps>, choose your app,
-  **Disconnect**.
+- Dropbox: <https://www.dropbox.com/account/connected_apps>, choose
+  **AP_CameraGimbal**, **Disconnect**. Do this too if the camera is lost.
 
 ## How safe is this?
 
-- The camera can reach only what you allowed. With Dropbox that is one app
-  folder. With Google Drive it is the files and folders the camera made itself.
-- The key is stored on the camera in a file only the camera software can read. The web page never shows them again. On the ZR10 that file
+- The camera can reach only what you allowed. With Dropbox that is its own folder,
+  Apps/AP_CameraGimbal. With Google Drive it is the files and folders the camera
+  made itself.
+- The key is stored on the camera in a file only the camera software can read, and
+  the web page never shows it. On the ZR10 that file
   is on the SD card with the other settings, and a card has no file permissions,
   so anyone who holds the card can read it: keep the card safe, and if it is
   lost, revoke the app's access in your Google or Dropbox account.
@@ -261,15 +199,23 @@ The camera shows the reason after **Last error** on the Cloud Upload tab.
 
 ## For developers
 
-The camera signs in to Google with Google's sign-in for devices without a keyboard
-(the OAuth 2.0 device flow). It uses one OAuth client, owned by ArduPilot, for every
-camera: a **TVs and Limited Input devices** client in a Google Cloud project with the
-Google Drive API enabled, a published consent screen named AP_CameraGimbal, and the
-`https://www.googleapis.com/auth/drive.file` scope only. Its client ID and secret are in
-[`include/apcam/cloud_clients.h`](../include/apcam/cloud_clients.h). An installed program
-cannot keep a secret, so Google does not treat this one as a secret.
+The camera signs in as ArduPilot's apps, the same for every camera. Their keys are in
+[`include/apcam/cloud_clients.h`](../include/apcam/cloud_clients.h), and the sign-in is
+in [`web/APC_CloudSignIn.h`](../web/APC_CloudSignIn.h).
 
-To build with another client (your own, for testing), make one as above and pass it to
-the build: `make a8 GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=...`. A refresh token works
-only with the client that issued it, so the camera saves the client ID and secret with
-the token, and a camera keeps working with the client it signed in with.
+- **Google Drive** uses Google's sign-in for devices without a keyboard (the OAuth 2.0
+  device flow). The app is a **TVs and Limited Input devices** OAuth client in a Google
+  Cloud project with the Google Drive API enabled, a published consent screen named
+  AP_CameraGimbal, and the `https://www.googleapis.com/auth/drive.file` scope only. An
+  installed program cannot keep a secret, so Google does not treat its client secret as
+  one.
+- **Dropbox** uses an authorization code the user copies back, with PKCE and no redirect
+  address. The app is a Dropbox **Scoped access** app with **App folder** access, named
+  AP_CameraGimbal, with the `files.metadata.read` and `files.content.write` permissions.
+  PKCE needs only the app key; the app secret is never used. An app in development
+  status is limited to 500 users, so ArduPilot's app needs production status.
+
+To build with other apps (your own, for testing), make them as above and pass them to
+the build: `make a8 GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... DROPBOX_APP_KEY=...`.
+A refresh token works only with the app that issued it, so the camera saves the app's
+key with the token, and a camera keeps working with the app it signed in with.
