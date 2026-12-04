@@ -107,8 +107,9 @@ step 5.
    underneath.
 3. Sign in, as in [Google Drive](#google-drive) or [Dropbox](#dropbox) above.
 4. The line under the service's name says "Signed in". The key is never shown.
-5. Set **Folder** to a name such as `AP_CameraGimbal`. The camera creates it. For
-   Dropbox it is inside **Apps/AP_CameraGimbal**.
+5. Set **Folder** to a name for this camera, such as `Plane1` or `Survey-Camera`. The
+   camera creates it. For Dropbox it is inside **Apps/AP_CameraGimbal**, so `Plane1` ends
+   up at `Apps/AP_CameraGimbal/Plane1`.
 6. Choose **What to upload** and **After uploading**. Leave **After uploading** on
    *keep* the first time, so nothing on the camera is deleted until you have
    checked the files arrived.
@@ -214,6 +215,9 @@ in [`web/APC_CloudSignIn.h`](../web/APC_CloudSignIn.h).
   AP_CameraGimbal, with the `files.metadata.read` and `files.content.write` permissions.
   PKCE needs only the app key; the app secret is never used. An app in development
   status is limited to 500 users, so ArduPilot's app needs production status.
+
+Step-by-step instructions for registering the apps are in
+[cloud-upload-app-registration.md](cloud-upload-app-registration.md).
 
 To build with other apps (your own, for testing), make them as above and pass them to
 the build: `make a8 GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... DROPBOX_APP_KEY=...`.
