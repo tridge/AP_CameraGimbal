@@ -15,8 +15,9 @@ make a8 GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... DROPBOX_APP_KEY=...
 Dropbox, so a test app called `AP_CameraGimbal` would stop ArduPilot's account registering
 the real one. Name test apps with a suffix, such as `AP_CameraGimbal-test-<yourname>`
 (Dropbox apps cannot be renamed later, so choose carefully). Google's consent screen name
-is not unique, but the project ID is, so let Google generate it or add a suffix. With a test
-Dropbox app the camera's files are in `Apps/<your app name>`, not `Apps/AP_CameraGimbal`.
+is not unique, but the project ID is, so let Google generate it or add a suffix. The folder in the user's
+Dropbox is the app's name with the underscore removed, so the official app's folder is
+`Apps/APCameraGimbal`, and a test app's is `Apps/<your app name>` (with underscores removed).
 
 A refresh token works only with the app that issued it, so a camera that signed in with one
 app must sign in again after a build with another.

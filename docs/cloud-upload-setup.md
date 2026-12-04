@@ -91,7 +91,7 @@ and type the code into the camera's page by hand.
 A code works only once, and only for a few minutes. If Dropbox does not accept
 it, check you copied all of it, or click **Sign in with Dropbox** for a new one.
 
-The camera can use only its own folder, **Apps/AP_CameraGimbal**, and nothing else
+The camera can use only its own folder, **Apps/APCameraGimbal**, and nothing else
 in your Dropbox.
 
 Now go to [Set it up on the camera](#set-it-up-on-the-camera) and carry on from
@@ -108,8 +108,8 @@ step 5.
 3. Sign in, as in [Google Drive](#google-drive) or [Dropbox](#dropbox) above.
 4. The line under the service's name says "Signed in". The key is never shown.
 5. Set **Folder** to a name for this camera, such as `Plane1` or `Survey-Camera`. The
-   camera creates it. For Dropbox it is inside **Apps/AP_CameraGimbal**, so `Plane1` ends
-   up at `Apps/AP_CameraGimbal/Plane1`.
+   camera creates it. For Dropbox it is inside **Apps/APCameraGimbal**, so `Plane1` ends
+   up at `Apps/APCameraGimbal/Plane1`.
 6. Choose **What to upload** and **After uploading**. Leave **After uploading** on
    *keep* the first time, so nothing on the camera is deleted until you have
    checked the files arrived.
@@ -139,7 +139,7 @@ or recording. It also waits until the camera's clock has been set.
 
 - Google Drive: the folder you named, in **My Drive**, with `photos` and
   `recordings` inside it.
-- Dropbox: **Apps**, then **AP_CameraGimbal**, then the folder you named, with
+- Dropbox: **Apps**, then **APCameraGimbal**, then the folder you named, with
   `photos` and `recordings` inside it. The `Apps` folder is at the top level of your
   Dropbox.
 
@@ -163,7 +163,7 @@ The camera shows the reason after **Last error** on the Cloud Upload tab.
 | I signed in but nothing uploads | Signing in is not enough. Set **Cloud service** and **Upload to cloud** and click **Save settings**. Check that "Cloud service in use" names the service you want. |
 | Status says *Waiting for the clock to be set* | The camera's date and time are not set yet. They come from the flight controller or the network. |
 | Status says uploads are *disabled* with a reason | The reason says what is missing: the folder name, the credentials or the CA certificates file. |
-| I cannot find the files in Dropbox | Look in **Apps**, then **AP_CameraGimbal**. They are not in the top level of your Dropbox. |
+| I cannot find the files in Dropbox | Look in **Apps**, then **APCameraGimbal**. They are not in the top level of your Dropbox. |
 | I deleted the files in my Drive or Dropbox and they do not come back | The camera remembers what it uploaded and only sends new or changed files. To send everything again, change the **Folder** name (a new folder starts afresh), or delete the file `/etc/ap_cameragimbal/upload-cache-<service>.txt` on the camera. |
 | Nothing uploads while the vehicle is armed | That is by design. Uploads wait until the vehicle has disarmed. **Upload now** works even while armed. |
 | The recording in progress is not in the cloud | The file being recorded is sent when the recording ends. |
@@ -182,7 +182,7 @@ The camera shows the reason after **Last error** on the Cloud Upload tab.
 ## How safe is this?
 
 - The camera can reach only what you allowed. With Dropbox that is its own folder,
-  Apps/AP_CameraGimbal. With Google Drive it is the files and folders the camera
+  Apps/APCameraGimbal. With Google Drive it is the files and folders the camera
   made itself.
 - The key is stored on the camera in a file only the camera software can read, and
   the web page never shows it. On the ZR10 that file
