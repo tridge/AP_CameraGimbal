@@ -228,7 +228,7 @@ It covers signing in to Google Drive and Dropbox, and the mistakes people most o
 make. The credentials are stored in `/etc/ap_cameragimbal/rclone.conf`, readable
 only by root, and are never shown again. Google Drive access covers only the files
 and folders the camera created, and Dropbox access only the folder
-Apps/AP_CameraGimbal. Revoke access at <https://myaccount.google.com/permissions>
+Apps/APCameraGimbal. Revoke access at <https://myaccount.google.com/permissions>
 (Google) or <https://www.dropbox.com/account/connected_apps> (Dropbox).
 
 `after_upload` chooses what happens to a file once it is uploaded and checked:
