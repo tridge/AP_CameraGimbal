@@ -68,9 +68,49 @@ SITL_DEFINES := -DWEBROOT_PATH='"$(CURDIR)/webroot"' -DMT11_WEB_TEST -DMT11_WEB_
 A8_CROSS_COMPILE ?= arm-linux-
 A8_HOST_CHECK := tests/a8-web-host
 
+# Cloud upload's Google Drive sign-in runs in the web server, over the uploader's HTTPS client
+# (camera_app/src/upload/https.cpp) and Mbed TLS. Mbed TLS is built with each camera's compiler into
+# build/<camera>/mbedtls; the host builds share camera_app's. GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET
+# replace the OAuth client in include/apcam/cloud_clients.h.
+WEB_TLS_SOURCES := ../camera_app/src/upload/https.cpp
+WEB_TLS_DEPS := $(WEB_TLS_SOURCES) ../camera_app/include/camera_app/https.h ../camera_app/src/upload/upload_util.h \
+	build/upload_ca_bundle.h
+# mt11-web.cpp asks for a 64-bit off_t, and ca_https_req has an off_t in it, so https.cpp must be built with the same
+# (a 32-bit camera's request would otherwise reach it with a length of 0).
+web_tls_flags = -D_FILE_OFFSET_BITS=64 -I../camera_app/include -isystem $(1)/include
+web_tls_libs = $(1)/lib/libmbedtls.a $(1)/lib/libmbedx509.a $(1)/lib/libtfpsacrypto.a
+HOST_MBEDTLS := ../camera_app/build/host/mbedtls
+UPLOAD_WEB_BACKENDS := a8 z1mini zr10 mt11 zt30 rpi_libcam_caddx
+ifneq ($(GOOGLE_CLIENT_ID),)
+override WEB_CXXFLAGS += -DAPCAM_GOOGLE_CLIENT_ID='"$(GOOGLE_CLIENT_ID)"' -DAPCAM_GOOGLE_CLIENT_SECRET='"$(GOOGLE_CLIENT_SECRET)"'
+endif
+# The simulators of cameras with cloud upload have it too.
+SITL_TLS := $(if $(filter $(CAMERA_BACKEND),$(UPLOAD_WEB_BACKENDS)),1)
+
 .PHONY: all clean sitl test FORCE generated
 
-generated: $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) build/zr10_upgrade.h
+generated: $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) build/zr10_upgrade.h build/upload_ca_bundle.h
+
+# Cameras with no place to install a CA file have the certificates built in (see tools/embed_ca.py).
+build/upload_ca_bundle.h: ../packaging/ca-certificates/cloud-roots.pem ../tools/embed_ca.py
+	mkdir -p $(dir $@)
+	python3 ../tools/embed_ca.py $< $@
+
+# FORCE: the script itself checks whether the library is up to date, and leaves the stamp alone if it is.
+$(HOST_MBEDTLS)/stamp: FORCE
+	$(MAKE) -C ../camera_app mbedtls-host
+build/mt11/mbedtls/stamp: FORCE
+	../tools/build_mbedtls.sh build/mt11/mbedtls '$(CROSS_COMPILE)'
+build/a8/mbedtls/stamp: FORCE
+	../tools/build_mbedtls.sh build/a8/mbedtls '$(A8_CROSS_COMPILE)'
+build/zr10/mbedtls/stamp: FORCE
+	../tools/build_mbedtls.sh build/zr10/mbedtls '$(ZR10_CROSS_COMPILE)'
+build/z1mini/mbedtls/stamp: FORCE
+	../tools/build_mbedtls.sh build/z1mini/mbedtls '$(Z1MINI_CROSS_COMPILE)'
+build/zt30/mbedtls/stamp: FORCE
+	../tools/build_mbedtls.sh build/zt30/mbedtls '$(ZT30_CROSS_COMPILE)'
+build/rpi_libcam_caddx/mbedtls/stamp: FORCE
+	../tools/build_mbedtls.sh build/rpi_libcam_caddx/mbedtls '$(RPI_CROSS_COMPILE)'
 
 $(VERSION_HEADER): FORCE ../tools/write_build_version.py
 	python3 ../tools/write_build_version.py $@
@@ -88,15 +128,17 @@ FORCE:
 
 all: mt11-web
 
-mt11-web: mt11-web.cpp gcu_manifest.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile
+mt11-web: mt11-web.cpp gcu_manifest.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(WEB_TLS_DEPS) build/mt11/mbedtls/stamp Makefile
 	$(call progress,Linking $@)
-	$(CXX) $(WEB_CXXFLAGS) $(APCAM_CPPFLAGS) -DAPCAM_ENABLE_UPLOAD $(LDFLAGS) -o $@ $< -lm
+	$(CXX) $(WEB_CXXFLAGS) $(APCAM_CPPFLAGS) -DAPCAM_ENABLE_UPLOAD $(call web_tls_flags,build/mt11/mbedtls) $(LDFLAGS) -o $@ $< $(WEB_TLS_SOURCES) \
+		$(call web_tls_libs,build/mt11/mbedtls) -lm
 
 # SIYI A8 mini build of the same source: ARMv7 hard-float, linked against
 # the camera's glibc, without the MT11-only vendor-app, thermal and SSH pages.
-a8-web: mt11-web.cpp gcu_manifest.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile
+a8-web: mt11-web.cpp gcu_manifest.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(WEB_TLS_DEPS) build/a8/mbedtls/stamp Makefile
 	$(call progress,Linking $@)
-	$(A8_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -DAPCAM_TARGET=APCAM_TARGET_A8 -DAPCAM_ENABLE_UPLOAD -o $@ $< -lm
+	$(A8_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -DAPCAM_TARGET=APCAM_TARGET_A8 -DAPCAM_ENABLE_UPLOAD $(call web_tls_flags,build/a8/mbedtls) \
+		-o $@ $< $(WEB_TLS_SOURCES) $(call web_tls_libs,build/a8/mbedtls) -lm
 
 $(A8_HOST_CHECK): mt11-web.cpp gcu_manifest.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile
 	$(call progress,Linking $@)
@@ -136,10 +178,12 @@ $(SITL_BIN_ROOT)/mt11-web-portable: mt11-web.cpp gcu_manifest.h $(VERSION_HEADER
 	$(HOST_CXX) $(WEB_CXXFLAGS) $(APCAM_CPPFLAGS) -DMT11_WEB_TEST -DMT11_WEB_SITL \
 		-DWEB_PORTABLE_SITL -o $@ $< -lm
 
-$(SITL_TARGET): mt11-web.cpp gcu_manifest.h Makefile $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile
+$(SITL_TARGET): mt11-web.cpp gcu_manifest.h Makefile $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile \
+		$(if $(SITL_TLS),$(WEB_TLS_DEPS) $(HOST_MBEDTLS)/stamp)
 	mkdir -p $(dir $@)
 	$(call progress,Linking $@)
-	$(HOST_CXX) $(WEB_CXXFLAGS) $(APCAM_CPPFLAGS) $(SITL_DEFINES) $(SITL_EXTRA_DEFINES) -o $@ $< -lm
+	$(HOST_CXX) $(WEB_CXXFLAGS) $(APCAM_CPPFLAGS) $(SITL_DEFINES) $(SITL_EXTRA_DEFINES) $(if $(SITL_TLS),$(call web_tls_flags,$(HOST_MBEDTLS))) \
+		-o $@ $< $(if $(SITL_TLS),$(WEB_TLS_SOURCES) $(call web_tls_libs,$(HOST_MBEDTLS))) -lm
 
 tests/test_string_buffer: tests/test_string_buffer.cpp APC_StringBuffer.h
 	$(call progress,Linking $@)
@@ -167,6 +211,7 @@ test: zt30-parameters-test tests/test_zt30_process $(HOST_TEST) $(A8_HOST_CHECK)
 	python3 tests/test_integration.py ./$(HOST_TEST) '$(TEST_ROOT)'
 	python3 tests/test_a8_upgrade.py
 	python3 tests/test_rpi_parameters.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
+	python3 tests/test_google_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	node tests/test_video_uri.js webroot/parameters.js
 	node tests/test_upload_service_ui.js webroot/parameters.js
 	node tests/test_recording.js webroot/recording.js
@@ -176,9 +221,10 @@ clean:
 	rm -rf tests/runtime tests/rpi-runtime build
 
 ZR10_CROSS_COMPILE ?= $(abspath ../build/zr10-deps/armv7-eabihf--uclibc--stable-2018.11-1/bin/arm-linux-)
-zr10-web: build/zr10_upgrade.h zr10_firmware.h mt11-web.cpp ../camera_app/src/compat/zr10_uclibc.cpp $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile
+zr10-web: build/zr10_upgrade.h zr10_firmware.h mt11-web.cpp ../camera_app/src/compat/zr10_uclibc.cpp $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(WEB_TLS_DEPS) build/zr10/mbedtls/stamp Makefile
 	$(call progress,Linking $@)
-	$(ZR10_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -Wno-unused-function -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_ZR10 -DAPCAM_ENABLE_UPLOAD -D_FILE_OFFSET_BITS=64 -o $@ $(filter %.cpp,$^)
+	$(ZR10_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -Wno-unused-function -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_ZR10 -DAPCAM_ENABLE_UPLOAD -D_FILE_OFFSET_BITS=64 \
+		$(call web_tls_flags,build/zr10/mbedtls) -o $@ $(filter %.cpp,$^) $(call web_tls_libs,build/zr10/mbedtls)
 
 .PHONY: zr10-test
 zr10-test: $(VERSION_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) build/zr10_upgrade.h
@@ -191,15 +237,19 @@ build/zr10_upgrade.h: ../tools/zr10_firmware.py ../packaging/zr10/upgrade_script
 # Raspberry Pi: native build on Raspberry Pi OS, installed beside camera-app.
 # The MAVLink headers are generated by the Z1-Mini rule below.
 RPI_MAVLINK := ../camera_app/build/mavlink/all/include
-rpi_libcam_caddx-web: mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(RPI_MAVLINK)/all/mavlink.h Makefile
+rpi_libcam_caddx-web: mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(RPI_MAVLINK)/all/mavlink.h $(WEB_TLS_DEPS) build/rpi_libcam_caddx/mbedtls/stamp Makefile
 	$(call progress,Linking $@)
-	$(RPI_CROSS_COMPILE)g++ $(WEB_CXXFLAGS) -Wno-unused-function -Wno-address-of-packed-member -DAPCAM_TARGET=APCAM_TARGET_RPI_LIBCAM_CADDX -isystem $(RPI_MAVLINK) -o $@ $< -lm
+	$(RPI_CROSS_COMPILE)g++ $(WEB_CXXFLAGS) -Wno-unused-function -Wno-address-of-packed-member -DAPCAM_TARGET=APCAM_TARGET_RPI_LIBCAM_CADDX -isystem $(RPI_MAVLINK) \
+		$(call web_tls_flags,build/rpi_libcam_caddx/mbedtls) -o $@ $< $(WEB_TLS_SOURCES) $(call web_tls_libs,build/rpi_libcam_caddx/mbedtls) -lm
 
 # The RPi web service with test paths, for the host parameters test.
-$(RPI_HOST_CHECK): mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(RPI_MAVLINK)/all/mavlink.h Makefile
+# CAMERA_APP_UPLOAD_TEST_HOOKS lets the test stand a local server in for Google.
+$(RPI_HOST_CHECK): mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(RPI_MAVLINK)/all/mavlink.h $(WEB_TLS_DEPS) $(HOST_MBEDTLS)/stamp Makefile
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(WEB_CXXFLAGS) -Wno-unused-function -Wno-address-of-packed-member \
 		-DAPCAM_TARGET=APCAM_TARGET_RPI_LIBCAM_CADDX -isystem $(RPI_MAVLINK) -DMT11_WEB_TEST \
+		-DCAMERA_APP_UPLOAD_TEST_HOOKS $(call web_tls_flags,$(HOST_MBEDTLS)) \
+		-DAPCAM_GOOGLE_CLIENT_ID='"test-client.apps.googleusercontent.com"' -DAPCAM_GOOGLE_CLIENT_SECRET='"GOCSPX-test"' \
 		-DAPP_DIR='"$(RPI_TEST_ROOT)/app"' \
 		-DAPP_SELECTION_DIR='"$(RPI_TEST_ROOT)/app"' \
 		-DMEDIA_ROOT='"$(RPI_TEST_ROOT)/mnt"' \
@@ -214,13 +264,14 @@ $(RPI_HOST_CHECK): mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER
 		-DAPP_REQUEST_LOCK_PATH='"$(RPI_TEST_ROOT)/camera-app.request.lock"' \
 		-DAPP_STARTED_PATH='"$(RPI_TEST_ROOT)/camera-app.started"' \
 		-DSOC_TEMPERATURE_PATH='"$(RPI_TEST_ROOT)/soc-temperature"' \
-		-o $@ $< -lm
+		-o $@ $< $(WEB_TLS_SOURCES) $(call web_tls_libs,$(HOST_MBEDTLS)) -lm
 
 Z1MINI_CROSS_COMPILE ?= arm-none-linux-gnueabihf-
 Z1MINI_MAVLINK := ../camera_app/build/mavlink/all/include
-z1mini-web: mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(Z1MINI_MAVLINK)/all/mavlink.h Makefile
+z1mini-web: mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(Z1MINI_MAVLINK)/all/mavlink.h $(WEB_TLS_DEPS) build/z1mini/mbedtls/stamp Makefile
 	$(call progress,Linking $@)
-	$(Z1MINI_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -Wno-unused-function -Wno-address-of-packed-member -DAPCAM_TARGET=APCAM_TARGET_Z1_MINI -DAPCAM_ENABLE_UPLOAD -D_FILE_OFFSET_BITS=64 -I$(Z1MINI_MAVLINK) -o $@ $< -lm
+	$(Z1MINI_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -Wno-unused-function -Wno-address-of-packed-member -DAPCAM_TARGET=APCAM_TARGET_Z1_MINI -DAPCAM_ENABLE_UPLOAD -D_FILE_OFFSET_BITS=64 -I$(Z1MINI_MAVLINK) \
+		$(call web_tls_flags,build/z1mini/mbedtls) -o $@ $< $(WEB_TLS_SOURCES) $(call web_tls_libs,build/z1mini/mbedtls) -lm
 
 ifeq ($(CAMERA_BACKEND),c11)
 override WEB_CXXFLAGS += -Wno-unused-function
@@ -269,13 +320,15 @@ zt30-dev-web: mt11-web.cpp zt30-dev-paths.h gcu_manifest.h $(VERSION_HEADER) $(I
 	$(ZT30_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -DAPCAM_TARGET=APCAM_TARGET_ZT30 -DZT30_WEB_DEV -o $@ $< -lm
 
 # AP-only persistent ZT30 layout; initial native app has one RGB stream.
-zt30-web: mt11-web.cpp ../camera_app/src/config.cpp zt30-paths.h zt30-process.h zt30-upgrade.h zt30-bundle-status.h gcu_manifest.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) Makefile
-	$(ZT30_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -DAPCAM_TARGET=APCAM_TARGET_ZT30 -DCAMERA_APP_ZT30_DEV -DZT30_WEB_NATIVE -DAPCAM_ENABLE_UPLOAD -I../include -o $@ $(filter %.cpp,$^) -lm
+zt30-web: mt11-web.cpp ../camera_app/src/config.cpp zt30-paths.h zt30-process.h zt30-upgrade.h zt30-bundle-status.h gcu_manifest.h $(VERSION_HEADER) $(ICON_HEADER) $(WEBROOT_HEADER) $(VPN_HEADER) $(APCAM_HEADERS) $(wildcard APC_*.h) $(WEB_TLS_DEPS) build/zt30/mbedtls/stamp Makefile
+	$(ZT30_CROSS_COMPILE)g++ $(CXX_RUNTIME_FLAGS) $(WEB_CXXFLAGS) -DAPCAM_TARGET=APCAM_TARGET_ZT30 -DCAMERA_APP_ZT30_DEV -DZT30_WEB_NATIVE -DAPCAM_ENABLE_UPLOAD -I../include \
+		$(call web_tls_flags,build/zt30/mbedtls) -o $@ $(filter %.cpp,$^) $(call web_tls_libs,build/zt30/mbedtls) -lm
 
-# The Raspberry Pi parameters page (including cloud upload) and its page rules.
+# The Raspberry Pi parameters page (including cloud upload and Google sign-in) and its page rules.
 .PHONY: rpi-web-test
 rpi-web-test: $(RPI_HOST_CHECK)
 	python3 tests/test_rpi_parameters.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
+	python3 tests/test_google_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	node tests/test_video_uri.js webroot/parameters.js
 	node tests/test_upload_service_ui.js webroot/parameters.js
 

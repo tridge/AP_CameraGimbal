@@ -795,6 +795,19 @@ enum string_id {
     S_UPLOAD_DBX_ID,
     S_UPLOAD_DBX_SECRET,
     S_UPLOAD_DBX_SAVED_FOR,
+    S_GOOGLE_SIGN_IN,
+    S_GOOGLE_SIGN_OUT,
+    S_GOOGLE_STEPS,
+    S_GOOGLE_WAITING,
+    S_GOOGLE_CANCEL,
+    S_GOOGLE_DONE,
+    S_GOOGLE_DENIED,
+    S_GOOGLE_EXPIRED,
+    S_GOOGLE_CLOCK,
+    S_GOOGLE_FAILED,
+    S_GOOGLE_UNREACHABLE,
+    S_GOOGLE_UNAVAILABLE,
+    S_GOOGLE_STARTING,
     S_COUNT
 };
 
@@ -1623,9 +1636,9 @@ static constexpr Translations translations = [] {
     result[S_UPLOAD_LAST_SUCCESS] = {"Last complete check", "上次完成检查", "前回の完了した確認"};
     result[S_UPLOAD_NEVER] = {"never", "从未", "なし"};
     result[S_UPLOAD_LAST_ERROR] = {"Last error", "上次错误", "前回のエラー"};
-    result[S_UPLOAD_CRED_HEADING] = {"Google Drive credentials", "Google Drive 凭据", "Google Drive の認証情報"};
-    result[S_UPLOAD_CRED_HELP] = {"You create your own credentials: a Google Cloud project with the Drive API enabled and an OAuth client ID, then run rclone authorize \"drive\" \"CLIENT_ID\" \"CLIENT_SECRET\" on a computer with a browser and paste the token it prints here. The secret and token are stored on this device in a file only the camera software can read, and are never shown again.", "您需要自行创建凭据：启用 Drive API 的 Google Cloud 项目和 OAuth 客户端 ID，然后在带浏览器的电脑上运行 rclone authorize \"drive\" \"CLIENT_ID\" \"CLIENT_SECRET\"，并将打印的令牌粘贴到此处。密钥和令牌保存在本设备上仅相机软件可读的文件中，不会再次显示。", "認証情報はご自身で作成します。Drive API を有効にした Google Cloud プロジェクトと OAuth クライアント ID を用意し、ブラウザのあるコンピューターで rclone authorize \"drive\" \"CLIENT_ID\" \"CLIENT_SECRET\" を実行して、表示されたトークンをここに貼り付けます。シークレットとトークンはこのデバイス上のカメラソフトだけが読めるファイルに保存され、再表示されません。"};
-    result[S_UPLOAD_CRED_SAVED_FOR] = {"Credentials saved for remote gdrive.", "已为远程位置 gdrive 保存凭据。", "リモート gdrive の認証情報が保存されています。"};
+    result[S_UPLOAD_CRED_HEADING] = {"Google Drive", "Google Drive", "Google Drive"};
+    result[S_UPLOAD_CRED_HELP] = {"Sign in with the Google account whose Drive the camera should upload to. You need a phone or computer with internet access, and the camera needs internet access too. The camera can see and change only the files and folders it uploads, nothing else in your Drive.", "使用要上传到其 Drive 的 Google 帐号登录。您需要一部可以上网的手机或电脑，相机也需要能够上网。相机只能查看和更改它自己上传的文件和文件夹，无法访问您 Drive 中的其他内容。", "アップロード先の Drive を持つ Google アカウントでログインします。インターネットに接続できるスマートフォンかコンピューターが必要で、カメラもインターネットに接続できる必要があります。カメラが見たり変更したりできるのは、自分でアップロードしたファイルとフォルダーだけで、Drive のほかの内容にはアクセスできません。"};
+    result[S_UPLOAD_CRED_SAVED_FOR] = {"Signed in to Google Drive.", "已登录 Google Drive。", "Google Drive にログイン済みです。"};
     result[S_UPLOAD_CRED_NONE] = {"No credentials saved yet.", "尚未保存凭据。", "認証情報はまだ保存されていません。"};
     result[S_UPLOAD_CRED_ID] = {"Client ID", "客户端 ID", "クライアント ID"};
     result[S_UPLOAD_CRED_SECRET] = {"Client secret", "客户端密钥", "クライアントシークレット"};
@@ -1639,6 +1652,19 @@ static constexpr Translations translations = [] {
     result[S_UPLOAD_DBX_ID] = {"App key", "应用 Key", "アプリキー"};
     result[S_UPLOAD_DBX_SECRET] = {"App secret", "应用 Secret", "アプリシークレット"};
     result[S_UPLOAD_DBX_SAVED_FOR] = {"Credentials saved for Dropbox.", "已为 Dropbox 保存凭据。", "Dropbox の認証情報が保存されています。"};
+    result[S_GOOGLE_SIGN_IN] = {"Sign in with Google", "使用 Google 登录", "Google でログイン"};
+    result[S_GOOGLE_SIGN_OUT] = {"Sign out", "退出登录", "ログアウト"};
+    result[S_GOOGLE_STEPS] = {"On a phone or computer, open %s and enter this code:", "请在手机或电脑上打开 %s 并输入以下代码：", "スマートフォンかコンピューターで %s を開き、次のコードを入力してください:"};
+    result[S_GOOGLE_WAITING] = {"Waiting for you to allow access on Google's page…", "正在等待您在 Google 页面上允许访问…", "Google のページでアクセスが許可されるのを待っています…"};
+    result[S_GOOGLE_CANCEL] = {"Cancel", "取消", "キャンセル"};
+    result[S_GOOGLE_DONE] = {"Signed in to Google Drive. Now set the folder and enable uploads below, then save the settings.", "已登录 Google Drive。请在下方设置文件夹并启用上传，然后保存设置。", "Google Drive にログインしました。下でフォルダーを設定してアップロードを有効にし、設定を保存してください。"};
+    result[S_GOOGLE_DENIED] = {"Access was not allowed on Google's page. Sign in again to try once more.", "未在 Google 页面上允许访问。请重新登录再试一次。", "Google のページでアクセスが許可されませんでした。もう一度ログインしてください。"};
+    result[S_GOOGLE_EXPIRED] = {"The code expired before it was used. Sign in again for a new code.", "代码在使用前已过期。请重新登录以获取新代码。", "コードが使われる前に期限切れになりました。もう一度ログインして新しいコードを取得してください。"};
+    result[S_GOOGLE_CLOCK] = {"The camera's clock is not set, so it cannot make a secure connection to Google. Set the time on the Status page and try again.", "相机时钟尚未设置，因此无法与 Google 建立安全连接。请在状态页面设置时间后重试。", "カメラの時計が設定されていないため、Google に安全に接続できません。ステータスページで時刻を設定してからやり直してください。"};
+    result[S_GOOGLE_FAILED] = {"Google sign-in failed: %s", "Google 登录失败：%s", "Google へのログインに失敗しました: %s"};
+    result[S_GOOGLE_UNREACHABLE] = {"The camera cannot reach Google (%s). It needs an internet connection to sign in.", "相机无法连接 Google（%s）。登录需要互联网连接。", "カメラが Google に接続できません（%s）。ログインにはインターネット接続が必要です。"};
+    result[S_GOOGLE_UNAVAILABLE] = {"This firmware was built without a Google client ID, so it cannot sign in to Google Drive.", "此固件构建时未包含 Google 客户端 ID，因此无法登录 Google Drive。", "このファームウェアは Google クライアント ID なしでビルドされたため、Google Drive にログインできません。"};
+    result[S_GOOGLE_STARTING] = {"Asking Google for a code…", "正在向 Google 请求代码…", "Google にコードを要求しています…"};
     result[S_UPLOAD_NOW] = {"Upload now", "立即上传", "今すぐアップロード"};
     result[S_UPLOAD_NOW_WAITING] = {"Upload requested, but it cannot start yet: %s.", "已请求上传，但暂时无法开始：%s。", "アップロードを要求しましたが、まだ開始できません：%s。"};
     result[S_UPLOAD_NOW_SENT] = {"Upload requested. It starts at once, even if the camera is recording or the vehicle is armed.", "已请求上传。即使相机正在录像或飞行器已解锁，也会立即开始。", "アップロードを要求しました。録画中や機体がアーム中でも、すぐに開始します。"};

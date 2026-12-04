@@ -231,7 +231,7 @@ int main(int argc, char **argv)
     if (drive) {
         start = now_s();
         CHECK(drive->put("photos", "a.jpg", photo.c_str(), NULL, NULL, error, sizeof(error)) == CA_PUT_FAILED);
-        CHECK(strstr(error, "refused") != NULL && strstr(error, "revoked") != NULL && strstr(error, "Authorise again") != NULL);
+        CHECK(strstr(error, "refused") != NULL && strstr(error, "revoked") != NULL && strstr(error, "Sign in with Google again") != NULL);
         CHECK(now_s() - start < 2);
         delete drive;
     }

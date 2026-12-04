@@ -85,6 +85,73 @@
     const status = document.querySelector('.upload-credentials:not([hidden]) .notice');
     if (again && status) status.scrollIntoView({ block: 'center' });
   }
+  // Google Drive: the camera gets a code from Google, the user enters it at Google's page on any phone or computer,
+  // and the camera asks Google every few seconds whether access was allowed (see web/APC_GoogleSignIn.h).
+  const googleButton = document.getElementById('google-sign-in');
+  if (googleButton) {
+    const steps = document.getElementById('google-sign-in-steps');
+    const link = document.getElementById('google-sign-in-url');
+    const code = document.getElementById('google-sign-in-code');
+    const message = document.getElementById('google-sign-in-message');
+    const status = document.getElementById('upload-credentials-status');
+    const csrf = document.querySelector('#upload-credentials input[name=csrf]').value;
+    const before = { text: status.textContent, className: status.className };
+    let timer = null;
+    const post = async path => {
+      const response = await fetch(path, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'csrf=' + encodeURIComponent(csrf),
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    };
+    const finish = (text, failed) => {
+      clearTimeout(timer);
+      timer = null;
+      steps.hidden = true;
+      googleButton.disabled = false;
+      status.textContent = text;
+      status.className = failed ? 'notice error' : 'notice';
+    };
+    const poll = async interval => {
+      let reply;
+      try { reply = await post('/upload-google-poll'); } catch (error) { reply = { state: 'pending', message: L.googleFailed.replace('%s', error.message) }; }
+      if (timer === null) return; // cancelled while asking
+      if (reply.state === 'pending') {
+        message.textContent = reply.message || L.googleWaiting;
+        timer = setTimeout(() => poll(interval), interval * 1000);
+      } else if (reply.state === 'done') {
+        finish(reply.message, false);
+      } else {
+        finish(reply.message || L.googleFailed.replace('%s', reply.state), true);
+      }
+    };
+    googleButton.addEventListener('click', async () => {
+      clearTimeout(timer);
+      timer = null;
+      googleButton.disabled = true;
+      steps.hidden = true;
+      status.textContent = L.googleStarting;
+      status.className = 'notice';
+      let reply;
+      try { reply = await post('/upload-google-start'); } catch (error) { reply = { state: 'failed', message: L.googleFailed.replace('%s', error.message) }; }
+      if (reply.state !== 'code') { finish(reply.message, true); return; }
+      status.textContent = before.text;
+      status.className = before.className;
+      link.href = reply.url;
+      link.textContent = reply.url;
+      code.textContent = reply.code;
+      message.textContent = L.googleWaiting;
+      steps.hidden = false;
+      googleButton.disabled = false;
+      timer = setTimeout(() => poll(reply.interval), reply.interval * 1000);
+      steps.scrollIntoView({ block: 'nearest' });
+    });
+    document.getElementById('google-sign-in-cancel').addEventListener('click', () => {
+      post('/upload-google-cancel').catch(() => {});
+      finish(before.text, before.className.includes('error'));
+    });
+  }
   const fields = [...form.querySelectorAll('.field input, .field select')];
   const touched = new Set();
   let attempted = Boolean(document.querySelector('.notice.error'));

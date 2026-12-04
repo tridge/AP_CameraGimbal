@@ -6681,6 +6681,11 @@ static void send_parameters_script(int fd)
         {"ports", T(S_E_PROXY_VIDEO_PORTS)},
         {"network", T(S_E_NETWORK)},
         {"connectionLost", T(S_NETWORK_CONNECTION_LOST)},
+#if APCAM_HAVE_UPLOAD
+        {"googleWaiting", T(S_GOOGLE_WAITING)},
+        {"googleStarting", T(S_GOOGLE_STARTING)},
+        {"googleFailed", T(S_GOOGLE_FAILED)},
+#endif
     };
     send_script(fd, items, sizeof(items) / sizeof(items[0]), parameters_script);
 }
@@ -8375,7 +8380,8 @@ static void handle_request(int fd, const char *peer)
         if (!valid_csrf(&request)) {
             log_message("CSRF check failed from %s for %s", peer, request.path);
             if (strcmp(request.path, "/live/control") == 0 ||
-                strcmp(request.path, "/sensors/lidar") == 0
+                strcmp(request.path, "/sensors/lidar") == 0 ||
+                strncmp(request.path, "/upload-google-", 15) == 0
 #if APCAM_TARGET == APCAM_TARGET_C11
                 || strcmp(request.path, "/sensors/record/start") == 0
                 || strcmp(request.path, "/sensors/record/stop") == 0
@@ -8674,6 +8680,13 @@ static void handle_request(int fd, const char *peer)
             } else {
                 send_parameter_page(fd, error, true, NULL);
             }
+        } else if (strcmp(request.path, "/upload-google-start") == 0) {
+            log_message("Google Drive sign-in started by %s", peer);
+            google_sign_in_start(fd);
+        } else if (strcmp(request.path, "/upload-google-poll") == 0) {
+            google_sign_in_poll(fd, peer);
+        } else if (strcmp(request.path, "/upload-google-cancel") == 0) {
+            google_sign_in_cancel(fd);
         } else if (strcmp(request.path, "/upload-credentials") == 0) {
             bool removed = false;
             if (upload_credentials_update(&request, &removed, error, sizeof(error))) {

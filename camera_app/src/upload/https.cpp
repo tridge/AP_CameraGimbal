@@ -446,7 +446,7 @@ static int resolve(const ca_https *c, std::vector<address_candidate> &out, char 
         if (lookup == 0) {
             for (const addrinfo *a = list; a; a = a->ai_next) {
                 address_candidate candidate = {a->ai_family, a->ai_socktype, a->ai_protocol, {}, a->ai_addrlen};
-                if (a->ai_addrlen > sizeof(candidate.address)) continue;
+                if ((size_t)a->ai_addrlen > sizeof(candidate.address)) continue;
                 memcpy(&candidate.address, a->ai_addr, a->ai_addrlen);
                 out.push_back(candidate);
             }

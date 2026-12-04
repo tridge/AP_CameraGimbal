@@ -217,9 +217,9 @@ bool APC_GDriveBackend::refresh_access_token(char *error, size_t error_size)
         json_string(_scratch, "error_description", description, sizeof(description));
         _credentials_rejected = r.status == 400 || r.status == 401;
         if (!strcmp(code, "invalid_grant")) {
-            /* The usual cause is an app left in Testing mode, whose tokens last 7 days. */
+            /* Access removed in the Google account, or a token from an app left in Testing mode (7 days). */
             set_error(error, error_size, "Google refused the credentials: the token has expired or been revoked. "
-                      "Authorise again (an app in Testing mode expires tokens after 7 days)");
+                      "Sign in with Google again on the Cloud Upload tab");
         } else {
             set_error(error, error_size, "Google %s the credentials (HTTP %d%s%s%s%s)",
                       _credentials_rejected ? "refused" : "could not check", r.status, code[0] ? ": " : "", code,

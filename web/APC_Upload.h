@@ -5,8 +5,8 @@
 
 #if APCAM_HAVE_UPLOAD
 /* Cloud upload: the camera app sends the files to the cloud service. This page
- * shows its status and stores the user's own Google Drive or Dropbox credentials in a
- * file in rclone's format, which only the camera software can read. */
+ * shows its status, signs in to Google Drive (APC_GoogleSignIn.h) and stores the user's own Dropbox
+ * credentials. Both are kept in a file in rclone's format, which only the camera software can read. */
 #define UPLOAD_REMOTE_NAME APCAM_UPLOAD_REMOTE_NAME
 
 /* explicit_bzero is not in every C library the cameras use (uClibc lacks it); volatile stores are not
@@ -187,6 +187,7 @@ static void send_upload_status(int fd)
 }
 
 static bool upload_credential_valid(const char *text, size_t length, bool token);
+static bool google_sign_in_available(void);
 
 /* The cloud services with credentials of their own. Each has a section in the credentials
  * file, a rclone remote type, a form, and its own words on the page. */
@@ -194,12 +195,13 @@ struct upload_service_ui {
     const char *section, *type, *form;
     const char *guide_anchor; /* the part of the setup guide for this service */
     string_id heading, help, saved_for, id_label, secret_label;
+    bool sign_in; /* signed in on the page (Google), not credentials pasted in */
 };
 static const struct upload_service_ui upload_services[] = {
     {UPLOAD_REMOTE_NAME, "drive", "upload-credentials", "google-drive", S_UPLOAD_CRED_HEADING, S_UPLOAD_CRED_HELP,
-     S_UPLOAD_CRED_SAVED_FOR, S_UPLOAD_CRED_ID, S_UPLOAD_CRED_SECRET},
+     S_UPLOAD_CRED_SAVED_FOR, S_UPLOAD_CRED_ID, S_UPLOAD_CRED_SECRET, true},
     {APCAM_UPLOAD_DROPBOX_NAME, "dropbox", "upload-credentials-dropbox", "dropbox", S_UPLOAD_DBX_HEADING, S_UPLOAD_DBX_HELP,
-     S_UPLOAD_DBX_SAVED_FOR, S_UPLOAD_DBX_ID, S_UPLOAD_DBX_SECRET},
+     S_UPLOAD_DBX_SAVED_FOR, S_UPLOAD_DBX_ID, S_UPLOAD_DBX_SECRET, false},
 };
 
 static const struct upload_service_ui *upload_service_named(const char *name, size_t length)
@@ -262,6 +264,26 @@ static void append_upload_credentials_block(APC_StringBuffer *page, const struct
     page->append_html(T(S_UPLOAD_SETUP_GUIDE));
     page->appendf("</a></p><p class=notice id=%s-status>", service->form);
     page->append_html(T(saved ? service->saved_for : S_UPLOAD_CRED_NONE));
+    if (service->sign_in) {
+        /* Google: a button that starts the sign-in, and the steps the page's script fills in with Google's code. */
+        page->append("</p>");
+        if (google_sign_in_available()) {
+            page->appendf("<p><button type=button id=google-sign-in>%s</button>", T(S_GOOGLE_SIGN_IN));
+        } else {
+            page->append("<p class=\"notice error\">");
+            page->append_html(T(S_GOOGLE_UNAVAILABLE));
+            page->append("</p><p>");
+        }
+        if (saved)
+            page->appendf(" <button type=submit form=%s name=action value=remove formnovalidate>%s</button>", service->form,
+                          T(S_GOOGLE_SIGN_OUT));
+        page->append("</p><div id=google-sign-in-steps hidden><p>");
+        page->appendf(T(S_GOOGLE_STEPS), "<a id=google-sign-in-url target=_blank rel=\"noopener noreferrer\"></a>");
+        page->append("</p><p id=google-sign-in-code style=\"font:600 1.6em monospace;letter-spacing:.1em\"></p>"
+                     "<p class=help id=google-sign-in-message aria-live=polite></p>");
+        page->appendf("<p><button type=button id=google-sign-in-cancel>%s</button></p></div>", T(S_GOOGLE_CANCEL));
+        return;
+    }
     /* The secret and token are never sent back. The client ID is not secret, so it is shown.
      * new-password keeps password managers from filling the login into these boxes. */
     page->appendf("</p><p><label>%s<br><input form=%s name=client_id size=60 maxlength=200 "
@@ -430,7 +452,8 @@ static bool upload_credentials_update(const APC_HTTPRequest *request, bool *remo
     if (secret != NULL) upload_trim(secret, &secret_length);
     if (token != NULL) upload_trim(token, &token_length);
     *removed = action != NULL && action_length == strlen("remove") && memcmp(action, "remove", action_length) == 0;
-    if (service == NULL) {
+    if (service == NULL || (service->sign_in && !*removed)) {
+        /* Google's credentials come only from signing in on the page. */
         snprintf(error, error_size, "%s", T(S_UPLOAD_CRED_INVALID));
     } else if (*removed) {
         ok = upload_replace_section(upload_rclone_config_path(), service->section, NULL, error, error_size);
@@ -475,5 +498,7 @@ static void append_upload_panel_top(APC_StringBuffer *page)
     append_upload_status(page);
     page->append("</div>");
 }
+
+#include "APC_GoogleSignIn.h"
 
 #endif

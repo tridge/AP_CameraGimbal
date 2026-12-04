@@ -232,42 +232,26 @@ try:
     assert status == 400 and "Not available" in body, (status, body[:300])
     page, _ = parameters()
     assert "No credentials saved yet" in page and not rclone_config.exists()
+    # Google Drive is signed in to on the page (test_google_sign_in.py), so its block has a button, not boxes,
+    # and its credentials cannot be pasted in.
+    google_block = page[page.index("data-service=gdrive"):page.index("data-service=dropbox")]
+    assert "id=google-sign-in>" in google_block and "id=google-sign-in-steps hidden" in google_block, google_block
+    assert "name=client_id" not in google_block and "name=token" not in google_block, google_block
+    assert ">Sign out<" not in google_block  # nothing to sign out of yet
     rclone_config.write_text("[other]\ntype = sftp\ntoken = keepme\n", encoding="utf-8")
-    status, page = credentials(action="save", client_id="123-abc.apps.googleusercontent.com",
-                               client_secret="GOCSPX-abc_DEF", token=token)
-    assert status == 200, (status, page[:500])
-    config = rclone_config.read_text(encoding="utf-8")
-    assert config.count("[gdrive]") == 1 and "type = drive" in config
-    assert "client_id = 123-abc.apps.googleusercontent.com" in config and "token = " + token in config
-    assert "[other]\ntype = sftp\ntoken = keepme" in config
-    assert oct(rclone_config.stat().st_mode & 0o777) == "0o600", oct(rclone_config.stat().st_mode)
+    status, _ = credentials(action="save", client_id="123-abc.apps.googleusercontent.com",
+                            client_secret="GOCSPX-abc_DEF", token=token)
+    assert status == 400 and "[gdrive]" not in rclone_config.read_text(encoding="utf-8"), status
+    # Once signed in, the page says so, shows nothing secret, and offers to sign out, which keeps other remotes.
+    google_section = ("[gdrive]\ntype = drive\nclient_id = 123-abc\nclient_secret = GOCSPX-abc_DEF\n"
+                      "token = " + token + "\n\n")
+    rclone_config.write_text("[other]\ntype = sftp\ntoken = keepme\n" + google_section, encoding="utf-8")
     page, _ = parameters()
-    assert "Credentials saved for remote gdrive" in page
+    assert "Signed in to Google Drive." in page and ">Sign out<" in page
     for secret in ("GOCSPX", "ya29", "REFRESH", "keepme"):
         assert secret not in page, secret
-    # A pasted value with surrounding whitespace or a line break is trimmed, not refused.
-    status, page = credentials(action="save", client_id=" 789-ghi \r\n", client_secret="GOCSPX-sp ",
-                               token=" " + token + "\r\n")
-    config = rclone_config.read_text(encoding="utf-8")
-    assert status == 200 and "client_id = 789-ghi\n" in config and "client_secret = GOCSPX-sp\n" in config, (status, config)
-    # Saving again replaces the section rather than adding another.
-    credentials(action="save", client_id="456-def", client_secret="GOCSPX-new", token=token)
-    config = rclone_config.read_text(encoding="utf-8")
-    assert config.count("[gdrive]") == 1 and "client_id = 456-def" in config and "123-abc" not in config
-    # Anything incomplete or odd is refused and changes nothing.
-    before = rclone_config.read_text(encoding="utf-8")
-    for fields in ({"client_id": "", "client_secret": "s", "token": token},
-                   {"client_id": "id", "client_secret": "s", "token": "not json"},
-                   {"client_id": "id", "client_secret": "s", "token": '{"refresh_token":"x"}'},
-                   {"client_id": "id", "client_secret": "s", "token": '{"access_token":"ya29.x","expiry":"2026-10-28T11:00:00Z"}'},
-                   {"client_id": "id with space", "client_secret": "s", "token": token},
-                   {"client_id": "id", "client_secret": "s\nx = y", "token": token},
-                   {"client_id": "id", "client_secret": "s", "token": token.replace("}", "\n}")}):
-        status, _ = credentials(action="save", **fields)
-        assert status == 400 and rclone_config.read_text(encoding="utf-8") == before, fields
-    status, _ = request("POST", "/upload-credentials", urllib.parse.urlencode(
-        {"action": "save", "client_id": "id", "client_secret": "s", "token": token}).encode())
-    assert status != 200 and rclone_config.read_text(encoding="utf-8") == before  # no CSRF token
+    status, _ = request("POST", "/upload-credentials", urllib.parse.urlencode({"action": "remove"}).encode())
+    assert status != 200 and "[gdrive]" in rclone_config.read_text(encoding="utf-8")  # no CSRF token
     status, _ = credentials(action="remove")
     config = rclone_config.read_text(encoding="utf-8")
     assert status == 200 and "[gdrive]" not in config and "[other]" in config
@@ -278,17 +262,18 @@ try:
     assert 'data-service=gdrive style="grid-column:1/-1" hidden>' in page, page[page.index("upload-credentials"):][:300]
     assert 'data-service=dropbox style="grid-column:1/-1">' in page
     assert re.search(r'<option value="dropbox"[^>]*selected', page) and not re.search(r'<option value="gdrive"[^>]*selected', page)
-    # Saving credentials for the other service keeps that service shown, without changing the saved setting.
-    status, page = credentials(action="save", service="gdrive", client_id="123-abc", client_secret="GOCSPX-g", token=token)
+    # Changing the other service's credentials keeps that service shown, without changing the saved setting.
+    status, page = credentials(action="remove", service="gdrive")
     assert status == 200 and 'data-service=gdrive style="grid-column:1/-1">' in page and \
         'data-service=dropbox style="grid-column:1/-1" hidden>' in page, page[page.index("upload-credentials"):][:300]
     assert re.search(r'<option value="gdrive"[^>]*selected', page)
     assert re.search(r'^service = dropbox$', camera_ini.read_text(encoding="utf-8"), re.M)
     # Dropbox has its own form and section; Google's is untouched by it, and the page names both.
-    credentials(action="save", client_id="123-abc", client_secret="GOCSPX-g", token=token)
+    with rclone_config.open("a", encoding="utf-8") as config_file:
+        config_file.write(google_section.replace("GOCSPX-abc_DEF", "GOCSPX-g"))
     page, _ = parameters()
     assert "id=upload-credentials-dropbox-status" in page and ">Dropbox credentials<" in page
-    assert page.count("No credentials saved yet") == 1 and "Credentials saved for remote gdrive" in page
+    assert page.count("No credentials saved yet") == 1 and "Signed in to Google Drive." in page
     dropbox_token = '{"access_token":"sl.SECRETDBX","token_type":"bearer","refresh_token":"DBXREFRESH","expiry":"2026-10-28T11:00:00Z"}'
     status, _ = credentials(action="save", service="dropbox", client_id="appkey123", client_secret="appsecret456",
                             token=dropbox_token)
