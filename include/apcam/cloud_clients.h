@@ -23,9 +23,12 @@
 /* The Dropbox app the camera signs in to, so that users need no Dropbox app of their own. It is an "App folder" app
  * (the camera sees only Apps/<app name>) with the files.metadata.read and files.content.write permissions. The camera
  * signs in with PKCE, so only the app key is needed: it is public, and the app secret is never used. A build can use
- * another app: make DROPBOX_APP_KEY=... With no app key, the web page says this firmware cannot sign in to Dropbox. */
+ * another app: make DROPBOX_APP_KEY=... With no app key, the web page says this firmware cannot sign in to Dropbox.
+ *
+ * ArduPilot's app key below is committed on purpose: an app key only identifies the app, and it is sent in the clear
+ * in the sign-in link the user opens. It is not a secret and gives no access to any account. */
 #ifndef APCAM_DROPBOX_APP_KEY
-#define APCAM_DROPBOX_APP_KEY ""
+#define APCAM_DROPBOX_APP_KEY "swcr2q9e7uj4sak"
 #endif
 
 /* The user opens the authorize page in their browser; with no redirect address, Dropbox shows them a code to copy
