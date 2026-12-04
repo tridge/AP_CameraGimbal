@@ -2,8 +2,9 @@
  * pieces through upload sessions, and a check of every upload against
  * Dropbox's content hash. The app should have the "App folder" permission, so
  * paths are below the app's own folder. The credentials are read from the
- * rclone-format file the web page writes (client_id and client_secret are the
- * Dropbox app key and secret, and the token holds a refresh_token). */
+ * rclone-format file the web page writes (client_id is the Dropbox app key, and the token holds a
+ * refresh_token). Signing in on the web page uses PKCE, which needs no app secret; credentials made with an app's own
+ * secret (client_secret) also work. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -188,8 +189,9 @@ bool APC_DropboxBackend::init(const ca_upload_target *t, char *error, size_t err
     if (t->api_port) _api_port = _content_port = t->api_port;
 
     char token[4352]; /* the web page accepts a token of up to 4096 characters */
+    if (!config_value(t->credentials_path, t->credentials_section, "client_secret", _secret, sizeof(_secret)))
+        _secret[0] = '\0';
     if (!config_value(t->credentials_path, t->credentials_section, "client_id", _key, sizeof(_key)) ||
-        !config_value(t->credentials_path, t->credentials_section, "client_secret", _secret, sizeof(_secret)) ||
         !config_value(t->credentials_path, t->credentials_section, "token", token, sizeof(token)) ||
         !json_string(token, "refresh_token", _refresh_token, sizeof(_refresh_token)) || !_refresh_token[0]) {
         secure_zero(token, sizeof(token));
@@ -234,7 +236,7 @@ bool APC_DropboxBackend::refresh_access_token(char *error, size_t error_size)
     add("grant_type", "refresh_token");
     add("refresh_token", _refresh_token);
     add("client_id", _key);
-    add("client_secret", _secret);
+    if (_secret[0]) add("client_secret", _secret);
     if (!built || used + 1 >= sizeof(form)) {
         secure_zero(form, sizeof(form));
         set_error(error, error_size, "credentials too long");
@@ -271,7 +273,8 @@ bool APC_DropboxBackend::refresh_access_token(char *error, size_t error_size)
         json_string(_scratch, "error_description", description, sizeof(description));
         _credentials_rejected = r.status == 400 || r.status == 401;
         if (!strcmp(code, "invalid_grant")) {
-            set_error(error, error_size, "Dropbox refused the credentials: the token has been revoked or is not valid. Authorise again");
+            set_error(error, error_size, "Dropbox refused the credentials: the token has been revoked or is not valid. "
+                      "Sign in with Dropbox again on the Cloud Upload tab");
         } else {
             set_error(error, error_size, "Dropbox %s the credentials (HTTP %d%s%s%s%s)",
                       _credentials_rejected ? "refused" : "could not check", r.status, code[0] ? ": " : "", code,

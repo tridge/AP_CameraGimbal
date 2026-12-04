@@ -125,8 +125,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with lock:
             if url.path == "/oauth2/token":
                 form = urllib.parse.parse_qs(data.decode())
+                # An app's own key and secret, or ArduPilot's app signed in to with PKCE (no secret).
+                app = (form.get("client_id"), form.get("client_secret"))
                 if form.get("grant_type") != ["refresh_token"] or form.get("refresh_token") != ["refresh-tok"] or \
-                        form.get("client_id") != ["appkey"] or form.get("client_secret") != ["app/secret+="]:
+                        app not in ((["appkey"], ["app/secret+="]), (["pkce-key"], None)):
                     return self.reply(400, {"error": "invalid_grant", "error_description": "refresh token is malformed"})
                 state["token_n"] += 1
                 state["valid_token"] = ("sl.u.token%d" % state["token_n"]) + "x" * 1300  # as long as the real ones

@@ -252,6 +252,18 @@ int main(int argc, char **argv)
     delete dbx;
     stop = false;
 
+    /* credentials from signing in on the web page (PKCE): no app secret, and none is sent */
+    const std::string pkce_credentials = g_dir + "/pkce.conf";
+    write_file(pkce_credentials, "[dropbox]\ntype = dropbox\nclient_id = pkce-key\n"
+               "token = {\"access_token\":\"old\",\"token_type\":\"bearer\",\"refresh_token\":\"refresh-tok\"}\n");
+    t = target(&stop, pkce_credentials.c_str());
+    dbx = ca_upload_backend_create(&t, error, sizeof(error));
+    CHECK(dbx != NULL);
+    if (dbx) {
+        CHECK(dbx->put("photos", "pkce.jpg", photo.c_str(), NULL, NULL, error, sizeof(error)) == CA_PUT_UPLOADED);
+        delete dbx;
+    }
+
     /* credentials Dropbox refuses: a clear message, with no retry delay */
     t = target(&stop, bad_credentials.c_str());
     dbx = ca_upload_backend_create(&t, error, sizeof(error));
@@ -259,7 +271,7 @@ int main(int argc, char **argv)
     if (dbx) {
         start = now_s();
         CHECK(dbx->put("photos", "a.jpg", photo.c_str(), NULL, NULL, error, sizeof(error)) == CA_PUT_FAILED);
-        CHECK(strstr(error, "refused") != NULL && strstr(error, "Authorise again") != NULL);
+        CHECK(strstr(error, "refused") != NULL && strstr(error, "Sign in with Dropbox again") != NULL);
         CHECK(now_s() - start < 2);
         delete dbx;
     }
