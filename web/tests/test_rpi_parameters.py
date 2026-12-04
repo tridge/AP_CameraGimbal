@@ -184,7 +184,7 @@ try:
     # The status comes first, then Cloud service (left) and Upload to cloud (right), then the
     # credentials for the selected service, then the rest.
     assert page.index("id=upload-status") < page.index('name="upload_service"') < page.index('name="upload_enable"')
-    assert page.index('name="upload_enable"') < page.index("name=client_id") < page.index('name="upload_folder"')
+    assert page.index('name="upload_enable"') < page.index("id=google-sign-in>") < page.index('name="upload_folder"')
     # Upload now is a button for a form outside the parameters form (forms cannot be nested).
     assert "<button type=submit form=upload-now" in page
     assert page.index("<form id=upload-now") < page.index("<form method=post action=/parameters>") < page.index("form=upload-now")
@@ -237,7 +237,7 @@ try:
     google_block = page[page.index("data-service=gdrive"):page.index("data-service=dropbox")]
     assert "id=google-sign-in>" in google_block and "id=google-sign-in-steps hidden" in google_block, google_block
     assert "name=client_id" not in google_block and "name=token" not in google_block, google_block
-    assert ">Sign out<" not in google_block  # nothing to sign out of yet
+    assert "formnovalidate hidden>Sign out<" in google_block  # nothing to sign out of yet: the button is hidden
     rclone_config.write_text("[other]\ntype = sftp\ntoken = keepme\n", encoding="utf-8")
     status, _ = credentials(action="save", client_id="123-abc.apps.googleusercontent.com",
                             client_secret="GOCSPX-abc_DEF", token=token)
@@ -268,29 +268,32 @@ try:
         'data-service=dropbox style="grid-column:1/-1" hidden>' in page, page[page.index("upload-credentials"):][:300]
     assert re.search(r'<option value="gdrive"[^>]*selected', page)
     assert re.search(r'^service = dropbox$', camera_ini.read_text(encoding="utf-8"), re.M)
-    # Dropbox has its own form and section; Google's is untouched by it, and the page names both.
+    # Dropbox has its own form and section; Google's is untouched by it, and the page names both. Dropbox is also
+    # signed in to on the page (test_dropbox_sign_in.py): a button, not boxes, and nothing can be pasted in.
     with rclone_config.open("a", encoding="utf-8") as config_file:
         config_file.write(google_section.replace("GOCSPX-abc_DEF", "GOCSPX-g"))
     page, _ = parameters()
-    assert "id=upload-credentials-dropbox-status" in page and ">Dropbox credentials<" in page
+    assert "id=upload-credentials-dropbox-status" in page and ">Dropbox<" in page
     assert page.count("No credentials saved yet") == 1 and "Signed in to Google Drive." in page
+    dropbox_block = page[page.index("data-service=dropbox"):]
+    dropbox_block = dropbox_block[:dropbox_block.index("</div></div>")]
+    assert "id=dropbox-sign-in>" in dropbox_block and "id=dropbox-sign-in-steps hidden" in dropbox_block, dropbox_block
+    assert "name=client_id" not in dropbox_block and "name=token" not in dropbox_block
+    # The pasted-code box has no name, so the parameters form never sends it.
+    assert re.search(r"<input id=dropbox-sign-in-code [^>]*>", dropbox_block) and \
+        not re.search(r"<input id=dropbox-sign-in-code [^>]*name=", dropbox_block)
     dropbox_token = '{"access_token":"sl.SECRETDBX","token_type":"bearer","refresh_token":"DBXREFRESH","expiry":"2026-10-28T11:00:00Z"}'
-    status, _ = credentials(action="save", service="dropbox", client_id="appkey123", client_secret="appsecret456",
-                            token=dropbox_token)
-    config = rclone_config.read_text(encoding="utf-8")
-    assert status == 200 and "[dropbox]\ntype = dropbox\nclient_id = appkey123\n" in config, config
-    assert "client_secret = appsecret456\ntoken = " + dropbox_token in config
-    assert config.count("[gdrive]") == 1 and "client_id = 123-abc" in config and "[other]" in config
-    page, _ = parameters()
-    assert "Credentials saved for Dropbox" in page and "appkey123" in page
-    for secret in ("appsecret456", "SECRETDBX", "DBXREFRESH", "GOCSPX-g"):
-        assert secret not in page, secret
-    # A service the page does not know, or a token without a refresh token, is refused.
     before = rclone_config.read_text(encoding="utf-8")
-    for fields in ({"service": "onedrive", "client_id": "id", "client_secret": "s", "token": token},
-                   {"service": "dropbox", "client_id": "id", "client_secret": "s", "token": '{"access_token":"sl.x"}'}):
-        status, _ = credentials(action="save", **fields)
+    for fields in ({"service": "dropbox", "client_id": "appkey123", "client_secret": "appsecret456", "token": dropbox_token},
+                   {"service": "onedrive", "action": "remove"}):
+        status, _ = credentials(**{"action": "save", **fields})
         assert status == 400 and rclone_config.read_text(encoding="utf-8") == before, fields
+    with rclone_config.open("a", encoding="utf-8") as config_file:
+        config_file.write("[dropbox]\ntype = dropbox\nclient_id = appkey123\ntoken = " + dropbox_token + "\n\n")
+    page, _ = parameters()
+    assert "Signed in to Dropbox." in page and page.count(">Sign out<") == 2
+    for secret in ("SECRETDBX", "DBXREFRESH", "GOCSPX-g"):
+        assert secret not in page, secret
     status, _ = credentials(action="remove", service="dropbox")
     config = rclone_config.read_text(encoding="utf-8")
     assert status == 200 and "[dropbox]" not in config and "[gdrive]" in config and "[other]" in config

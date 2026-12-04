@@ -776,13 +776,6 @@ enum string_id {
     S_UPLOAD_CRED_HELP,
     S_UPLOAD_CRED_SAVED_FOR,
     S_UPLOAD_CRED_NONE,
-    S_UPLOAD_CRED_ID,
-    S_UPLOAD_CRED_SECRET,
-    S_UPLOAD_CRED_TOKEN,
-    S_UPLOAD_CRED_SAVE,
-    S_UPLOAD_CRED_REMOVE,
-    S_UPLOAD_CRED_SAVED,
-    S_UPLOAD_CRED_REPLACE,
     S_UPLOAD_CRED_REMOVED,
     S_UPLOAD_NOW,
     S_UPLOAD_NOW_SENT,
@@ -792,22 +785,34 @@ enum string_id {
     S_UPLOAD_CRED_FAILED,
     S_UPLOAD_DBX_HEADING,
     S_UPLOAD_DBX_HELP,
-    S_UPLOAD_DBX_ID,
-    S_UPLOAD_DBX_SECRET,
     S_UPLOAD_DBX_SAVED_FOR,
     S_GOOGLE_SIGN_IN,
-    S_GOOGLE_SIGN_OUT,
+    S_SIGN_OUT,
     S_GOOGLE_STEPS,
     S_GOOGLE_WAITING,
-    S_GOOGLE_CANCEL,
+    S_SIGN_IN_CANCEL,
     S_GOOGLE_DONE,
     S_GOOGLE_DENIED,
     S_GOOGLE_EXPIRED,
-    S_GOOGLE_CLOCK,
+    S_SIGN_IN_SUPERSEDED,
+    S_SIGN_IN_CLOCK,
     S_GOOGLE_FAILED,
     S_GOOGLE_UNREACHABLE,
     S_GOOGLE_UNAVAILABLE,
     S_GOOGLE_STARTING,
+    S_DROPBOX_SIGN_IN,
+    S_DROPBOX_UNAVAILABLE,
+    S_DROPBOX_OPEN,
+    S_DROPBOX_STEPS,
+    S_DROPBOX_CODE,
+    S_DROPBOX_FINISH,
+    S_DROPBOX_DONE,
+    S_DROPBOX_FAILED,
+    S_DROPBOX_UNREACHABLE,
+    S_DROPBOX_NO_SIGN_IN,
+    S_DROPBOX_CODE_INVALID,
+    S_DROPBOX_CODE_REFUSED,
+    S_DROPBOX_CHECKING,
     S_COUNT
 };
 
@@ -1640,37 +1645,42 @@ static constexpr Translations translations = [] {
     result[S_UPLOAD_CRED_HELP] = {"Sign in with the Google account whose Drive the camera should upload to. You need a phone or computer with internet access, and the camera needs internet access too. The camera can see and change only the files and folders it uploads, nothing else in your Drive.", "使用要上传到其 Drive 的 Google 帐号登录。您需要一部可以上网的手机或电脑，相机也需要能够上网。相机只能查看和更改它自己上传的文件和文件夹，无法访问您 Drive 中的其他内容。", "アップロード先の Drive を持つ Google アカウントでログインします。インターネットに接続できるスマートフォンかコンピューターが必要で、カメラもインターネットに接続できる必要があります。カメラが見たり変更したりできるのは、自分でアップロードしたファイルとフォルダーだけで、Drive のほかの内容にはアクセスできません。"};
     result[S_UPLOAD_CRED_SAVED_FOR] = {"Signed in to Google Drive.", "已登录 Google Drive。", "Google Drive にログイン済みです。"};
     result[S_UPLOAD_CRED_NONE] = {"No credentials saved yet.", "尚未保存凭据。", "認証情報はまだ保存されていません。"};
-    result[S_UPLOAD_CRED_ID] = {"Client ID", "客户端 ID", "クライアント ID"};
-    result[S_UPLOAD_CRED_SECRET] = {"Client secret", "客户端密钥", "クライアントシークレット"};
-    result[S_UPLOAD_CRED_TOKEN] = {"Token from rclone authorize", "rclone authorize 输出的令牌", "rclone authorize のトークン"};
-    result[S_UPLOAD_CRED_SAVE] = {"Save credentials", "保存凭据", "認証情報を保存"};
-    result[S_UPLOAD_CRED_REMOVE] = {"Remove credentials", "删除凭据", "認証情報を削除"};
-    result[S_UPLOAD_CRED_SAVED] = {"Credentials saved. Now enter a folder name below.", "凭据已保存。请在下方输入文件夹名称。", "認証情報を保存しました。下にフォルダー名を入力してください。"};
-    result[S_UPLOAD_CRED_REPLACE] = {"Saved; enter a new one to replace it", "已保存；输入新的内容可替换", "保存済み。置き換えるには新しく入力してください"};
-    result[S_UPLOAD_DBX_HEADING] = {"Dropbox credentials", "Dropbox 凭据", "Dropbox の認証情報"};
-    result[S_UPLOAD_DBX_HELP] = {"You create your own Dropbox app (Scoped access, App folder, with the files.metadata.read and files.content.write permissions), then run rclone authorize \"dropbox\" \"APP_KEY\" \"APP_SECRET\" on a computer with a browser and paste the token it prints here. The secret and token are stored on this device in a file only the camera software can read, and are never shown again.", "您需要自行创建 Dropbox 应用（Scoped access、App folder，并授予 files.metadata.read 和 files.content.write 权限），然后在有浏览器的电脑上运行 rclone authorize \"dropbox\" \"APP_KEY\" \"APP_SECRET\"，并将其输出的令牌粘贴到此处。密钥和令牌保存在本设备上仅相机软件可读的文件中，且不会再次显示。", "Dropbox アプリを自分で作成します（Scoped access、App folder、files.metadata.read・files.content.write の権限）。その後、ブラウザーのあるコンピューターで rclone authorize \"dropbox\" \"APP_KEY\" \"APP_SECRET\" を実行し、表示されたトークンをここに貼り付けます。シークレットとトークンは、カメラのソフトウェアだけが読めるファイルにこのデバイス上で保存され、再表示されません。"};
-    result[S_UPLOAD_DBX_ID] = {"App key", "应用 Key", "アプリキー"};
-    result[S_UPLOAD_DBX_SECRET] = {"App secret", "应用 Secret", "アプリシークレット"};
-    result[S_UPLOAD_DBX_SAVED_FOR] = {"Credentials saved for Dropbox.", "已为 Dropbox 保存凭据。", "Dropbox の認証情報が保存されています。"};
+    result[S_UPLOAD_DBX_HEADING] = {"Dropbox", "Dropbox", "Dropbox"};
+    result[S_UPLOAD_DBX_HELP] = {"Sign in with the Dropbox account the camera should upload to. You need a phone or computer with internet access, and the camera needs internet access too. The camera can use only its own folder, Apps/APCameraGimbal, nothing else in your Dropbox.", "使用相机要上传到的 Dropbox 帐号登录。您需要一部可以上网的手机或电脑，相机也需要能够上网。相机只能使用它自己的文件夹 Apps/APCameraGimbal，无法访问您 Dropbox 中的其他内容。", "アップロード先の Dropbox アカウントでログインします。インターネットに接続できるスマートフォンかコンピューターが必要で、カメラもインターネットに接続できる必要があります。カメラが使えるのは自分のフォルダー Apps/APCameraGimbal だけで、Dropbox のほかの内容にはアクセスできません。"};
+    result[S_UPLOAD_DBX_SAVED_FOR] = {"Signed in to Dropbox.", "已登录 Dropbox。", "Dropbox にログイン済みです。"};
     result[S_GOOGLE_SIGN_IN] = {"Sign in with Google", "使用 Google 登录", "Google でログイン"};
-    result[S_GOOGLE_SIGN_OUT] = {"Sign out", "退出登录", "ログアウト"};
+    result[S_SIGN_OUT] = {"Sign out", "退出登录", "ログアウト"};
     result[S_GOOGLE_STEPS] = {"On a phone or computer, open %s and enter this code:", "请在手机或电脑上打开 %s 并输入以下代码：", "スマートフォンかコンピューターで %s を開き、次のコードを入力してください:"};
     result[S_GOOGLE_WAITING] = {"Waiting for you to allow access on Google's page…", "正在等待您在 Google 页面上允许访问…", "Google のページでアクセスが許可されるのを待っています…"};
-    result[S_GOOGLE_CANCEL] = {"Cancel", "取消", "キャンセル"};
+    result[S_SIGN_IN_CANCEL] = {"Cancel", "取消", "キャンセル"};
     result[S_GOOGLE_DONE] = {"Signed in to Google Drive. Now set the folder and enable uploads below, then save the settings.", "已登录 Google Drive。请在下方设置文件夹并启用上传，然后保存设置。", "Google Drive にログインしました。下でフォルダーを設定してアップロードを有効にし、設定を保存してください。"};
     result[S_GOOGLE_DENIED] = {"Access was not allowed on Google's page. Sign in again to try once more.", "未在 Google 页面上允许访问。请重新登录再试一次。", "Google のページでアクセスが許可されませんでした。もう一度ログインしてください。"};
     result[S_GOOGLE_EXPIRED] = {"The code expired before it was used. Sign in again for a new code.", "代码在使用前已过期。请重新登录以获取新代码。", "コードが使われる前に期限切れになりました。もう一度ログインして新しいコードを取得してください。"};
-    result[S_GOOGLE_CLOCK] = {"The camera's clock is not set, so it cannot make a secure connection to Google. Set the time on the Status page and try again.", "相机时钟尚未设置，因此无法与 Google 建立安全连接。请在状态页面设置时间后重试。", "カメラの時計が設定されていないため、Google に安全に接続できません。ステータスページで時刻を設定してからやり直してください。"};
+    result[S_SIGN_IN_SUPERSEDED] = {"Another sign-in was started, here or on another page, so this one was stopped. Click the sign-in button again.", "已在此处或其他页面开始了另一次登录，因此此次登录已停止。请再次点击登录按钮。", "別のログインが（このページまたは別のページで）開始されたため、このログインは停止しました。もう一度ログインボタンをクリックしてください。"};
+    result[S_SIGN_IN_CLOCK] = {"The camera's clock is not set, so it cannot make a secure connection to the cloud service. Set the time on the Status page and try again.", "相机时钟尚未设置，因此无法与云服务建立安全连接。请在状态页面设置时间后重试。", "カメラの時計が設定されていないため、クラウドサービスに安全に接続できません。ステータスページで時刻を設定してからやり直してください。"};
     result[S_GOOGLE_FAILED] = {"Google sign-in failed: %s", "Google 登录失败：%s", "Google へのログインに失敗しました: %s"};
     result[S_GOOGLE_UNREACHABLE] = {"The camera cannot reach Google (%s). It needs an internet connection to sign in.", "相机无法连接 Google（%s）。登录需要互联网连接。", "カメラが Google に接続できません（%s）。ログインにはインターネット接続が必要です。"};
     result[S_GOOGLE_UNAVAILABLE] = {"This firmware was built without a Google client ID, so it cannot sign in to Google Drive.", "此固件构建时未包含 Google 客户端 ID，因此无法登录 Google Drive。", "このファームウェアは Google クライアント ID なしでビルドされたため、Google Drive にログインできません。"};
     result[S_GOOGLE_STARTING] = {"Asking Google for a code…", "正在向 Google 请求代码…", "Google にコードを要求しています…"};
+    result[S_DROPBOX_SIGN_IN] = {"Sign in with Dropbox", "使用 Dropbox 登录", "Dropbox でログイン"};
+    result[S_DROPBOX_UNAVAILABLE] = {"This firmware was built without a Dropbox app key, so it cannot sign in to Dropbox.", "此固件构建时未包含 Dropbox 应用 Key，因此无法登录 Dropbox。", "このファームウェアは Dropbox アプリキーなしでビルドされたため、Dropbox にログインできません。"};
+    result[S_DROPBOX_OPEN] = {"Open Dropbox's sign-in page (new tab)", "打开 Dropbox 登录页面（新标签页）", "Dropbox のログインページを開く（新しいタブ）"};
+    result[S_DROPBOX_STEPS] = {"Sign in there and click Allow. Dropbox then shows a code: copy it, and paste it below. You can also open the page on a phone and type the code here.", "请在该页面登录并点击“允许”。Dropbox 随后会显示一个代码：复制并粘贴到下方。也可以在手机上打开该页面，然后在此处输入代码。", "そのページでログインして「許可」をクリックします。Dropbox にコードが表示されるので、コピーして下に貼り付けてください。スマートフォンでページを開き、ここにコードを入力することもできます。"};
+    result[S_DROPBOX_CODE] = {"Code from Dropbox", "来自 Dropbox 的代码", "Dropbox のコード"};
+    result[S_DROPBOX_FINISH] = {"Finish signing in", "完成登录", "ログインを完了"};
+    result[S_DROPBOX_DONE] = {"Signed in to Dropbox. Now set the folder and enable uploads below, then save the settings.", "已登录 Dropbox。请在下方设置文件夹并启用上传，然后保存设置。", "Dropbox にログインしました。下でフォルダーを設定してアップロードを有効にし、設定を保存してください。"};
+    result[S_DROPBOX_FAILED] = {"Dropbox sign-in failed: %s", "Dropbox 登录失败：%s", "Dropbox へのログインに失敗しました: %s"};
+    result[S_DROPBOX_UNREACHABLE] = {"The camera cannot reach Dropbox (%s). It needs an internet connection to sign in.", "相机无法连接 Dropbox（%s）。登录需要互联网连接。", "カメラが Dropbox に接続できません（%s）。ログインにはインターネット接続が必要です。"};
+    result[S_DROPBOX_NO_SIGN_IN] = {"This sign-in has expired or was cancelled. Click Sign in with Dropbox to start again.", "此次登录已过期或已取消。请点击“使用 Dropbox 登录”重新开始。", "このログインは期限切れか、キャンセルされました。「Dropbox でログイン」をクリックしてやり直してください。"};
+    result[S_DROPBOX_CODE_INVALID] = {"Paste the code Dropbox shows after you click Allow.", "请粘贴点击“允许”后 Dropbox 显示的代码。", "「許可」をクリックした後に Dropbox が表示するコードを貼り付けてください。"};
+    result[S_DROPBOX_CODE_REFUSED] = {"Dropbox did not accept that code. Check it was copied whole; a code works only once and for a few minutes, so if it still fails, click Sign in with Dropbox for a new one.", "Dropbox 未接受该代码。请检查是否完整复制；代码只能使用一次且仅在几分钟内有效，如果仍然失败，请点击“使用 Dropbox 登录”获取新代码。", "Dropbox がそのコードを受け付けませんでした。全体をコピーしたか確認してください。コードは一度だけ、数分間しか使えないため、それでも失敗する場合は「Dropbox でログイン」で新しいコードを取得してください。"};
+    result[S_DROPBOX_CHECKING] = {"Checking the code with Dropbox…", "正在向 Dropbox 验证代码…", "Dropbox でコードを確認しています…"};
     result[S_UPLOAD_NOW] = {"Upload now", "立即上传", "今すぐアップロード"};
     result[S_UPLOAD_NOW_WAITING] = {"Upload requested, but it cannot start yet: %s.", "已请求上传，但暂时无法开始：%s。", "アップロードを要求しましたが、まだ開始できません：%s。"};
     result[S_UPLOAD_NOW_SENT] = {"Upload requested. It starts at once, even if the camera is recording or the vehicle is armed.", "已请求上传。即使相机正在录像或飞行器已解锁，也会立即开始。", "アップロードを要求しました。録画中や機体がアーム中でも、すぐに開始します。"};
     result[S_UPLOAD_NOW_FAILED] = {"Cannot request an upload: %s", "无法请求上传：%s", "アップロードを要求できません: %s"};
-    result[S_UPLOAD_CRED_REMOVED] = {"Credentials removed.", "凭据已删除。", "認証情報を削除しました。"};
-    result[S_UPLOAD_CRED_INVALID] = {"Enter the client ID, the client secret and the token (a single line starting with { ).", "请输入客户端 ID、客户端密钥和令牌（以 { 开头的单行内容）。", "クライアント ID、クライアントシークレット、トークン（{ で始まる1行）を入力してください。"};
+    result[S_UPLOAD_CRED_REMOVED] = {"Signed out. The camera no longer has access; you can also remove it in your account's connected apps.", "已退出登录。相机不再具有访问权限；您也可以在帐号的已连接应用中将其移除。", "ログアウトしました。カメラはもうアクセスできません。アカウントの接続済みアプリからも削除できます。"};
+    result[S_UPLOAD_CRED_INVALID] = {"Credentials are set only by signing in on the Cloud Upload tab.", "凭据只能通过在云上传选项卡中登录来设置。", "認証情報は、クラウドアップロードタブでログインした場合にのみ設定されます。"};
     result[S_UPLOAD_CRED_FAILED] = {"Cannot save credentials: %s", "无法保存凭据：%s", "認証情報を保存できません: %s"};
     return result;
 }();

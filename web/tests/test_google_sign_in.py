@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Google Drive sign-in on the Cloud Upload tab (web/APC_GoogleSignIn.h), against a fake Google sign-in server on
+"""Google Drive sign-in on the Cloud Upload tab (web/APC_CloudSignIn.h), against a fake Google sign-in server on
 loopback TLS: the code shown, waiting for the user, Google's pace, the token saved for the uploader, refusals,
 cancelling, and a camera that cannot reach Google.
 Usage: test_google_sign_in.py <RPi web host binary> <its test root>"""
@@ -137,16 +137,30 @@ def request(method, path, body=None):
     return result
 
 
-def post(path, csrf):
-    status, body = request("POST", path, urllib.parse.urlencode({"csrf": csrf}).encode())
+def post(path, csrf, **fields):
+    status, body = request("POST", path, urllib.parse.urlencode({"csrf": csrf, **fields}).encode())
     assert status == 200, (path, status, body[:300])
     return json.loads(body)
+
+
+attempt = ""  # which sign-in this "page" started: the start reply gives it, and every later request sends it back
+
+
+def google_start(csrf):
+    global attempt
+    reply = post("/upload-google-start", csrf)
+    attempt = reply.get("attempt", "")
+    return reply
+
+
+def page_post(path, csrf):
+    return post(path, csrf, attempt=attempt)
 
 
 def wait_for_google(csrf, interval=1):
     """Polls as the page does, once Google's interval has passed."""
     time.sleep(interval + 0.1)
-    return post("/upload-google-poll", csrf)
+    return page_post("/upload-google-poll", csrf)
 
 
 try:
@@ -159,11 +173,12 @@ try:
     assert status == 403 and not google["requests"], status
 
     # The code and Google's address for the page; the device code stays on the camera, readable only by it.
-    reply = post("/upload-google-start", csrf)
+    reply = google_start(csrf)
+    assert re.fullmatch(r"[0-9a-f]{32}", reply.pop("attempt")), reply
     assert reply == {"state": "code", "code": "ABCD-EFGH", "url": "https://www.google.com/device", "interval": 1}, reply
     assert oct(state_file.stat().st_mode & 0o777) == "0o600" and "dev-code/1+2=" in state_file.read_text()
     # Google is not asked again before its interval has passed.
-    assert post("/upload-google-poll", csrf) == {"state": "pending"} and token_requests() == 0
+    assert page_post("/upload-google-poll", csrf) == {"state": "pending"} and token_requests() == 0
     # Waiting for the user.
     assert wait_for_google(csrf) == {"state": "pending"} and token_requests() == 1
     # "Slow down" makes the camera wait 5 s longer between questions.
@@ -176,7 +191,7 @@ try:
     # A new sign-in replaces the old; once the user allows access, the token is saved for the uploader.
     rclone_config.write_text("[other]\ntype = sftp\ntoken = keepme\n", encoding="utf-8")
     reset_google(token=["authorization_pending", "allow"])
-    assert post("/upload-google-start", csrf)["state"] == "code"
+    assert google_start(csrf)["state"] == "code"
     assert wait_for_google(csrf) == {"state": "pending"}
     reply = wait_for_google(csrf)
     assert reply["state"] == "done" and "Signed in to Google Drive" in reply["message"], reply
@@ -189,7 +204,7 @@ try:
         token["token_type"] == "Bearer" and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", token["expiry"]), token
     assert "[other]\ntype = sftp\ntoken = keepme" in config
     assert oct(rclone_config.stat().st_mode & 0o777) == "0o600"
-    assert not state_file.exists() and post("/upload-google-poll", csrf) == {"state": "none"}
+    assert not state_file.exists() and page_post("/upload-google-poll", csrf)["state"] == "failed"
     _, page = request("GET", "/parameters")
     assert "Signed in to Google Drive." in page and ">Sign out<" in page
     for secret in ("ya29", "REFRESH", CLIENT_SECRET):
@@ -198,30 +213,59 @@ try:
     # The user says no, or takes too long: the page is told, and the saved sign-in is untouched.
     for answer, words in (("access_denied", "not allowed"), ("expired_token", "expired")):
         reset_google(token=[answer])
-        assert post("/upload-google-start", csrf)["state"] == "code"
+        assert google_start(csrf)["state"] == "code"
         reply = wait_for_google(csrf)
         assert reply["state"] == "failed" and words in reply["message"], reply
         assert not state_file.exists() and rclone_config.read_text(encoding="utf-8") == config
 
     # Cancelling forgets the code.
     reset_google()
-    assert post("/upload-google-start", csrf)["state"] == "code" and state_file.exists()
-    assert post("/upload-google-cancel", csrf) == {"state": "none"} and not state_file.exists()
-    assert post("/upload-google-poll", csrf) == {"state": "none"} and token_requests() == 0
+    assert google_start(csrf)["state"] == "code" and state_file.exists()
+    assert page_post("/upload-google-cancel", csrf) == {"state": "none"} and not state_file.exists()
+    assert page_post("/upload-google-poll", csrf)["state"] == "failed" and token_requests() == 0
+
+    # Two pages (two tabs): the sign-in started last is the camera's. The older page is told and cannot take its
+    # code, or cancel it, or sign the camera in to the wrong account.
+    reset_google(token=["allow"])
+    google_start(csrf)
+    first = attempt
+    google_start(csrf)
+    assert attempt != first
+    time.sleep(1.1)
+    stale = post("/upload-google-poll", csrf, attempt=first)
+    assert stale["state"] == "failed" and "Another sign-in was started" in stale["message"] and token_requests() == 0, stale
+    assert post("/upload-google-poll", csrf)["state"] == "failed" and token_requests() == 0  # no attempt at all
+    assert post("/upload-google-cancel", csrf, attempt=first) == {"state": "none"} and state_file.exists()
+    assert page_post("/upload-google-poll", csrf)["state"] == "done"  # the newer page still completes
+    # Signing out ends a sign-in still waiting, so a page left open cannot sign the camera in again.
+    reset_google(token=["allow"])
+    google_start(csrf)
+    status, _ = request("POST", "/upload-credentials", urllib.parse.urlencode(
+        {"csrf": csrf, "action": "remove", "service": "gdrive"}).encode())
+    assert status == 200 and not state_file.exists() and "[gdrive]" not in rclone_config.read_text(encoding="utf-8")
+    time.sleep(1.1)
+    assert page_post("/upload-google-poll", csrf)["state"] == "failed" and token_requests() == 0
+
+    # The credentials and the sign-in beside them cannot be downloaded through the file pages.
+    google_start(csrf)
+    for name in (rclone_config, state_file):
+        status, body = request("GET", "/file?download=1&path=" + urllib.parse.quote(str(name)))
+        assert status == 403 and "dev-code" not in body and "token" not in body, (name, status, body[:200])
+    assert post("/upload-google-cancel", csrf, attempt=attempt) == {"state": "none"}
 
     # Google refuses the firmware's client: its reason is shown.
     reset_google(start="invalid_client")
-    reply = post("/upload-google-start", csrf)
+    reply = google_start(csrf)
     assert reply["state"] == "failed" and "invalid_client: The OAuth client was not found." in reply["message"], reply
 
     # A camera that cannot reach Google says so.
     csrf = start_web({**environment, "CAMERA_APP_UPLOAD_TEST_ENDPOINT": f"localhost:{closed_port}"})
-    reply = post("/upload-google-start", csrf)
+    reply = google_start(csrf)
     assert reply["state"] == "failed" and "cannot reach Google" in reply["message"], reply
     # And while waiting for the user, a lost connection only delays: the code is kept.
     csrf = start_web(environment)
     reset_google()
-    assert post("/upload-google-start", csrf)["state"] == "code"
+    assert google_start(csrf)["state"] == "code"
     csrf = start_web({**environment, "CAMERA_APP_UPLOAD_TEST_ENDPOINT": f"localhost:{closed_port}"})
     reply = wait_for_google(csrf)
     assert reply["state"] == "pending" and "cannot reach Google" in reply["message"] and state_file.exists(), reply

@@ -6685,6 +6685,9 @@ static void send_parameters_script(int fd)
         {"googleWaiting", T(S_GOOGLE_WAITING)},
         {"googleStarting", T(S_GOOGLE_STARTING)},
         {"googleFailed", T(S_GOOGLE_FAILED)},
+        {"dropboxFailed", T(S_DROPBOX_FAILED)},
+        {"dropboxChecking", T(S_DROPBOX_CHECKING)},
+        {"dropboxNoCode", T(S_DROPBOX_CODE_INVALID)},
 #endif
     };
     send_script(fd, items, sizeof(items) / sizeof(items[0]), parameters_script);
@@ -7886,6 +7889,10 @@ static void send_file_response(int client, const APC_HTTPRequest *request,
         send_text_error(client, 404, "Not Found", error, NULL);
         return;
     }
+    if (upload_is_credentials_file(resolved)) {
+        send_text_error(client, 403, "Forbidden", "The cloud upload credentials are not available for download.", NULL);
+        return;
+    }
     file = open(resolved, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     /* camera-app holds an exclusive lock while appending each MP4 frame or raw Matroska cluster.
      * Snapshot its length between writes, then release the lock so recording
@@ -8381,7 +8388,8 @@ static void handle_request(int fd, const char *peer)
             log_message("CSRF check failed from %s for %s", peer, request.path);
             if (strcmp(request.path, "/live/control") == 0 ||
                 strcmp(request.path, "/sensors/lidar") == 0 ||
-                strncmp(request.path, "/upload-google-", 15) == 0
+                strncmp(request.path, "/upload-google-", 15) == 0 ||
+                strncmp(request.path, "/upload-dropbox-", 16) == 0
 #if APCAM_TARGET == APCAM_TARGET_C11
                 || strcmp(request.path, "/sensors/record/start") == 0
                 || strcmp(request.path, "/sensors/record/stop") == 0
@@ -8684,14 +8692,21 @@ static void handle_request(int fd, const char *peer)
             log_message("Google Drive sign-in started by %s", peer);
             google_sign_in_start(fd);
         } else if (strcmp(request.path, "/upload-google-poll") == 0) {
-            google_sign_in_poll(fd, peer);
+            google_sign_in_poll(fd, &request, peer);
         } else if (strcmp(request.path, "/upload-google-cancel") == 0) {
-            google_sign_in_cancel(fd);
+            sign_in_cancel(fd, &request, "google");
+        } else if (strcmp(request.path, "/upload-dropbox-start") == 0) {
+            log_message("Dropbox sign-in started by %s", peer);
+            dropbox_sign_in_start(fd);
+        } else if (strcmp(request.path, "/upload-dropbox-finish") == 0) {
+            dropbox_sign_in_finish(fd, &request, peer);
+        } else if (strcmp(request.path, "/upload-dropbox-cancel") == 0) {
+            sign_in_cancel(fd, &request, "dropbox");
         } else if (strcmp(request.path, "/upload-credentials") == 0) {
             bool removed = false;
             if (upload_credentials_update(&request, &removed, error, sizeof(error))) {
                 log_message("cloud upload credentials %s by %s", removed ? "removed" : "saved", peer);
-                send_parameter_page(fd, T(removed ? S_UPLOAD_CRED_REMOVED : S_UPLOAD_CRED_SAVED), false, &request);
+                send_parameter_page(fd, T(S_UPLOAD_CRED_REMOVED), false, &request);
             } else {
                 log_message("cloud upload credentials not saved for %s: %s", peer, error);
                 send_parameter_page(fd, error, true, &request);

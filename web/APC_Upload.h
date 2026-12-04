@@ -4,9 +4,9 @@
 #include "APC_StringBuffer.h"
 
 #if APCAM_HAVE_UPLOAD
-/* Cloud upload: the camera app sends the files to the cloud service. This page
- * shows its status, signs in to Google Drive (APC_GoogleSignIn.h) and stores the user's own Dropbox
- * credentials. Both are kept in a file in rclone's format, which only the camera software can read. */
+/* Cloud upload: the camera app sends the files to the cloud service. This page shows
+ * its status and signs in to Google Drive and Dropbox (APC_CloudSignIn.h). The credentials
+ * are kept in a file in rclone's format, which only the camera software can read. */
 #define UPLOAD_REMOTE_NAME APCAM_UPLOAD_REMOTE_NAME
 
 /* explicit_bzero is not in every C library the cameras use (uClibc lacks it); volatile stores are not
@@ -21,6 +21,20 @@ static const char *upload_rclone_config_path(void)
 {
     const char *path = getenv("CAMERA_APP_RCLONE_CONFIG");
     return path != NULL && *path ? path : APCAM_RCLONE_CONFIG;
+}
+
+/* Whether a resolved path is the credentials file or one beside it (its lock, a sign-in in progress, a temporary copy).
+ * The file pages must not serve these: they hold the cloud services' tokens. */
+static bool upload_is_credentials_file(const char *resolved)
+{
+    char config[PATH_MAX], directory[PATH_MAX], real_directory[PATH_MAX], prefix[2 * PATH_MAX + 2];
+    snprintf(config, sizeof(config), "%s", upload_rclone_config_path());
+    const char *slash = strrchr(config, '/');
+    if (slash == NULL) snprintf(directory, sizeof(directory), ".");  /* a bare file name is in the working directory */
+    else snprintf(directory, sizeof(directory), "%.*s", slash == config ? 1 : (int)(slash - config), config);
+    if (realpath(directory, real_directory) == NULL) return false;
+    snprintf(prefix, sizeof(prefix), "%s%s%s", real_directory, strcmp(real_directory, "/") == 0 ? "" : "/", (slash == NULL ? config : slash + 1));
+    return strncmp(resolved, prefix, strlen(prefix)) == 0;
 }
 
 static bool upload_status_value(const char *text, const char *key, char *out, size_t size)
@@ -186,22 +200,22 @@ static void send_upload_status(int fd)
     send_response(fd, 200, "OK", "text/plain; charset=utf-8", body.data(), body.size(), "Cache-Control: no-store\r\n");
 }
 
-static bool upload_credential_valid(const char *text, size_t length, bool token);
 static bool google_sign_in_available(void);
+static bool dropbox_sign_in_available(void);
 
-/* The cloud services with credentials of their own. Each has a section in the credentials
- * file, a rclone remote type, a form, and its own words on the page. */
+/* The cloud services. Each has a section in the credentials file, a form (for signing out), and its own words on
+ * the page. The user signs in on the page (APC_CloudSignIn.h). */
 struct upload_service_ui {
-    const char *section, *type, *form;
+    const char *section, *form;
     const char *guide_anchor; /* the part of the setup guide for this service */
-    string_id heading, help, saved_for, id_label, secret_label;
-    bool sign_in; /* signed in on the page (Google), not credentials pasted in */
+    string_id heading, help, saved_for, sign_in, unavailable;
+    bool (*available)(void); /* this firmware has the service's sign-in */
 };
 static const struct upload_service_ui upload_services[] = {
-    {UPLOAD_REMOTE_NAME, "drive", "upload-credentials", "google-drive", S_UPLOAD_CRED_HEADING, S_UPLOAD_CRED_HELP,
-     S_UPLOAD_CRED_SAVED_FOR, S_UPLOAD_CRED_ID, S_UPLOAD_CRED_SECRET, true},
-    {APCAM_UPLOAD_DROPBOX_NAME, "dropbox", "upload-credentials-dropbox", "dropbox", S_UPLOAD_DBX_HEADING, S_UPLOAD_DBX_HELP,
-     S_UPLOAD_DBX_SAVED_FOR, S_UPLOAD_DBX_ID, S_UPLOAD_DBX_SECRET, false},
+    {UPLOAD_REMOTE_NAME, "upload-credentials", "google-drive", S_UPLOAD_CRED_HEADING, S_UPLOAD_CRED_HELP,
+     S_UPLOAD_CRED_SAVED_FOR, S_GOOGLE_SIGN_IN, S_GOOGLE_UNAVAILABLE, google_sign_in_available},
+    {APCAM_UPLOAD_DROPBOX_NAME, "upload-credentials-dropbox", "dropbox", S_UPLOAD_DBX_HEADING, S_UPLOAD_DBX_HELP,
+     S_UPLOAD_DBX_SAVED_FOR, S_DROPBOX_SIGN_IN, S_DROPBOX_UNAVAILABLE, dropbox_sign_in_available},
 };
 
 static const struct upload_service_ui *upload_service_named(const char *name, size_t length)
@@ -219,44 +233,18 @@ static bool upload_credentials_saved(const struct upload_service_ui *service)
     snprintf(header, sizeof(header), "[%s]", service->section);
     snprintf(later, sizeof(later), "\n[%s]", service->section);
     const bool saved = config != NULL && (strncmp(config, header, strlen(header)) == 0 || strstr(config, later) != NULL);
+    if (config != NULL) upload_zero(config, size);
     free(config);
     return saved;
 }
 
-/* The client ID saved in the service's section, if it is plain enough to put in
- * the page unescaped (the save path only allows these characters). */
-static void upload_saved_client_id(const struct upload_service_ui *service, char *out, size_t size)
-{
-    size_t file_size;
-    char *config = read_file(upload_rclone_config_path(), 65536, &file_size);
-    char header[32];
-    snprintf(header, sizeof(header), "[%s]", service->section);
-    out[0] = '\0';
-    bool inside = false;
-    for (const char *line = config; line != NULL && *line;) {
-        const size_t length = strcspn(line, "\n");
-        if (line[0] == '[') {
-            inside = strncmp(line, header, strlen(header)) == 0;
-        } else if (inside && strncmp(line, "client_id = ", 12) == 0 && length - 12 < size &&
-                   upload_credential_valid(line + 12, length - 12, false)) {
-            memcpy(out, line + 12, length - 12);
-            out[length - 12] = '\0';
-            break;
-        }
-        line += length;
-        if (*line == '\n') line++;
-    }
-    free(config);
-}
-
-/* The inputs belong to a separate upload-credentials form per service, which sit
- * before the parameters form because forms cannot be nested. */
+/* The service's sign-in: a button that starts it, Sign out once signed in (a button for the service's form, which
+ * sits before the parameters form because forms cannot be nested), and the steps the page's script fills in. */
 static void append_upload_credentials_block(APC_StringBuffer *page, const struct upload_service_ui *service)
 {
-    char id[208] = "";
     const bool saved = upload_credentials_saved(service);
-    if (saved) upload_saved_client_id(service, id, sizeof(id));
-    const char *replace = saved ? T(S_UPLOAD_CRED_REPLACE) : "";
+    const bool google = service == &upload_services[0];
+    const char *name = google ? "google" : "dropbox";
     page->appendf("<h3>%s</h3><p class=help>", T(service->heading));
     page->append_html(T(service->help));
     page->appendf("</p><p class=help><a href=\"%s#%s\" target=_blank rel=\"noopener noreferrer\">", APCAM_UPLOAD_GUIDE_URL,
@@ -264,41 +252,35 @@ static void append_upload_credentials_block(APC_StringBuffer *page, const struct
     page->append_html(T(S_UPLOAD_SETUP_GUIDE));
     page->appendf("</a></p><p class=notice id=%s-status>", service->form);
     page->append_html(T(saved ? service->saved_for : S_UPLOAD_CRED_NONE));
-    if (service->sign_in) {
-        /* Google: a button that starts the sign-in, and the steps the page's script fills in with Google's code. */
-        page->append("</p>");
-        if (google_sign_in_available()) {
-            page->appendf("<p><button type=button id=google-sign-in>%s</button>", T(S_GOOGLE_SIGN_IN));
-        } else {
-            page->append("<p class=\"notice error\">");
-            page->append_html(T(S_GOOGLE_UNAVAILABLE));
-            page->append("</p><p>");
-        }
-        if (saved)
-            page->appendf(" <button type=submit form=%s name=action value=remove formnovalidate>%s</button>", service->form,
-                          T(S_GOOGLE_SIGN_OUT));
-        page->append("</p><div id=google-sign-in-steps hidden><p>");
-        page->appendf(T(S_GOOGLE_STEPS), "<a id=google-sign-in-url target=_blank rel=\"noopener noreferrer\"></a>");
-        page->append("</p><p id=google-sign-in-code style=\"font:600 1.6em monospace;letter-spacing:.1em\"></p>"
-                     "<p class=help id=google-sign-in-message aria-live=polite></p>");
-        page->appendf("<p><button type=button id=google-sign-in-cancel>%s</button></p></div>", T(S_GOOGLE_CANCEL));
-        return;
+    page->append("</p>");
+    if (service->available()) {
+        page->appendf("<p><button type=button id=%s-sign-in>%s</button>", name, T(service->sign_in));
+    } else {
+        page->append("<p class=\"notice error\">");
+        page->append_html(T(service->unavailable));
+        page->append("</p><p>");
     }
-    /* The secret and token are never sent back. The client ID is not secret, so it is shown.
-     * new-password keeps password managers from filling the login into these boxes. */
-    page->appendf("</p><p><label>%s<br><input form=%s name=client_id size=60 maxlength=200 "
-                  "autocomplete=off spellcheck=false value=\"%s\"></label></p>", T(service->id_label), service->form, id);
-    page->appendf("<p><label>%s<br><input form=%s name=client_secret type=password size=60 "
-                  "maxlength=200 autocomplete=new-password placeholder=\"", T(service->secret_label), service->form);
-    page->append_html(replace);
-    page->appendf("\"></label></p><p><label>%s<br><textarea form=%s name=token rows=4 cols=60 "
-                  "style=\"min-height:0;height:6.5em\" maxlength=4096 autocomplete=off spellcheck=false placeholder=\"",
-                  T(S_UPLOAD_CRED_TOKEN), service->form);
-    page->append_html(replace);
-    page->append("\"></textarea></label></p>");
-    page->appendf("<p><button type=submit form=%s name=action value=save>%s</button> "
-                  "<button type=submit form=%s name=action value=remove formnovalidate>%s</button></p>",
-                  service->form, T(S_UPLOAD_CRED_SAVE), service->form, T(S_UPLOAD_CRED_REMOVE));
+    /* Always there, hidden until signed in, so the page's script can show it after a sign-in. */
+    page->appendf(" <button type=submit id=%s-sign-out form=%s name=action value=remove formnovalidate%s>%s</button>", name,
+                  service->form, saved ? "" : " hidden", T(S_SIGN_OUT));
+    page->appendf("</p><div id=%s-sign-in-steps hidden><p>", name);
+    if (google) {
+        /* Google's address and code, then the camera waits for the user to allow access. */
+        page->appendf(T(S_GOOGLE_STEPS), "<a id=google-sign-in-url target=_blank rel=\"noopener noreferrer\"></a>");
+        page->append("</p><p id=google-sign-in-code style=\"font:600 1.6em monospace;letter-spacing:.1em\"></p>");
+    } else {
+        /* Dropbox's page, then the code it shows pasted here. The box has no name, so it is never sent with the
+         * parameters form it sits in. */
+        page->append("<a id=dropbox-sign-in-url target=_blank rel=\"noopener noreferrer\">");
+        page->append_html(T(S_DROPBOX_OPEN));
+        page->append("</a></p><p class=help>");
+        page->append_html(T(S_DROPBOX_STEPS));
+        page->appendf("</p><p><label>%s<br><input id=dropbox-sign-in-code size=50 maxlength=256 autocomplete=off "
+                      "spellcheck=false autocapitalize=off></label></p>", T(S_DROPBOX_CODE));
+    }
+    page->appendf("<p class=help id=%s-sign-in-message aria-live=polite></p><p>", name);
+    if (!google) page->appendf("<button type=button id=dropbox-sign-in-finish>%s</button> ", T(S_DROPBOX_FINISH));
+    page->appendf("<button type=button id=%s-sign-in-cancel>%s</button></p></div>", name, T(S_SIGN_IN_CANCEL));
 }
 
 /* Which service's credentials the page shows: the one just saved or removed, then the one in the
@@ -330,20 +312,6 @@ static void append_upload_credentials(APC_StringBuffer *page, const struct uploa
         append_upload_credentials_block(page, &service);
         page->append("</div>");
     }
-}
-
-static bool upload_credential_valid(const char *text, size_t length, bool token)
-{
-    if (token) {
-        if (length < 2 || length > 4096 || text[0] != '{' || text[length - 1] != '}' ||
-            strstr(text, "\"access_token\"") == NULL || strstr(text, "\"refresh_token\"") == NULL) return false;
-        for (size_t i = 0; i < length; i++) {
-            if ((unsigned char)text[i] < 0x20 || (unsigned char)text[i] > 0x7e) return false;
-        }
-        return true;
-    }
-    return length >= 1 && length <= 200 &&
-           strspn(text, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~-") == length;
 }
 
 /* Replace (or with a NULL section remove) one section of the rclone config,
@@ -435,52 +403,36 @@ static void upload_trim(char *text, size_t *length)
     text[*length] = '\0';
 }
 
+static void sign_in_forget(const char *service); /* APC_CloudSignIn.h, included below */
+
+/* POST /upload-credentials with action=remove: signs out of a service by deleting its credentials. */
 static bool upload_credentials_update(const APC_HTTPRequest *request, bool *removed,
                                       char *error, size_t error_size)
 {
-    size_t action_length = 0, id_length = 0, secret_length = 0, token_length = 0, service_length = 0;
+    size_t action_length = 0, service_length = 0;
     char *action = form_value(request, "action", &action_length);
     char *service_name = form_value(request, "service", &service_length);
     /* No service named means Google Drive, as before the form had one. */
     const struct upload_service_ui *service = service_name == NULL ? &upload_services[0]
                                                                    : upload_service_named(service_name, service_length);
-    char *id = form_value(request, "client_id", &id_length);
-    char *secret = form_value(request, "client_secret", &secret_length);
-    char *token = form_value(request, "token", &token_length);
-    bool ok = false;
-    if (id != NULL) upload_trim(id, &id_length);
-    if (secret != NULL) upload_trim(secret, &secret_length);
-    if (token != NULL) upload_trim(token, &token_length);
     *removed = action != NULL && action_length == strlen("remove") && memcmp(action, "remove", action_length) == 0;
-    if (service == NULL || (service->sign_in && !*removed)) {
-        /* Google's credentials come only from signing in on the page. */
-        snprintf(error, error_size, "%s", T(S_UPLOAD_CRED_INVALID));
-    } else if (*removed) {
-        ok = upload_replace_section(upload_rclone_config_path(), service->section, NULL, error, error_size);
-    } else if (id == NULL || secret == NULL || token == NULL ||
-               !upload_credential_valid(id, id_length, false) ||
-               !upload_credential_valid(secret, secret_length, false) ||
-               !upload_credential_valid(token, token_length, true)) {
+    bool ok = false;
+    if (service == NULL || !*removed) {
+        /* Credentials come only from signing in on the page. */
         snprintf(error, error_size, "%s", T(S_UPLOAD_CRED_INVALID));
     } else {
-        char section[4096 + 512];
-        snprintf(section, sizeof(section), "[%s]\ntype = %s\nclient_id = %s\n"
-                 "client_secret = %s\ntoken = %s\n\n", service->section, service->type, id, secret, token);
-        ok = upload_replace_section(upload_rclone_config_path(), service->section, section, error, error_size);
-        upload_zero(section, sizeof(section));
+        /* A sign-in still waiting is ended first (this waits for a token being saved), or the token could be saved
+         * after the credentials are removed. It also stops a page left open from signing the camera in again. */
+        sign_in_forget(service == &upload_services[0] ? "google" : "dropbox");
+        ok = upload_replace_section(upload_rclone_config_path(), service->section, NULL, error, error_size);
     }
-    if (secret != NULL) upload_zero(secret, secret_length);
-    if (token != NULL) upload_zero(token, token_length);
     free(action);
     free(service_name);
-    free(id);
-    free(secret);
-    free(token);
     return ok;
 }
 
-/* The credentials inputs sit in the Cloud Upload tab but belong to this form,
- * which comes before the parameters form because forms cannot be nested. */
+/* The Sign out buttons sit in the Cloud Upload tab but belong to these forms,
+ * which come before the parameters form because forms cannot be nested. */
 static void append_upload_credentials_form(APC_StringBuffer *page)
 {
     page->appendf("<form id=upload-credentials method=post action=/upload-credentials data-return-tab>"
@@ -499,6 +451,12 @@ static void append_upload_panel_top(APC_StringBuffer *page)
     page->append("</div>");
 }
 
-#include "APC_GoogleSignIn.h"
+#include "APC_CloudSignIn.h"
 
+#else
+/* A camera without cloud upload has no credentials file for the file pages to hide. */
+static bool upload_is_credentials_file(const char *)
+{
+    return false;
+}
 #endif

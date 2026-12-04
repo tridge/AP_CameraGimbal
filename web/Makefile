@@ -70,8 +70,8 @@ A8_HOST_CHECK := tests/a8-web-host
 
 # Cloud upload's Google Drive sign-in runs in the web server, over the uploader's HTTPS client
 # (camera_app/src/upload/https.cpp) and Mbed TLS. Mbed TLS is built with each camera's compiler into
-# build/<camera>/mbedtls; the host builds share camera_app's. GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET
-# replace the OAuth client in include/apcam/cloud_clients.h.
+# build/<camera>/mbedtls; the host builds share camera_app's. GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and
+# DROPBOX_APP_KEY replace the OAuth clients in include/apcam/cloud_clients.h.
 WEB_TLS_SOURCES := ../camera_app/src/upload/https.cpp
 WEB_TLS_DEPS := $(WEB_TLS_SOURCES) ../camera_app/include/camera_app/https.h ../camera_app/src/upload/upload_util.h \
 	build/upload_ca_bundle.h
@@ -83,6 +83,9 @@ HOST_MBEDTLS := ../camera_app/build/host/mbedtls
 UPLOAD_WEB_BACKENDS := a8 z1mini zr10 mt11 zt30 rpi_libcam_caddx
 ifneq ($(GOOGLE_CLIENT_ID),)
 override WEB_CXXFLAGS += -DAPCAM_GOOGLE_CLIENT_ID='"$(GOOGLE_CLIENT_ID)"' -DAPCAM_GOOGLE_CLIENT_SECRET='"$(GOOGLE_CLIENT_SECRET)"'
+endif
+ifneq ($(DROPBOX_APP_KEY),)
+override WEB_CXXFLAGS += -DAPCAM_DROPBOX_APP_KEY='"$(DROPBOX_APP_KEY)"'
 endif
 # The simulators of cameras with cloud upload have it too.
 SITL_TLS := $(if $(filter $(CAMERA_BACKEND),$(UPLOAD_WEB_BACKENDS)),1)
@@ -212,6 +215,7 @@ test: zt30-parameters-test tests/test_zt30_process $(HOST_TEST) $(A8_HOST_CHECK)
 	python3 tests/test_a8_upgrade.py
 	python3 tests/test_rpi_parameters.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	python3 tests/test_google_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
+	python3 tests/test_dropbox_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	node tests/test_video_uri.js webroot/parameters.js
 	node tests/test_upload_service_ui.js webroot/parameters.js
 	node tests/test_recording.js webroot/recording.js
@@ -250,6 +254,7 @@ $(RPI_HOST_CHECK): mt11-web.cpp gcu_manifest.h z1mini_mavlink.h $(VERSION_HEADER
 		-DAPCAM_TARGET=APCAM_TARGET_RPI_LIBCAM_CADDX -isystem $(RPI_MAVLINK) -DMT11_WEB_TEST \
 		-DCAMERA_APP_UPLOAD_TEST_HOOKS $(call web_tls_flags,$(HOST_MBEDTLS)) \
 		-DAPCAM_GOOGLE_CLIENT_ID='"test-client.apps.googleusercontent.com"' -DAPCAM_GOOGLE_CLIENT_SECRET='"GOCSPX-test"' \
+		-DAPCAM_DROPBOX_APP_KEY='"test-app-key"' \
 		-DAPP_DIR='"$(RPI_TEST_ROOT)/app"' \
 		-DAPP_SELECTION_DIR='"$(RPI_TEST_ROOT)/app"' \
 		-DMEDIA_ROOT='"$(RPI_TEST_ROOT)/mnt"' \
@@ -329,6 +334,7 @@ zt30-web: mt11-web.cpp ../camera_app/src/config.cpp zt30-paths.h zt30-process.h 
 rpi-web-test: $(RPI_HOST_CHECK)
 	python3 tests/test_rpi_parameters.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	python3 tests/test_google_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
+	python3 tests/test_dropbox_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	node tests/test_video_uri.js webroot/parameters.js
 	node tests/test_upload_service_ui.js webroot/parameters.js
 

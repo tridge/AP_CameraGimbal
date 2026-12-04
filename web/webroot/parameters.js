@@ -85,59 +85,75 @@
     const status = document.querySelector('.upload-credentials:not([hidden]) .notice');
     if (again && status) status.scrollIntoView({ block: 'center' });
   }
+  // Signing in to the cloud services (see web/APC_CloudSignIn.h). Each request answers with JSON: a state, and a
+  // message for the page.
+  const signInPost = async (path, csrf, fields = {}) => {
+    const response = await fetch(path, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ csrf, ...fields }).toString(),
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  };
+  // The service's status line, and how to put it back after a cancelled or failed sign-in.
+  const signInStatus = id => {
+    const status = document.getElementById(id);
+    const before = { text: status.textContent, className: status.className };
+    return {
+      show: (text, failed) => { status.textContent = text; status.className = failed ? 'notice error' : 'notice'; },
+      restore: () => { status.textContent = before.text; status.className = before.className; },
+      // Signed in: this is now the status to go back to, and Sign out can be used.
+      signedIn: signOutId => {
+        before.text = status.textContent;
+        before.className = status.className;
+        document.getElementById(signOutId).hidden = false;
+      },
+    };
+  };
   // Google Drive: the camera gets a code from Google, the user enters it at Google's page on any phone or computer,
-  // and the camera asks Google every few seconds whether access was allowed (see web/APC_GoogleSignIn.h).
+  // and the camera asks Google every few seconds whether access was allowed.
   const googleButton = document.getElementById('google-sign-in');
   if (googleButton) {
     const steps = document.getElementById('google-sign-in-steps');
     const link = document.getElementById('google-sign-in-url');
     const code = document.getElementById('google-sign-in-code');
     const message = document.getElementById('google-sign-in-message');
-    const status = document.getElementById('upload-credentials-status');
+    const status = signInStatus('upload-credentials-status');
     const csrf = document.querySelector('#upload-credentials input[name=csrf]').value;
-    const before = { text: status.textContent, className: status.className };
     let timer = null;
-    const post = async path => {
-      const response = await fetch(path, {
-        method: 'POST', credentials: 'same-origin', cache: 'no-store',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'csrf=' + encodeURIComponent(csrf),
-      });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      return response.json();
-    };
+    let attempt = ''; // which sign-in this page started: the camera ignores a page that was left open
     const finish = (text, failed) => {
       clearTimeout(timer);
       timer = null;
       steps.hidden = true;
       googleButton.disabled = false;
-      status.textContent = text;
-      status.className = failed ? 'notice error' : 'notice';
+      if (text === null) status.restore(); else status.show(text, failed);
     };
     const poll = async interval => {
       let reply;
-      try { reply = await post('/upload-google-poll'); } catch (error) { reply = { state: 'pending', message: L.googleFailed.replace('%s', error.message) }; }
-      if (timer === null) return; // cancelled while asking
+      const asked = attempt;
+      try { reply = await signInPost('/upload-google-poll', csrf, { attempt }); } catch (error) { reply = { state: 'pending', message: L.googleFailed.replace('%s', error.message) }; }
+      if (timer === null || asked !== attempt) return; // cancelled, or replaced by a new sign-in, while asking
       if (reply.state === 'pending') {
         message.textContent = reply.message || L.googleWaiting;
         timer = setTimeout(() => poll(interval), interval * 1000);
       } else if (reply.state === 'done') {
         finish(reply.message, false);
+        status.signedIn('google-sign-out');
       } else {
         finish(reply.message || L.googleFailed.replace('%s', reply.state), true);
       }
     };
     googleButton.addEventListener('click', async () => {
-      clearTimeout(timer);
-      timer = null;
+      finish(null);
       googleButton.disabled = true;
-      steps.hidden = true;
-      status.textContent = L.googleStarting;
-      status.className = 'notice';
+      status.show(L.googleStarting, false);
       let reply;
-      try { reply = await post('/upload-google-start'); } catch (error) { reply = { state: 'failed', message: L.googleFailed.replace('%s', error.message) }; }
+      try { reply = await signInPost('/upload-google-start', csrf); } catch (error) { reply = { state: 'failed', message: L.googleFailed.replace('%s', error.message) }; }
       if (reply.state !== 'code') { finish(reply.message, true); return; }
-      status.textContent = before.text;
-      status.className = before.className;
+      attempt = reply.attempt;
+      status.restore();
       link.href = reply.url;
       link.textContent = reply.url;
       code.textContent = reply.code;
@@ -148,8 +164,62 @@
       steps.scrollIntoView({ block: 'nearest' });
     });
     document.getElementById('google-sign-in-cancel').addEventListener('click', () => {
-      post('/upload-google-cancel').catch(() => {});
-      finish(before.text, before.className.includes('error'));
+      signInPost('/upload-google-cancel', csrf, { attempt }).catch(() => {});
+      finish(null);
+    });
+  }
+  // Dropbox: the user opens Dropbox's sign-in page, clicks Allow and pastes back the code Dropbox shows; the camera
+  // exchanges it for the token.
+  const dropboxButton = document.getElementById('dropbox-sign-in');
+  if (dropboxButton) {
+    const steps = document.getElementById('dropbox-sign-in-steps');
+    const link = document.getElementById('dropbox-sign-in-url');
+    const code = document.getElementById('dropbox-sign-in-code');
+    const message = document.getElementById('dropbox-sign-in-message');
+    const finishButton = document.getElementById('dropbox-sign-in-finish');
+    const status = signInStatus('upload-credentials-dropbox-status');
+    const csrf = document.querySelector('#upload-credentials-dropbox input[name=csrf]').value;
+    let attempt = '';
+    const finish = (text, failed) => {
+      steps.hidden = true;
+      code.value = '';
+      dropboxButton.disabled = false;
+      finishButton.disabled = false;
+      if (text === null) status.restore(); else status.show(text, failed);
+    };
+    dropboxButton.addEventListener('click', async () => {
+      finish(null);
+      dropboxButton.disabled = true;
+      let reply;
+      try { reply = await signInPost('/upload-dropbox-start', csrf); } catch (error) { reply = { state: 'failed', message: L.dropboxFailed.replace('%s', error.message) }; }
+      dropboxButton.disabled = false;
+      if (reply.state !== 'link') { finish(reply.message, true); return; }
+      attempt = reply.attempt;
+      link.href = reply.url;
+      message.textContent = '';
+      steps.hidden = false;
+      steps.scrollIntoView({ block: 'nearest' });
+    });
+    const submit = async () => {
+      if (finishButton.disabled) return; // already asking (Enter pressed again)
+      if (!code.value.trim()) { message.textContent = L.dropboxNoCode; return; }
+      finishButton.disabled = true;
+      message.textContent = L.dropboxChecking;
+      let reply;
+      const asked = attempt;
+      try { reply = await signInPost('/upload-dropbox-finish', csrf, { code: code.value.trim(), attempt }); } catch (error) { reply = { state: 'retry', message: L.dropboxFailed.replace('%s', error.message) }; }
+      if (asked !== attempt) return; // a new sign-in was started while asking
+      finishButton.disabled = false;
+      if (reply.state === 'done') { finish(reply.message, false); status.signedIn('dropbox-sign-out'); }
+      else if (reply.state === 'retry') message.textContent = reply.message;
+      else finish(reply.message || L.dropboxFailed.replace('%s', reply.state), true);
+    };
+    finishButton.addEventListener('click', submit);
+    // The box sits inside the parameters form: Enter finishes signing in rather than saving the parameters.
+    code.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); submit(); } });
+    document.getElementById('dropbox-sign-in-cancel').addEventListener('click', () => {
+      signInPost('/upload-dropbox-cancel', csrf, { attempt }).catch(() => {});
+      finish(null);
     });
   }
   const fields = [...form.querySelectorAll('.field input, .field select')];
