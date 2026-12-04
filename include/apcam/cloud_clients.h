@@ -1,17 +1,18 @@
 #ifndef APCAM_CLOUD_CLIENTS_H
 #define APCAM_CLOUD_CLIENTS_H
-/* The OAuth clients the camera signs in to the cloud services with (see web/APC_CloudSignIn.h).
+/* The OAuth clients the camera signs in to the cloud services with (see web/APC_CloudSignIn.h), so that users need no
+ * Google Cloud project or Dropbox app of their own.
  *
- * Google Drive's, so that users need no Google Cloud project of their own.
- * It is a "TVs and Limited Input devices" client with only the drive.file scope (the camera sees only the files it
- * created). Its secret is not a secret in Google's sense: an installed app cannot keep one, and Google expects it to
- * ship in the program. A build can use another client: make GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=...
- * With no client ID, the web page says this firmware cannot sign in to Google Drive. */
+ * Google Drive's is a "TVs and Limited Input devices" client with only the drive.file scope (the camera sees only the
+ * files it created). Its secret is committed on purpose: Google does not treat the secret of an installed app as
+ * confidential, as every copy of the program contains it, and it gives no access without a user signing in. A build can
+ * use another client: make GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... With no client ID, the web page says this
+ * firmware cannot sign in to Google Drive. */
 #ifndef APCAM_GOOGLE_CLIENT_ID
-#define APCAM_GOOGLE_CLIENT_ID ""
+#define APCAM_GOOGLE_CLIENT_ID "705351966933-ph27b97sps6g8ohep7l7pd68360gkrvl.apps.googleusercontent.com"
 #endif
 #ifndef APCAM_GOOGLE_CLIENT_SECRET
-#define APCAM_GOOGLE_CLIENT_SECRET ""
+#define APCAM_GOOGLE_CLIENT_SECRET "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"
 #endif
 
 /* Google's sign-in for devices without a keyboard: the camera gets a short code, and the user enters it at Google's
