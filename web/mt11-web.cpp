@@ -1348,11 +1348,9 @@ static char *read_file(const char *path, size_t limit, size_t *length)
     return buffer;
 }
 
-/* Rotated log files, unless the camera app logs to a journal. */
-#ifndef APP_LOG_COMMAND
-static char *read_file_tail(const char *path, size_t limit, size_t *length)
+/* The end of what an open regular file holds: at most `limit` bytes. Closes `fd`. */
+static char *read_fd_tail(int fd, size_t limit, size_t *length)
 {
-    int fd;
     struct stat st;
     off_t start = 0;
     size_t wanted;
@@ -1360,10 +1358,10 @@ static char *read_file_tail(const char *path, size_t limit, size_t *length)
     char *buffer;
 
     *length = 0;
-    fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
-    if (fstat(fd, &st) < 0 || st.st_size < 0) {
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
         close(fd);
+        errno = EINVAL;
         return NULL;
     }
     if ((uint64_t)st.st_size > limit) start = st.st_size - (off_t)limit;
@@ -1394,22 +1392,29 @@ static char *read_file_tail(const char *path, size_t limit, size_t *length)
     return buffer;
 }
 
-static char *read_app_log_paths(const char *path, const char *old_path,
-                                size_t *length)
+/* The end of a file; O_NONBLOCK so a FIFO cannot block it. */
+static char *read_file_tail(const char *path, size_t limit, size_t *length, int flags = 0)
 {
-    size_t current_len = 0;
+    return read_fd_tail(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | flags), limit, length);
+}
+
+/* The end of a log file and of the one before it. NULL if it exists but is not readable (a pipe, say). */
+static char *read_log_files(const char *path, const char *old_path, size_t *length)
+{
+    size_t current_len;
     size_t old_len = 0;
     char *current = read_file_tail(path, APP_LOG_DISPLAY_SIZE, &current_len);
     char *old = NULL;
     char *combined;
 
-    if (current_len < APP_LOG_DISPLAY_SIZE) {
+    const bool missing = current == NULL && errno == ENOENT;  /* not an unreadable pipe, whose .1 is another file's */
+    if (old_path != NULL && current_len < APP_LOG_DISPLAY_SIZE && (current != NULL || missing)) {
         old = read_file_tail(old_path,
-                             APP_LOG_DISPLAY_SIZE - current_len, &old_len);
+                             APP_LOG_DISPLAY_SIZE - current_len, &old_len, O_NOFOLLOW); /* never through a link */
     }
     if (current == NULL && old == NULL) {
         *length = 0;
-        return strdup("");
+        return missing ? strdup("") : NULL;
     }
     combined = (char*)(malloc(old_len + current_len + 1));
     if (combined == NULL) {
@@ -1426,7 +1431,6 @@ static char *read_app_log_paths(const char *path, const char *old_path,
     free(current);
     return combined;
 }
-#endif
 
 static bool random_token(char output[65])
 {
@@ -4180,12 +4184,88 @@ static char *read_current_app_log(size_t *length)
     *length = used;
     return log;
 }
-#else
-static char *read_current_app_log(size_t *length)
-{
-    return read_app_log_paths(REPLACEMENT_LOG_PATH, REPLACEMENT_LOG_OLD_PATH, length);
-}
 #endif
+
+/* The logs the Debug page can show. An old_path of ".1" is the file's own name with that added. */
+struct log_source {
+    const char *id;
+    const char *description;
+    const char *path;
+    const char *old_path;
+};
+
+static const struct log_source log_sources[] = {
+#ifdef APP_LOG_COMMAND
+    {"app", "Camera app", NULL, NULL},
+#else
+    {"app", "Camera app", REPLACEMENT_LOG_PATH, REPLACEMENT_LOG_OLD_PATH},
+#endif
+    {"web", "Web server", "/proc/self/fd/2", ".1"},
+};
+
+/* The file standard error is: /proc/self/fd/2 reads it even if renamed, macOS has no /proc so asks for its name. */
+static bool log_stderr_file(char *name, size_t size)
+{
+#ifdef __APPLE__
+    char found[PATH_MAX];
+    if (fcntl(2, F_GETPATH, found) < 0) return false;
+    return snprintf(name, size, "%s", found) < (int)size;
+#else
+    const ssize_t length = readlink("/proc/self/fd/2", name, size - 1);
+    if (length <= 0) return false;
+    name[length] = '\0';
+    const char *deleted = strstr(name, " (deleted)");
+    return deleted == NULL || deleted[10] != '\0';  /* an unlinked file has no name: its .1 would be another file's */
+#endif
+}
+
+static bool log_file_name(const struct log_source *source, char *name, size_t size)
+{
+    if (source->path == NULL) return false;
+    if (strcmp(source->path, "/proc/self/fd/2") == 0) return log_stderr_file(name, size) && name[0] == '/';
+    return snprintf(name, size, "%s", source->path) < (int)size && name[0] == '/';
+}
+
+/* The web server's log needs its standard error to be a file (not the systemd journal). */
+static bool log_available(const struct log_source *source)
+{
+    struct stat info;
+    return source->path == NULL || strcmp(source->path, "/proc/self/fd/2") != 0 || (fstat(2, &info) == 0 && S_ISREG(info.st_mode));
+}
+
+static char *read_log(const struct log_source *source, size_t *length)
+{
+#ifdef APP_LOG_COMMAND
+    if (source->path == NULL) return read_current_app_log(length);
+#endif
+    char old[PATH_MAX], file[PATH_MAX];
+    const char *path = source->path;
+    const char *old_path = source->old_path;
+    const bool named = log_file_name(source, file, sizeof(file));
+#ifdef __APPLE__
+    if (strcmp(path, "/proc/self/fd/2") == 0) {  /* no /proc: the name or nothing */
+        if (!named) return NULL;
+        path = file;
+    }
+#endif
+    if (old_path != NULL && old_path[0] == '.') {
+        old_path = named && snprintf(old, sizeof(old), "%s%s", file, old_path) < (int)sizeof(old) ? old : NULL;
+    }
+    return read_log_files(path, old_path, length);
+}
+
+/* The download's name: the file's own with only letters, digits and ._- kept, or "<id>.log". */
+static void log_download_name(const struct log_source *source, char *name, size_t size)
+{
+    char file[PATH_MAX];
+    const char *base = log_file_name(source, file, sizeof(file)) ? strrchr(file, '/') + 1 : "";
+    size_t length = 0;
+    for (; *base && length + 1 < size; base++) {
+        if (isalnum((unsigned char)*base) || strchr("._-", *base) != NULL) name[length++] = *base;
+    }
+    name[length] = '\0';
+    if (length == 0) snprintf(name, size, "%s.log", source->id);
+}
 
 static int lock_restart(char *error, size_t error_size, bool nonblocking = false)
 {
@@ -4868,10 +4948,10 @@ static void append_logo(APC_StringBuffer *page, const char *href)
                     ARDUPILOT_LOGO_URL "\"></a>");
 }
 
-/* " aria-current=page" for the link of the page being shown. */
+/* " aria-current=page" for the link of the page being shown; a query on the route is ignored. */
 static const char *nav_mark(const char *current, const char *link)
 {
-    return strcmp(current, link) == 0 ? " aria-current=page" : "";
+    return strncmp(current, link, strcspn(current, "?")) == 0 && link[strcspn(current, "?")] == '\0' ? " aria-current=page" : "";
 }
 
 /* route and path_argument name the current page so the language form can
@@ -6127,31 +6207,57 @@ static char *render_delete_page(const char *requested_path, size_t *page_len,
 }
 
 static const char *log_page_style = "log.css";
+static const char *log_script = "log.js";
 
-/* the captured application output itself is shown as-is in every language */
-static char *render_log_page(size_t *page_len)
+/* the log itself is shown as-is in every language */
+static char *render_log_page(size_t *page_len, const struct log_source *source)
 {
     APC_StringBuffer page;
-    size_t log_len = 0;
-    char *log = read_current_app_log(&log_len);
+    size_t log_len;
+    char *log = read_log(source, &log_len);
     char title[96];
+    char path[PATH_MAX];
 
-    if (log == NULL) return NULL;
     page.reset();
     snprintf(title, sizeof(title), T(S_TITLE_DEBUG), PRODUCT_NAME);
     append_head(&page, title, log_page_style, "<meta http-equiv=refresh content=3>");
     page.appendf("<header id=top><h1>%s</h1><div class=muted>%s</div></header>",
                T(S_DEBUG_HEADING), T(S_DEBUG_SUBTITLE));
-    append_nav(&page, "/log", NULL);
-    page.appendf("<p><a href=\"/log.txt\">%s</a></p><pre>", T(S_DEBUG_PLAIN_TEXT));
-    if (log_len == 0) {
-        page.append(T(TARGET_TEXT(S_DEBUG_EMPTY_MT11, S_DEBUG_EMPTY_A8)));
+    char route[32];
+    snprintf(route, sizeof(route), "/log?file=%s", source->id);
+    append_nav(&page, route, NULL);
+    page.append("<form class=log-source method=get action=/log><select id=log-file name=file aria-label=\"");
+    page.append_html(T(S_DEBUG_HEADING));
+    page.append("\">");
+    for (const struct log_source &entry : log_sources) {
+        if (!log_available(&entry)) continue;
+        page.appendf("<option value=%s%s>", entry.id, &entry == source ? " selected" : "");
+        page.append_html(entry.description);
+        page.append("</option>");
+    }
+    page.appendf("</select><button type=submit>%s</button>", T(S_APPLY));
+    struct stat shown;
+    if (log != NULL && log_file_name(source, path, sizeof(path)) && stat(path, &shown) == 0) {
+        page.append("<code>");
+        page.append_html(path);
+        page.append("</code>");
+    }
+    page.append("</form>");
+    if (log != NULL) {
+        page.appendf("<p><a href=\"/log.txt?file=%s\">%s</a> &middot; <a href=\"/log.txt?file=%s&amp;download=1\">%s</a></p>",
+                   source->id, T(S_DEBUG_PLAIN_TEXT), source->id, T(S_FILES_DOWNLOAD));
+    }
+    page.append("<pre>");
+    if (log == NULL) {
+        page.append_html(T(S_E_LOG_UNREADABLE));
+    } else if (log_len == 0) {
+        if (source == &log_sources[0]) page.append(T(TARGET_TEXT(S_DEBUG_EMPTY_MT11, S_DEBUG_EMPTY_A8)));
     } else {
         page.append_log_html(log, log_len);
     }
     page.append("</pre><p class=muted>");
-    page.appendf(T(S_DEBUG_FOOTER), log_len, APP_LOG_ROTATE_SIZE / 1024U);
-    page.append("</p></body></html>");
+    if (source == &log_sources[0]) page.appendf(T(S_DEBUG_FOOTER), log_len, APP_LOG_ROTATE_SIZE / 1024U);
+    page.append("</p><script src=/log.js defer></script></body></html>");
     free(log);
     *page_len = page.size();
     return page.release();
@@ -7753,10 +7859,10 @@ done:
 #endif
 }
 
-static void send_log_page(int fd)
+static void send_log_page(int fd, const struct log_source *source)
 {
     size_t length;
-    char *page = render_log_page(&length);
+    char *page = render_log_page(&length, source);
     if (page == NULL) {
         if (send_missing_webroot_error(fd)) return;
         send_text_errorf(fd, 500, "Internal Server Error", S_OUT_OF_MEMORY);
@@ -7766,16 +7872,41 @@ static void send_log_page(int fd)
     free(page);
 }
 
-static void send_log_text(int fd)
+static void send_log_text(int fd, const struct log_source *source, bool download)
 {
-    size_t length = 0;
-    char *log = read_current_app_log(&length);
+    size_t length;
+    char *log = read_log(source, &length);
+    char name[64], headers[128];
     if (log == NULL) {
         send_text_errorf(fd, 500, "Internal Server Error", S_E_LOG_UNREADABLE);
         return;
     }
-    send_response(fd, 200, "OK", "text/plain; charset=utf-8", log, length, NULL);
+    log_download_name(source, name, sizeof(name));
+    snprintf(headers, sizeof(headers), "Content-Disposition: attachment; filename=\"%s\"\r\n", name);
+    send_response(fd, 200, "OK", "text/plain; charset=utf-8", log, length, download ? headers : NULL);
     free(log);
+}
+
+/* ?file=<id> picks the log (the camera app's if it is missing or unknown). */
+static const struct log_source *requested_log_source(const APC_HTTPRequest *request)
+{
+    size_t length;
+    char *id = query_value(request, "file", &length);
+    const struct log_source *found = &log_sources[0];
+    if (id != NULL)
+        for (const struct log_source &entry : log_sources)
+            if (strcmp(id, entry.id) == 0 && log_available(&entry)) found = &entry;
+    free(id);
+    return found;
+}
+
+static bool requested_download(const APC_HTTPRequest *request)
+{
+    size_t length;
+    char *value = query_value(request, "download", &length);
+    const bool download = value != NULL && strcmp(value, "1") == 0;
+    free(value);
+    return download;
 }
 
 static void send_files_page(int fd, const char *path, const char *message, bool is_error)
@@ -8376,9 +8507,11 @@ static void handle_request(int fd, const char *peer)
         }
         free(path);
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/log") == 0) {
-        send_log_page(fd);
+        send_log_page(fd, requested_log_source(&request));
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/log.txt") == 0) {
-        send_log_text(fd);
+        send_log_text(fd, requested_log_source(&request), requested_download(&request));
+    } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/log.js") == 0) {
+        send_asset(fd, log_script, "application/javascript; charset=utf-8");
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/rebooting") == 0) {
         send_rebooting_page(fd);
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/survey/status") == 0) {

@@ -216,6 +216,8 @@ test: zt30-parameters-test tests/test_zt30_process $(HOST_TEST) $(A8_HOST_CHECK)
 	python3 tests/test_rpi_parameters.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	python3 tests/test_google_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	python3 tests/test_dropbox_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
+	python3 tests/test_log_sources.py
+	python3 tests/test_log_page.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	node tests/test_video_uri.js webroot/parameters.js
 	node tests/test_upload_service_ui.js webroot/parameters.js
 	node tests/test_recording.js webroot/recording.js
@@ -335,6 +337,8 @@ rpi-web-test: $(RPI_HOST_CHECK)
 	python3 tests/test_rpi_parameters.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	python3 tests/test_google_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	python3 tests/test_dropbox_sign_in.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
+	python3 tests/test_log_sources.py
+	python3 tests/test_log_page.py ./$(RPI_HOST_CHECK) '$(RPI_TEST_ROOT)'
 	node tests/test_video_uri.js webroot/parameters.js
 	node tests/test_upload_service_ui.js webroot/parameters.js
 
