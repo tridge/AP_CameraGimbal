@@ -230,6 +230,21 @@ try:
     # "Upload now" with the camera app stopped says so and changes nothing.
     status, body = request("POST", "/upload-now", urllib.parse.urlencode({"csrf": csrf}).encode())
     assert status == 400 and "Not available" in body, (status, body[:300])
+    # Each page marks its own menu link, and only that one (the CSS shows it highlighted).
+    for route, link in (("/", "/"), ("/parameters", "/parameters"), ("/raw", "/raw"), ("/users", "/users"),
+                        ("/live", "/live"), ("/sensors", "/sensors"), ("/log", "/log")):
+        status, page = request("GET", route)
+        marked = re.findall(r'<a href="([^"]*)" aria-current=page>', page)
+        assert status == 200 and marked == [link], (route, status, marked)
+    this_file = urllib.parse.quote(os.path.abspath(__file__))
+    media_file = root / "mnt" / "nav-test.txt"  # only files in the media area can be deleted
+    media_file.parent.mkdir(parents=True, exist_ok=True)
+    media_file.write_text("x", encoding="utf-8")
+    for route in ("/files?path=" + urllib.parse.quote(str(rclone_config.parent)), "/view?path=" + this_file,
+                  "/delete-confirm?path=" + urllib.parse.quote(str(media_file))):
+        status, page = request("GET", route)
+        marked = re.findall(r'<a href="([^"]*)" aria-current=page>', page)
+        assert status == 200 and len(marked) == 1 and marked[0].startswith("/files?path="), (route, status, marked)
     page, _ = parameters()
     assert "No credentials saved yet" in page and not rclone_config.exists()
     # Google Drive is signed in to on the page (test_google_sign_in.py), so its block has a button, not boxes,

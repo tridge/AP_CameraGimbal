@@ -4864,19 +4864,29 @@ static void append_logo(APC_StringBuffer *page, const char *href)
                     ARDUPILOT_LOGO_URL "\"></a>");
 }
 
+/* " aria-current=page" for the link of the page being shown. */
+static const char *nav_mark(const char *current, const char *link)
+{
+    return strcmp(current, link) == 0 ? " aria-current=page" : "";
+}
+
 /* route and path_argument name the current page so the language form can
  * return to it */
 static void append_nav(APC_StringBuffer *page, const char *route,
                        const char *path_argument)
 {
+    /* The file viewer and the delete confirmation belong to the Files page. */
+    const char *current = strcmp(route, "/view") == 0 || strcmp(route, "/delete-confirm") == 0 ? "/files" : route;
     append_logo(page, "/#top");
-    page->appendf("<nav><a href=\"/\">%s</a><a href=\"/parameters\">%s</a>"
-                     "<a href=\"/raw\">%s</a><a href=\"/users\">%s</a><a href=\"/files?path=",
-               T(S_NAV_STATUS), T(S_NAV_PARAMETERS), T(S_NAV_RAW), T(S_NAV_USERS));
+    page->appendf("<nav><a href=\"/\"%s>%s</a><a href=\"/parameters\"%s>%s</a>"
+                     "<a href=\"/raw\"%s>%s</a><a href=\"/users\"%s>%s</a><a href=\"/files?path=",
+               nav_mark(current, "/"), T(S_NAV_STATUS), nav_mark(current, "/parameters"), T(S_NAV_PARAMETERS),
+               nav_mark(current, "/raw"), T(S_NAV_RAW), nav_mark(current, "/users"), T(S_NAV_USERS));
     page->append_url(MEDIA_ROOT);
-    page->appendf("\">%s</a><a href=\"/live\">%s</a><a href=\"/sensors\">%s</a>"
-                     "<a href=\"/log\">%s</a>",
-               T(S_NAV_FILES), T(S_NAV_LIVE), T(S_NAV_SENSORS), T(S_NAV_DEBUG));
+    page->appendf("\"%s>%s</a><a href=\"/live\"%s>%s</a><a href=\"/sensors\"%s>%s</a>"
+                     "<a href=\"/log\"%s>%s</a>",
+               nav_mark(current, "/files"), T(S_NAV_FILES), nav_mark(current, "/live"), T(S_NAV_LIVE),
+               nav_mark(current, "/sensors"), T(S_NAV_SENSORS), nav_mark(current, "/log"), T(S_NAV_DEBUG));
     page->appendf("<form class=\"nav-form lang-form\" method=post action=/language>"
                      "<input type=hidden name=csrf value=\"%s\">"
                      "<input type=hidden name=next value=\"", csrf_token);
