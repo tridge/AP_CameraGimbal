@@ -35,6 +35,8 @@
 #define APCAM_HAVE_EXTERNAL_UART 0
 #define APCAM_HAVE_SSH_KEYS 1
 #define APCAM_HAVE_SOC_TEMPERATURE 1
+/* Image tracking frames can feed optical flow. */
+#define APCAM_HAVE_FLOW_FRAMES 1
 #define APCAM_VENDOR_PORT 37260
 #define APCAM_WEB_PORT 80
 #define APCAM_LENS1_TYPE APCAM_LENS_TYPE_RGB

@@ -17,6 +17,8 @@ The motor controller and network handlers never wait for correlation.
 Capability is advertised only when the tracking worker and raw-frame path
 can be opened. Z1 Mini's retained vendor-RTSP mode does not expose raw frames
 and therefore does not advertise tracking. Use its native capture helper.
+Tracking is not advertised while optical flow is enabled (`FLOW_ENABLE`): it
+uses the same frames.
 The tracker has no classification models or pretrained weights.
 
 MT11 has visible, thermal, and combined side-by-side scenes. Combined view

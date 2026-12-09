@@ -338,6 +338,9 @@ class Scene:
             return False
         lat, lon, alt, roll, pitch, yaw = pose
         if self.manager is None:
+            # ArduPilot reports 0, 0 before it has a position: not an origin.
+            if not (record['position']['lat_e7'] or record['position']['lon_e7']):
+                return False
             self.manager = make_manager(self.ren, self.tiles, lat, lon,
                                         max(h for _, h in self.sizes), self.radius)
         manager = self.manager

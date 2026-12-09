@@ -445,6 +445,12 @@ enum string_id {
     S_H_NETWORK_CAPTURE,
     S_P_UART_DEVICE_OVERRIDE,
     S_H_UART_DEVICE_OVERRIDE,
+    S_P_FLOW_ENABLED,
+    S_H_FLOW_ENABLED,
+    S_P_FLOW_MAX_TILT,
+    S_H_FLOW_MAX_TILT,
+    S_P_FLOW_GIMBAL_CHECK,
+    S_H_FLOW_GIMBAL_CHECK,
     S_P_NETWORK_VIDEO1_URI,
     S_P_NETWORK_VIDEO2_URI,
     S_P_NETWORK_VIDEO3_URI,
@@ -1298,6 +1304,12 @@ static constexpr Translations translations = [] {
     result[S_H_NETWORK_CAPTURE] = {"Off by default. Save to start or stop capturing all network interfaces, including loopback. Keeps the latest four 16 MiB PCAP files in DCIM/network on the microSD card. Disable before downloading and open the files in Wireshark.", "默认关闭。保存后开始或停止抓取所有网络接口（包括回环）的数据包。在 microSD 卡的 DCIM/network 中保留最新的四个 16 MiB PCAP 文件。下载前请禁用，然后用 Wireshark 打开。", "初期設定は無効です。保存するとループバックを含む全インターフェースのキャプチャを開始・停止します。microSD の DCIM/network に最新の16 MiB PCAPファイルを4個保持します。ダウンロード前に無効にし、Wiresharkで開いてください。"};
     result[S_P_UART_DEVICE_OVERRIDE] = {"Gimbal link", "云台连接", "ジンバル接続"};
     result[S_H_UART_DEVICE_OVERRIDE] = {"Serial port on the Pi, or a network address such as udp://IP:PORT or tcp://IP:PORT.", "树莓派上的串口，或网络地址，例如 udp://IP:PORT 或 tcp://IP:PORT。", "Pi のシリアルポート、または udp://IP:PORT や tcp://IP:PORT などのネットワークアドレス。"};
+    result[S_P_FLOW_ENABLED] = {"Optical flow", "光流", "オプティカルフロー"};
+    result[S_H_FLOW_ENABLED] = {"Off by default. Measure image motion at the centre of the video and send it to the flight controller as MAVLink OPTICAL_FLOW. Set FLOW_TYPE = 5 and FLOW_OPTIONS = 1 on the flight controller. Applies without restarting.", "默认关闭。测量视频中心区域的图像运动，并以 MAVLink OPTICAL_FLOW 消息发送给飞控。飞控需设置 FLOW_TYPE = 5 和 FLOW_OPTIONS = 1。无需重启即可生效。", "初期設定は無効です。映像中央の動きを測定し、MAVLink OPTICAL_FLOW としてフライトコントローラーへ送信します。フライトコントローラーで FLOW_TYPE = 5 と FLOW_OPTIONS = 1 を設定してください。再起動なしで反映されます。"};
+    result[S_P_FLOW_MAX_TILT] = {"Optical flow maximum tilt (degrees)", "光流最大倾斜角（度）", "オプティカルフロー最大傾斜（度）"};
+    result[S_H_FLOW_MAX_TILT] = {"Flow is sent with quality 0, so the flight controller does not use it, while the camera points further than this from straight down. Default 10.", "相机指向与正下方的夹角超过此角度时，光流以质量 0 发送，飞控不会使用。默认 10。", "カメラが真下からこの角度を超えて傾いている間は品質 0 で送信し、フライトコントローラーは使用しません。初期値は 10 です。"};
+    result[S_P_FLOW_GIMBAL_CHECK] = {"Optical flow gimbal check", "光流云台检查", "オプティカルフローのジンバル確認"};
+    result[S_H_FLOW_GIMBAL_CHECK] = {"Use the gimbal attitude to check that the camera points down and to turn the flow by the gimbal yaw. When it does not point down, or there is no gimbal attitude, flow is still sent but with quality 0, so the flight controller does not use it. Turn off for a camera fixed pointing down.", "使用云台姿态检查相机是否朝下，并按云台偏航角旋转光流。相机未朝下或没有云台姿态时仍发送光流，但质量为 0，飞控不会使用。固定朝下的相机请关闭此项。", "ジンバル姿勢でカメラが下を向いているか確認し、フローをジンバルのヨー角で回転します。下を向いていない場合やジンバル姿勢がない場合も品質 0 で送信し、フライトコントローラーは使用しません。真下に固定したカメラでは無効にしてください。"};
     result[S_P_NETWORK_VIDEO1_URI] = {"Video stream 1 URI", "视频流 1 URI", "映像ストリーム 1 URI"};
     result[S_P_NETWORK_VIDEO2_URI] = {"Video stream 2 URI", "视频流 2 URI", "映像ストリーム 2 URI"};
     result[S_P_NETWORK_VIDEO3_URI] = {"Raw thermal stream URI", "原始热成像流 URI", "生サーマルストリーム URI"};

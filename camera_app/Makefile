@@ -79,6 +79,13 @@ MAVLINK_STAMP := build/$(CAMERA_BACKEND)/mavlink-dialect
 MAVLINK_DEPS := $(APCAM_HEADERS) $(MAVLINK_HEADER) $(MAVLINK_STAMP) include/camera_app/mavlink.h
 MAVLINK_CPPFLAGS := -I$(MAVLINK_GEN_DIR) -DCA_MAVLINK_DIALECT=$(MAVLINK_DIALECT)
 
+# Optical flow: the KLT tracker from the opticalflow library at the top of the repository.
+OPTICALFLOW_ROOT := ../opticalflow
+OPTICAL_FLOW_SOURCES := src/opticalflow/optical_flow.cpp src/opticalflow/flow_klt.cpp $(OPTICALFLOW_ROOT)/src/klt.cpp
+# The optical flow sources for a camera whose target header sets APCAM_HAVE_<property> to 1.
+flow_sources = $(if $(shell grep -Eqs '^.define[[:space:]]+APCAM_HAVE_$(2)[[:space:]]+1([^0-9]|$$)' ../include/apcam/target_$(1).h && echo 1),$(OPTICAL_FLOW_SOURCES))
+OPTICAL_FLOW_APP_SOURCES := $(call flow_sources,$(CAMERA_BACKEND),OPTICAL_FLOW)
+
 # rpi_libcam_caddx combines the Raspberry Pi media backend with the CADDX gimbal.
 ifeq ($(CAMERA_BACKEND),rpi_libcam_caddx)
 BACKEND_DIR := src/backends/rpi_libcam
@@ -87,7 +94,7 @@ else
 BACKEND_DIR := src/backends/$(CAMERA_BACKEND)
 CONTROL_DIR := $(BACKEND_DIR)
 endif
-CPPFLAGS = -Ibuild $(APCAM_CPPFLAGS) -Iinclude -I$(BACKEND_DIR) $(MAVLINK_CPPFLAGS)
+CPPFLAGS = -Ibuild $(APCAM_CPPFLAGS) -Iinclude -I$(BACKEND_DIR) -I$(OPTICALFLOW_ROOT)/include $(MAVLINK_CPPFLAGS)
 # Required language/runtime settings follow user flags, including command-line overrides.
 override CXXFLAGS += -std=gnu++17 -fno-exceptions -fno-rtti -Wno-missing-field-initializers
 APP_CXXFLAGS = $(filter-out -std=%,$(CFLAGS)) $(CXXFLAGS)
@@ -242,11 +249,11 @@ HOST_TARGET := tests/camera-app-host
 A8_HOST_TARGET := tests/camera-app-a8-host
 A8_HOST_SOURCES := $(filter-out src/backends/mt11/control.cpp \
 	src/backends/a8/control.cpp,$(COMMON_SOURCES)) \
-	src/backends/a8/control.cpp src/media/stub.cpp
+	src/backends/a8/control.cpp src/media/stub.cpp $(call flow_sources,a8,OPTICAL_FLOW)
 # RPi target with stub media, for host tests of its MAVLink behaviour.
 RPI_HOST_TARGET := tests/camera-app-rpi-host
 RPI_HOST_SOURCES := $(filter-out $(CONTROL_DIR)/control.cpp src/protocol/unigcs.cpp,$(COMMON_SOURCES)) \
-	src/backends/caddx/control.cpp src/media/stub.cpp src/upload/uploader.cpp src/upload/https.cpp src/upload/gdrive.cpp src/upload/dropbox.cpp src/upload/backend.cpp
+	src/backends/caddx/control.cpp src/media/stub.cpp src/upload/uploader.cpp src/upload/https.cpp src/upload/gdrive.cpp src/upload/dropbox.cpp src/upload/backend.cpp $(OPTICAL_FLOW_SOURCES)
 SITL_VARIANT := $(if $(filter mt11,$(CAMERA_BACKEND)),sitl,$(CAMERA_BACKEND)-sitl)
 SITL_TARGET ?= ../build/$(SITL_VARIANT)/camera-app
 SITL_OBJDIR ?= build/$(SITL_VARIANT)
@@ -266,7 +273,8 @@ $(SITL_UPLOAD_OBJECTS): build/host/mbedtls/stamp
 $(SITL_OBJDIR)/c/src/protocol/mavlink_server.o: | build/upload_ca_bundle.h
 endif
 SITL_SOURCES := $(COMMON_SOURCES) src/media/stub.cpp src/media/sitl_terrain.cpp \
-	src/streaming/live_video_server.cpp src/recording/mp4_minimp4.cpp $(if $(UPLOAD_FIRMWARE),$(UPLOAD_SOURCES))
+	src/streaming/live_video_server.cpp src/recording/mp4_minimp4.cpp $(if $(UPLOAD_FIRMWARE),$(UPLOAD_SOURCES)) \
+	$(call flow_sources,$(CAMERA_BACKEND),FLOW_FRAMES)
 SITL_APP_OBJECTS := $(patsubst %.cpp,$(SITL_OBJDIR)/c/%.o,$(SITL_SOURCES))
 XOP_HOST_SOURCES := $(patsubst $(XOP_ENUM_ROOT)/%,$(RTSP_ROOT)/%,\
 	$(filter-out $(XOP_ENUM_ROOT)/xop/RtspConnection.cpp $(XOP_ENUM_ROOT)/xop/RtpConnection.cpp,\
@@ -280,7 +288,8 @@ SITL_RTSP_OBJECTS := $(SITL_OBJDIR)/rtsp_xop.o $(XOP_HOST_OBJECTS)
 ifeq ($(CAMERA_BACKEND),mt11)
 MT11_XOP_OBJECTS := $(patsubst $(RTSP_ROOT)/%.cpp,build/mt11-xop/%.o,\
     $(filter-out $(RTSP_ROOT)/net/BufferWriter.cpp $(RTSP_ROOT)/net/SocketUtil.cpp,$(XOP_HOST_SOURCES)))
-OBJECTS += $(MT11_XOP_OBJECTS) $(if $(UPLOAD_FIRMWARE),$(UPLOAD_SOURCES:.cpp=.o))
+OBJECTS += $(MT11_XOP_OBJECTS) $(if $(UPLOAD_FIRMWARE),$(UPLOAD_SOURCES:.cpp=.o)) \
+	$(patsubst $(OPTICALFLOW_ROOT)/src/%,build/mt11_%,$(OPTICAL_FLOW_APP_SOURCES:.cpp=.o))
 endif
 # Our adapter includes vendor headers before compiler-generated .d files exist.
 build/rtsp_xop.o build/$(CAMERA_BACKEND)/rtsp_xop.o $(SITL_OBJDIR)/rtsp_xop.o: | $(XOP_PREPARE_STAMP)
@@ -368,7 +377,7 @@ A8_XOP_OBJECTS := $(patsubst $(RTSP_ROOT)/%.cpp,build/$(CAMERA_BACKEND)/xop/%.o,
 	build/$(CAMERA_BACKEND)/xop/xop/RtpConnection.o
 ARM_APP_OBJECTS := $(patsubst %.cpp,build/$(CAMERA_BACKEND)/c/%.o,$(COMMON_SOURCES) \
 	src/streaming/live_video_server.cpp src/recording/mp4_minimp4.cpp \
-	$(if $(UPLOAD_FIRMWARE),$(UPLOAD_SOURCES)) $(BACKEND_DIR)/media.cpp $(BACKEND_DIR)/pipeline.cpp $(if $(filter rpi_libcam_caddx,$(CAMERA_BACKEND)),$(BACKEND_DIR)/jpeg.cpp) $(if $(filter a8 zr10,$(CAMERA_BACKEND)),src/backends/siyi/overlay.cpp) $(if $(filter a8,$(CAMERA_BACKEND)),$(BACKEND_DIR)/isp.cpp) $(if $(filter zr10,$(CAMERA_BACKEND)),src/compat/zr10_uclibc.cpp) $(if $(filter z1mini,$(CAMERA_BACKEND)),$(BACKEND_DIR)/glibc_compat.cpp $(BACKEND_DIR)/native.cpp))
+	$(if $(UPLOAD_FIRMWARE),$(UPLOAD_SOURCES)) $(BACKEND_DIR)/media.cpp $(BACKEND_DIR)/pipeline.cpp $(if $(filter rpi_libcam_caddx,$(CAMERA_BACKEND)),$(BACKEND_DIR)/jpeg.cpp) $(OPTICAL_FLOW_APP_SOURCES) $(if $(filter a8 zr10,$(CAMERA_BACKEND)),src/backends/siyi/overlay.cpp) $(if $(filter a8,$(CAMERA_BACKEND)),$(BACKEND_DIR)/isp.cpp) $(if $(filter zr10,$(CAMERA_BACKEND)),src/compat/zr10_uclibc.cpp) $(if $(filter z1mini,$(CAMERA_BACKEND)),$(BACKEND_DIR)/glibc_compat.cpp $(BACKEND_DIR)/native.cpp))
 OBJECTS := $(ARM_APP_OBJECTS) build/$(CAMERA_BACKEND)/rtsp_xop.o $(A8_XOP_OBJECTS)
 
 $(TARGET): Makefile $(OBJECTS) $(if $(UPLOAD_ANY),$(UPLOAD_MBEDTLS)/stamp)
@@ -532,7 +541,7 @@ $(AUTOFOCUS_TEST_TARGET): tests/test_autofocus.cpp src/media/autofocus.cpp
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $^
 
-$(HOST_TARGET): build/binlog_version.h $(COMMON_SOURCES) src/media/stub.cpp $(MAVLINK_DEPS)
+$(HOST_TARGET): build/binlog_version.h $(COMMON_SOURCES) src/media/stub.cpp $(OPTICAL_FLOW_APP_SOURCES) $(MAVLINK_DEPS)
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -DCAMERA_APP_HOST -o $@ $(filter %.cpp %.o,$^) -lm -lpthread
 
@@ -548,10 +557,24 @@ $(RPI_HOST_TARGET): build/binlog_version.h $(RPI_HOST_SOURCES) $(MAVLINK_DEPS) b
 	$(HOST_CXX) $(CPPFLAGS) -DCAMERA_APP_UPLOAD_TEST_HOOKS -isystem build/host/mbedtls/include $(APP_CXXFLAGS) -o $@ $(filter %.cpp %.o,$^) \
 		build/host/mbedtls/lib/libmbedtls.a build/host/mbedtls/lib/libmbedx509.a build/host/mbedtls/lib/libtfpsacrypto.a -lm -lpthread
 
+.PHONY: opticalflow-test
+opticalflow-test: tests/test_optical_flow
+	$(MAKE) -C $(OPTICALFLOW_ROOT) test
+	./tests/test_optical_flow
+test: opticalflow-test
+
+tests/test_optical_flow: tests/test_optical_flow.cpp include/camera_app/optical_flow.h
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $< -lm
+
 build/mt11_overlay.o: src/backends/mt11/overlay.cpp
 	mkdir -p build
 	$(call progress,Compiling $(notdir $<))
 	$(CXX) $(DEPFLAGS) $(MEDIA_CPPFLAGS) $(APP_CXXFLAGS) -c $< -o $@
+
+build/mt11_klt.o: $(OPTICALFLOW_ROOT)/src/klt.cpp
+	mkdir -p build
+	$(call progress,Compiling $(notdir $<))
+	$(CXX) $(DEPFLAGS) $(CPPFLAGS) $(APP_CXXFLAGS) -c $< -o $@
 
 build/mt11_media.o: $(BACKEND_DIR)/media.cpp $(BACKEND_DIR)/pipeline.h
 	mkdir -p build
@@ -933,7 +956,7 @@ src/backends/a8/control.o src/backends/zr10/control.o src/backends/zt30/control.
 
 ZR10_HOST_TARGET := tests/camera-app-zr10-host
 $(ZR10_HOST_TARGET): CAMERA_BACKEND=zr10
-$(ZR10_HOST_TARGET): build/binlog_version.h $(filter-out src/backends/mt11/control.cpp src/backends/a8/control.cpp src/backends/zr10/control.cpp,$(COMMON_SOURCES)) src/backends/zr10/control.cpp src/backends/siyi/control.cpp src/media/stub.cpp $(MAVLINK_DEPS)
+$(ZR10_HOST_TARGET): build/binlog_version.h $(filter-out src/backends/mt11/control.cpp src/backends/a8/control.cpp src/backends/zr10/control.cpp,$(COMMON_SOURCES)) src/backends/zr10/control.cpp src/backends/siyi/control.cpp src/media/stub.cpp $(call flow_sources,zr10,OPTICAL_FLOW) $(MAVLINK_DEPS)
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $(filter-out src/backends/siyi/control.cpp,$(filter %.cpp %.o,$^)) -lm -lpthread
 
@@ -966,7 +989,7 @@ ifeq ($(CAMERA_BACKEND),z1mini)
 # Exercise the real Z1 media receiver with a local RTSP fixture and PTY MCU.
 Z1_HOST_TARGET := build/z1mini-host/camera-app
 Z1_HOST_SOURCES := $(COMMON_SOURCES) src/backends/z1mini/media.cpp \
-	src/backends/z1mini/pipeline.cpp src/backends/z1mini/native.cpp src/streaming/live_video_server.cpp src/recording/mp4_minimp4.cpp
+	src/backends/z1mini/pipeline.cpp src/backends/z1mini/native.cpp src/streaming/live_video_server.cpp src/recording/mp4_minimp4.cpp $(OPTICAL_FLOW_APP_SOURCES)
 Z1_HOST_OBJECTS := $(patsubst %.cpp,build/z1mini-host/c/%.o,$(Z1_HOST_SOURCES))
 .PHONY: z1mini-host
 z1mini-host: $(Z1_HOST_TARGET)
@@ -1004,17 +1027,17 @@ build/z1mini/ax-capture: src/backends/z1mini/ax_capture.cpp Makefile src/media/o
 thermal-monitor-test: tests/test_thermal_monitor
 	$(PYTHON) -c 'import subprocess; subprocess.run(["./tests/test_thermal_monitor"], check=True, timeout=10)'
 
-tests/test_thermal_monitor: src/media/tracking.cpp build/host/tracking_dlib.o tests/test_thermal_monitor.cpp tests/test_media_backend.h src/media/media.cpp include/camera_app/media.h include/camera_app/binlog.h include/camera_app/exposure.h
+tests/test_thermal_monitor: src/media/tracking.cpp build/host/tracking_dlib.o tests/test_thermal_monitor.cpp tests/test_media_backend.h src/media/media.cpp $(OPTICAL_FLOW_APP_SOURCES) include/camera_app/media.h include/camera_app/binlog.h include/camera_app/exposure.h
 	$(call progress,Linking $@)
-	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_thermal_monitor.cpp src/media/media.cpp src/media/tracking.cpp build/host/tracking_dlib.o -lpthread -lm
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_thermal_monitor.cpp src/media/media.cpp src/media/tracking.cpp $(OPTICAL_FLOW_APP_SOURCES) build/host/tracking_dlib.o -lpthread -lm
 
 .PHONY: thermal-confirm-test
 thermal-confirm-test: tests/test_thermal_confirm
 	$(PYTHON) -c 'import subprocess; subprocess.run(["./tests/test_thermal_confirm"], check=True, timeout=120)'
 
-tests/test_thermal_confirm: src/media/tracking.cpp build/host/tracking_dlib.o tests/test_thermal_confirm.cpp tests/test_media_backend.h src/media/media.cpp include/camera_app/media.h include/camera_app/binlog.h include/camera_app/exposure.h
+tests/test_thermal_confirm: src/media/tracking.cpp build/host/tracking_dlib.o tests/test_thermal_confirm.cpp tests/test_media_backend.h src/media/media.cpp $(OPTICAL_FLOW_APP_SOURCES) include/camera_app/media.h include/camera_app/binlog.h include/camera_app/exposure.h
 	$(call progress,Linking $@)
-	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_thermal_confirm.cpp src/media/media.cpp src/media/tracking.cpp build/host/tracking_dlib.o -lpthread -lm
+	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_thermal_confirm.cpp src/media/media.cpp src/media/tracking.cpp $(OPTICAL_FLOW_APP_SOURCES) build/host/tracking_dlib.o -lpthread -lm
 
 .PHONY: exposure-test
 exposure-test: a8-exposure-test thermal-monitor-test thermal-confirm-test tests/test_exposure tests/test_exposure_native
@@ -1226,7 +1249,7 @@ survey-test: tests/test_survey
 survey-lifecycle-test: build/tests/test_survey_lifecycle
 	$(PYTHON) -c 'import subprocess; subprocess.run(["./build/tests/test_survey_lifecycle"], check=True, timeout=15)'
 
-build/tests/test_survey_lifecycle: tests/test_survey_lifecycle.cpp tests/test_media_backend.h src/media/media.cpp src/media/tracking.cpp src/config.cpp build/host/tracking_dlib.o $(APCAM_HEADERS) $(wildcard include/camera_app/APC_*.h)
+build/tests/test_survey_lifecycle: tests/test_survey_lifecycle.cpp tests/test_media_backend.h src/media/media.cpp src/media/tracking.cpp src/config.cpp $(OPTICAL_FLOW_APP_SOURCES) build/host/tracking_dlib.o $(APCAM_HEADERS) $(wildcard include/camera_app/APC_*.h)
 	mkdir -p $(@D)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter %.cpp %.o,$^) -lpthread -lm
 

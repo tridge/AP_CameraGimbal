@@ -18,7 +18,7 @@ enum ca_binlog_id { CA_LOG_PARM=129, CA_LOG_MSG, CA_LOG_POS, CA_LOG_ATT,
     CA_LOG_SIIN, CA_LOG_SIOU, CA_LOG_XFIN, CA_LOG_XFOU,
     CA_LOG_TRKF, CA_LOG_TFRA,
     CA_LOG_TDET, CA_LOG_TDOT, CA_LOG_TDOB, CA_LOG_TDCF, CA_LOG_TDST,
-    CA_LOG_LIDR };
+    CA_LOG_LIDR, CA_LOG_FLOW };
 enum ca_packet_protocol { CA_PACKET_SIYI=1, CA_PACKET_MT11, CA_PACKET_SIYI_MCU,
                           CA_PACKET_XFROBOT, CA_PACKET_XFROBOT_MCU, CA_PACKET_SIYI_LONG,
                           CA_PACKET_CADDX };
@@ -72,6 +72,13 @@ struct __attribute__((packed)) ca_log_tdob {
 struct __attribute__((packed)) ca_log_tdcf { uint64_t time_us; uint8_t enable; uint16_t gap; uint8_t allow, rate; uint16_t confirm, lost, radius; uint8_t log; };
 struct __attribute__((packed)) ca_log_tdst { uint64_t time_us; uint32_t accepted, busy, rate, completed, bad, result_drops, no_pose, no_terrain, sent; uint16_t objects; uint32_t lost_drops; };
 struct __attribute__((packed)) ca_log_tfra { uint64_t time_us, pts_us, sdk_us; };
+struct __attribute__((packed)) ca_log_flow {
+    uint64_t time_us, frame_us;
+    uint8_t result, sent;
+    float flow_x, flow_y, rate_x, rate_y, dt, tilt;
+    uint16_t corners, tracked;
+    float process_ms;
+};
 struct __attribute__((packed)) ca_log_pid { uint64_t time_us; float target,actual,rate,ff,error,p,i,d,output,dt,age; };
 struct __attribute__((packed)) ca_log_mode { uint64_t time_us; uint32_t flight_mode; uint8_t armed,mode,method,yawlock,recording,system; };
 struct __attribute__((packed)) ca_log_cmd { uint64_t time_us; uint16_t command; uint8_t system,component,result; float p1,p2,p3,p4,p5,p6,p7; };

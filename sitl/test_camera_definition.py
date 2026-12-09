@@ -531,7 +531,7 @@ def test_target(target, output, build_root=ROOT / 'build', optical_unavailable=F
             assert information.cam_definition_uri == f'mftp://[;comp={CAMERA}]/camera.xml'
             xml = download(link)
             assert information.cam_definition_version == (binascii.crc_hqx(xml, 0xffff) or 0xffff)
-            assert xml == (ROOT / 'build/camera-definitions' / (target + '.xml')).read_bytes()
+            assert xml == (ROOT / 'build/camera-definitions/sitl' / (target + '.xml')).read_bytes()
             (directory / 'camera.xml').write_bytes(xml)
             definition = CameraDefinition(xml)
             if zoom_only:

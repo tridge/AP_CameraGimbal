@@ -104,6 +104,20 @@
 #ifndef APCAM_MEDIA_ROOT
 #define APCAM_MEDIA_ROOT "/mnt"
 #endif
+/* Targets with flow or image tracking frames set APCAM_HAVE_FLOW_FRAMES to 1.
+ * They may set APCAM_HAVE_OPTICAL_FLOW to 1; their simulators have it. */
+#ifndef APCAM_HAVE_FLOW_FRAMES
+#define APCAM_HAVE_FLOW_FRAMES 0
+#endif
+#ifndef APCAM_HAVE_OPTICAL_FLOW
+#if APCAM_HAVE_FLOW_FRAMES && (defined(CAMERA_APP_SITL) || defined(MT11_WEB_SITL))
+#define APCAM_HAVE_OPTICAL_FLOW 1
+#else
+#define APCAM_HAVE_OPTICAL_FLOW 0
+#endif
+#elif APCAM_HAVE_OPTICAL_FLOW && !APCAM_HAVE_FLOW_FRAMES
+#error "This target has no frames for optical flow"
+#endif
 #ifndef APCAM_LOG_ROOT
 #define APCAM_LOG_ROOT "/mnt/logs"
 #endif

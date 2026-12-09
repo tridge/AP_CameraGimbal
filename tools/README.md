@@ -3,6 +3,7 @@
 - `build_camera_definitions.py` exports each target's built-in camera definition
   XML using the host compiler. `make -f tools/dev.mk camera-definitions` writes these to
   `build/camera-definitions/`; the firmware serves the same XML over MAVFTP.
+  `build/camera-definitions/sitl/` holds what each simulator serves.
 
 - `install_build_environment.py` installs x86_64 Debian/Ubuntu hardware-build
   prerequisites and fetches pinned A8/ZR10/Z1-Mini compilers and SDKs. It creates

@@ -75,6 +75,7 @@ static const struct fmt_record formats[] = {
     FMT(CA_LOG_TDOB,ca_log_tdob,"TDOB","QIHLLfffIffQ","TimeUS,Id,Flg,Lat,Lng,Alt,Peak,Gap,Hot,X,Y,ImgMS"),
     FMT(CA_LOG_TDCF,ca_log_tdcf,"TDCF","QBHBBHHHB","TimeUS,En,Gap,Allow,Rate,Conf,Lost,Rad,Log"),
     FMT(CA_LOG_TDST,ca_log_tdst,"TDST","QIIIIIIIIIHI","TimeUS,Acc,Busy,Rate,Done,Bad,RDrop,NoPose,NoTer,Sent,Obj,LDrop"),
+    FMT(CA_LOG_FLOW,ca_log_flow,"FLOW","QQBBffffffHHf","TimeUS,FrameUS,Res,Sent,FX,FY,RX,RY,DT,Tilt,Crn,Trk,Proc"),
     FMT(CA_LOG_PIDP,ca_log_pid,"PIDP","Qfffffffffff","TimeUS,Tar,Act,Rate,FF,Err,P,I,D,Out,DT,Age"),
     FMT(CA_LOG_PIDY,ca_log_pid,"PIDY","Qfffffffffff","TimeUS,Tar,Act,Rate,FF,Err,P,I,D,Out,DT,Age"),
     FMT(CA_LOG_MODE,ca_log_mode,"MODE","QIBBBBBB","TimeUS,FlightMode,Armed,Mode,Method,YawLock,Recording,SysId"),

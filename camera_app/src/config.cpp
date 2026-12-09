@@ -81,6 +81,9 @@ void ca_config_defaults(struct ca_config *config)
     config->detect.rate_hz = 5;
     config->detect.lost_ms = 3000;
     config->detect.radius_m = 20;
+    config->optical_flow.enabled = false;
+    config->optical_flow.max_tilt_deg = 10;
+    config->optical_flow.gimbal_check = true;
     config->raw_stream_fps = 5;
     config->raw_record_fps = 5;
     config->main_resolution = (enum ca_video_resolution)APCAM_DEFAULT_MAIN_RESOLUTION;

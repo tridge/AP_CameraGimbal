@@ -910,6 +910,14 @@ static const struct parameter replacement_parameters[] = {
     {"network_uart_device_override", "network", "uart_device_override", S_P_UART_DEVICE_OVERRIDE, S_H_UART_DEVICE_OVERRIDE,
      PARAM_TEXT, 0, 159, 1, NULL, 0},
 #endif
+#if APCAM_HAVE_OPTICAL_FLOW
+    {"optical_flow_enabled", "optical_flow", "enabled", S_P_FLOW_ENABLED, S_H_FLOW_ENABLED,
+     PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
+    {"optical_flow_max_tilt_deg", "optical_flow", "max_tilt_deg", S_P_FLOW_MAX_TILT, S_H_FLOW_MAX_TILT,
+     PARAM_INTEGER, 1, 90, 1, NULL, 0},
+    {"optical_flow_gimbal_check", "optical_flow", "gimbal_check", S_P_FLOW_GIMBAL_CHECK, S_H_FLOW_GIMBAL_CHECK,
+     PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
+#endif
     {"survey_pattern", "survey", "pattern", S_SURV_PATTERN, S_SURV_PATTERN_HELP,
      PARAM_ENUM, 0, 0, 0, survey_patterns, sizeof(survey_patterns)/sizeof(survey_patterns[0])},
     {"survey_aim", "survey", "aim", S_SURV_AIM, S_SURV_AIM_HELP,
@@ -1078,6 +1086,9 @@ static const char *replacement_defaults[] = {
 #endif
 #if APCAM_HAVE_UART_DEVICE_OVERRIDE
     "",
+#endif
+#if APCAM_HAVE_OPTICAL_FLOW
+    "false", "10", "true",
 #endif
     "both", "rows", APCAM_HAVE_THERMAL ? "thermal" : "wide", "50", "50", "50", "0", "1", "100", "1200", "200", "100", "100", "3000", "500", "25", "5", "15",
 #if APCAM_HAVE_RAW_THERMAL
