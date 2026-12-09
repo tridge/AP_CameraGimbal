@@ -74,6 +74,7 @@
 #include "../include/apcam/manual_control.h"
 #include "../include/apcam/APC_Resource.h"
 #include "../include/apcam/survey_runtime.h"
+#include "../include/apcam/flow_status.h"
 #define SERVER_NAME APCAM_NAME "-web/2.0"
 #define PRODUCT_NAME APCAM_PRODUCT_NAME
 #define WEB_HAVE_THERMAL APCAM_HAVE_THERMAL
@@ -982,6 +983,9 @@ enum parameter_tab {
 #if APCAM_HAVE_RAW_THERMAL
     TAB_DETECT,
 #endif
+#if APCAM_HAVE_OPTICAL_FLOW
+    TAB_FLOW,
+#endif
     TAB_UPLOAD, TAB_COUNT
 };
 #define TAB_SHOWN (APCAM_HAVE_UPLOAD ? TAB_COUNT : TAB_UPLOAD) /* the upload tab is last */
@@ -993,6 +997,9 @@ static const struct {
     {"video", S_PARAMS_VIDEO}, {"supportproxy", S_PARAMS_PROXY}, {"survey", S_PARAMS_SURVEY}, {"calibration", S_CAL_TAB},
 #if APCAM_HAVE_RAW_THERMAL
     {"detection", S_PARAMS_DETECT},
+#endif
+#if APCAM_HAVE_OPTICAL_FLOW
+    {"opticalflow", S_PARAMS_FLOW},
 #endif
     {"upload", S_PARAMS_UPLOAD},
 };
@@ -1006,6 +1013,9 @@ static enum parameter_tab parameter_tab(const struct parameter *p)
     if (!strcmp(p->section, "survey")) return TAB_SURVEY;
 #if APCAM_HAVE_RAW_THERMAL
     if (!strcmp(p->section, "detect")) return TAB_DETECT;
+#endif
+#if APCAM_HAVE_OPTICAL_FLOW
+    if (!strcmp(p->section, "optical_flow")) return TAB_FLOW;
 #endif
     if (!strcmp(p->section, "support_proxy")) return TAB_PROXY;
     if (!strcmp(p->section, "video") || !strcmp(p->section, "capture") || !strcmp(p->section, "recording") ||
@@ -5956,6 +5966,12 @@ static char *render_parameter_page(const char *message, bool message_is_error,
                 page.append_html(T(S_FILES_DOWNLOAD));
                 page.append("</button><pre id=cal-report aria-live=polite></pre></div>");
             }
+#if APCAM_HAVE_OPTICAL_FLOW
+            if (tab == TAB_FLOW)
+                webroot.render(page, "parameters-flow.html",
+                               {T(S_FLOW_LIVE), T(S_FLOW_UPDATE_RATE), T(S_FLOW_XY), T(S_FLOW_RATE_XY),
+                                T(S_FLOW_QUALITY), T(S_FLOW_LIVE_HELP)});
+#endif
             if (tab == TAB_SURVEY) {
                 page.append("<p>Survey tracks fixed ground points using the selected pattern. "
                     "Save settings before starting. Uses uploaded terrain first, with flight-controller terrain as fallback. Requires gimbal ownership.</p>"
@@ -6872,6 +6888,11 @@ static void send_parameters_script(int fd)
         {"dropboxFailed", T(S_DROPBOX_FAILED)},
         {"dropboxChecking", T(S_DROPBOX_CHECKING)},
         {"dropboxNoCode", T(S_DROPBOX_CODE_INVALID)},
+#endif
+#if APCAM_HAVE_OPTICAL_FLOW
+        {"flowUnavailable", T(S_JS_FLOW_UNAVAILABLE)}, {"flowRunning", T(S_JS_FLOW_RUNNING)},
+        {"flowStopped", T(S_JS_FLOW_STOPPED)}, {"flowNotDown", T(S_JS_FLOW_NOT_DOWN)},
+        {"flowNoFrames", T(S_JS_FLOW_NO_FRAMES)}, {"flowNoFc", T(S_JS_FLOW_NO_FC)},
 #endif
     };
     send_script(fd, items, sizeof(items) / sizeof(items[0]), parameters_script);
@@ -8322,6 +8343,22 @@ static bool c13_sensor_request(int client, const APC_HTTPRequest &req)
 }
 #endif
 
+#if APCAM_HAVE_OPTICAL_FLOW
+static char *read_flow_status(size_t *length)
+{
+    const char *directories[] = {nullptr, RUNTIME_DIR};
+    for (const char *directory : directories) {
+        char path[4096];
+        if (!apcam_flow_status_path(REPLACEMENT_CONFIG_PATH, path, sizeof(path), directory)) continue;
+        struct stat st{};
+        if (stat(path, &st) != 0 || time(NULL) - st.st_mtime > 5) continue;
+        char *body = read_file(path, 4096, length);
+        if (body) return body;
+    }
+    return nullptr;
+}
+#endif
+
 static void handle_request(int fd, const char *peer)
 {
     APC_HTTPRequest request = {};
@@ -8579,6 +8616,14 @@ static void handle_request(int fd, const char *peer)
         const char *empty="{\"state\":\"camera unavailable\"}";
         send_response(fd,200,"OK","application/json",body?body:empty,body?length:strlen(empty),"Cache-Control: no-store\r\n");
         free(body);
+#if APCAM_HAVE_OPTICAL_FLOW
+    } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/optical_flow/status") == 0) {
+        size_t length = 0;
+        char *body = read_flow_status(&length);
+        const char *empty="{\"state\":\"camera unavailable\"}";
+        send_response(fd,200,"OK","application/json",body?body:empty,body?length:strlen(empty),"Cache-Control: no-store\r\n");
+        free(body);
+#endif
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/healthz") == 0) {
         char health[96];
         enum camera_kind kind = current_camera_kind();
