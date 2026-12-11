@@ -8,6 +8,7 @@ import { InsetView, STALE_SECONDS } from './ui/inset-view.js';
 import { DetectionLog, detectionLabel } from './domain/detections.js';
 import { draggableInset } from './ui/inset-drag.js';
 import { sourceKind, splatUnavailable, timingCorrected } from './domain/splat-request.js';
+import { measureText } from './domain/measure.js';
 import { projectionPose } from './domain/projection-pose.js';
 import {
   applyCalibration,
@@ -169,6 +170,8 @@ function terrainChanged() {
     updateTelemetry();
     if (state.log) refreshLog(true);
     splatPanel.terrainChanged();
+    // a measured point's height may have just loaded
+    if (map?.measurePoints.length) map.drawMeasure();
   }, 60);
 }
 // errors are kept per source so a log failure survives the video opening, and vice versa
@@ -2723,6 +2726,26 @@ $('map-tiles').onchange = async (e) => {
   // once the latest choice settles, the list shows what the map has
   if (map && choice === tileChoices) $('map-tiles').value = map.configuration.imagery;
 };
+// Contour lines come from the terrain heights, so they need terrain configured.
+function syncContours() {
+  map?.setContours($('map-contours').checked ? Number($('map-contour-metres').value) : 0);
+}
+$('map-contours').onchange = $('map-contour-metres').onchange = syncContours;
+// Measuring: map clicks add points to a path until Measure is released; Clear starts again.
+if (map)
+  map.onMeasure = (measure) => ($('map-measure-distance').textContent = measureText(measure));
+function setMeasuring(on) {
+  $('map-measure').setAttribute('aria-pressed', String(on));
+  $('map-measure').classList.toggle('selected', on);
+  $('map-measure-readout').hidden = !on && !map?.measurePoints.length;
+  map?.setMeasuring(on);
+}
+$('map-measure').onclick = () =>
+  setMeasuring($('map-measure').getAttribute('aria-pressed') !== 'true');
+$('map-measure-clear').onclick = () => {
+  map?.clearMeasure();
+  $('map-measure-readout').hidden = $('map-measure').getAttribute('aria-pressed') !== 'true';
+};
 // The layers button below the zoom buttons opens the tile list.
 function showMapTiles(show) {
   const focused = document.activeElement === $('map-tiles');
@@ -2750,7 +2773,17 @@ document.addEventListener('pointerdown', (e) => {
   if (!e.target.closest?.('.map-layers')) showMapTiles(false);
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') showMapTiles(false);
+  if (e.key !== 'Escape') return;
+  if (document.querySelector('dialog[open]')) return;
+  // one Escape closes the tile list, the next leaves measuring
+  if (!$('map-tiles').hidden) showMapTiles(false);
+  else {
+    // a text field, a dropdown or fullscreen has its own use for Escape; a checkbox does not
+    const field = e.target.closest?.('input, textarea, select, [contenteditable="true"]');
+    const plain = ['range', 'checkbox', 'radio', 'button', 'submit'].includes(field?.type);
+    if (document.fullscreenElement || (field && !plain)) return;
+    if ($('map-measure').getAttribute('aria-pressed') === 'true') setMeasuring(false);
+  }
 });
 function setMapMode(mode) {
   map?.setMode(mode);

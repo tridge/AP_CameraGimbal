@@ -418,6 +418,19 @@ Clicking the map shows the clicked point above it as **Click position**, in
 decimal degrees (`latitude, longitude`). **Copy** puts it on the clipboard for
 pasting into another mapping tool.
 
+**Contours** draws contour lines over the map tiles at the chosen interval (5,
+10, 20 or 50 m), in 2D and 3D. They are computed from the configured terrain, so
+their detail and height reference are those of the terrain data, and none are
+drawn without terrain. The default terrain produces AMSL contours; an ellipsoidal
+terrain source produces ellipsoidal contours.
+
+The ruler button on the map, below the layers button, turns map clicks into the
+points of a path. The distance along the path is shown above the map and at its
+last point, with the last leg's length once there are three points, and the
+height of the last point above the first where terrain is known. **Clear** starts
+a new path; the ruler button again, or Escape, returns clicks to seeking along
+the video track.
+
 Provider keys, the terrain settings and the tile choice affect the current
 session. Review annotations and per-file alignment preferences use localStorage.
 

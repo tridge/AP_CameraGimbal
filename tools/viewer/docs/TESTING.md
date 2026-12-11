@@ -148,6 +148,8 @@ the asynchronous geometry flicker that entity visibility flags cannot reveal.
 
 `map-tiles.spec.js` selects each entry of the map's tile list in 2D and 3D
 against local stand-in tiles, and checks the copyable click position.
+`map-tools.spec.js` exercises contours and measurement clicks in 2D/3D, including
+pick-handler priority, terrain reconfiguration and antimeridian paths.
 `imagery-fallback.spec.js` serves an ArcGIS tile fixture with HTTP-200 missing
 images above local coverage. Rendered pixels verify parent imagery remains
 visible in 2D/3D while detailed imagery still loads elsewhere. An imagery outage

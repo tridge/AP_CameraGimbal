@@ -20,6 +20,10 @@ import {
   BoundingSphere,
   Request,
   Rectangle,
+  EllipsoidGeodesic,
+  DeveloperError,
+  ArcType,
+  Material,
   ScreenSpaceEventType,
   Transforms,
   Matrix4,
@@ -35,6 +39,7 @@ import {
 import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { freshMapPosition, imageryNeedsKey, validateMapConfiguration } from './map-config.js';
 import { finite } from '../domain/time.js';
+import { distanceText } from '../domain/measure.js';
 import { missionSegments, resolveMissionAltitude } from '../domain/flight-log.js';
 import { TerrainElevation } from './terrain-elevation.js';
 import { VideoProjection } from './video-projection.js';
@@ -61,6 +66,8 @@ const color = {
   dimTrack: Color.LIGHTGRAY.withAlpha(0.35),
   look: Color.fromCssColorString('#56d8c1').withAlpha(0.85),
   splatTarget: Color.fromCssColorString('#ffb85b'),
+  contour: Color.fromCssColorString('#ffd27a').withAlpha(0.85),
+  measure: Color.fromCssColorString('#ff4fd8'),
 };
 /** Destroy an unused imagery or terrain provider, with any overlay prepared alongside it. */
 function destroyProvider(provider) {
@@ -109,6 +116,11 @@ export class ReviewMap {
     this.detectionEntities = new Map();
     this.dimEntities = [];
     this.splatEntities = [];
+    this.measureEntities = [];
+    this.measurePoints = [];
+    this.measurePath = [];
+    this.measuring = false;
+    this.onMeasure = () => {};
     this.lookPoints = null;
     this.pickHandler = null;
     this.viewer = new Viewer(container, {
@@ -180,6 +192,10 @@ export class ReviewMap {
         const pick = this.pickHandler;
         this.setPickHandler(null);
         pick(ground);
+        return;
+      }
+      if (this.measuring) {
+        if (finite(ground.lat)) this.addMeasurePoint(ground);
         return;
       }
       const hit = this.pickVideoTrack(event.position);
@@ -256,7 +272,142 @@ export class ReviewMap {
   /** The next left click calls handler(pickGround result) instead of seeking; null cancels. */
   setPickHandler(handler) {
     this.pickHandler = handler || null;
-    this.viewer.scene.canvas.style.cursor = this.pickHandler ? 'crosshair' : '';
+    this.viewer.scene.canvas.style.cursor = this.pickHandler || this.measuring ? 'crosshair' : '';
+  }
+  /** Contour lines at every `metres` of terrain height; 0 removes them. */
+  setContours(metres) {
+    this.viewer.scene.globe.material =
+      metres > 0
+        ? Material.fromType('ElevationContour', {
+            color: color.contour,
+            spacing: metres,
+            width: 1.5,
+          })
+        : undefined;
+    this.render();
+  }
+  /** While measuring, each left click adds a point to the measured path instead of seeking. */
+  setMeasuring(on) {
+    this.measuring = !!on;
+    this.setPickHandler(this.pickHandler);
+  }
+  clearMeasure() {
+    this.measurePoints = [];
+    this.measurePath = [];
+    this.drawMeasure();
+  }
+  addMeasurePoint({ lat, lon }) {
+    const previous = this.measurePoints.at(-1);
+    if (previous?.lat === lat && previous.lon === lon) return;
+    const points = [...this.measurePoints, { lat, lon }],
+      path = [];
+    try {
+      points.slice(1).forEach((to, i) => {
+        const from = points[i],
+          geodesic = new EllipsoidGeodesic(
+            Cartographic.fromDegrees(from.lon, from.lat),
+            Cartographic.fromDegrees(to.lon, to.lat),
+          );
+        for (let k = i ? 1 : 0; k <= 24; k++) {
+          const fraction = k / 24,
+            position = geodesic.interpolateUsingFraction(fraction);
+          path.push({
+            lat: CesiumMath.toDegrees(position.latitude),
+            lon: CesiumMath.toDegrees(position.longitude),
+            from,
+            to,
+            fraction,
+          });
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof DeveloperError)) throw error;
+      return;
+    }
+    this.measurePoints = points;
+    this.measurePath = path;
+    this.drawMeasure();
+  }
+  /** {points, totalM, lastM, climbM}: distances over the ground, and the height of the last
+   * point above the first, null where terrain is unknown. */
+  measureSummary(heights = this.terrain.samplePoints(this.measurePoints)) {
+    const points = this.measurePoints,
+      legs = points
+        .slice(1)
+        .map(
+          (p, i) =>
+            new EllipsoidGeodesic(
+              Cartographic.fromDegrees(points[i].lon, points[i].lat),
+              Cartographic.fromDegrees(p.lon, p.lat),
+            ).surfaceDistance,
+        ),
+      height = (p) => heights.get(p),
+      first = height(points[0]),
+      last = height(points.at(-1));
+    return {
+      points: points.length,
+      totalM: legs.reduce((sum, leg) => sum + leg, 0),
+      lastM: legs.at(-1) ?? 0,
+      climbM: points.length > 1 && finite(first) && finite(last) ? last - first : null,
+    };
+  }
+  drawMeasure() {
+    this.clearEntities(this.measureEntities);
+    const points = this.measurePoints,
+      heights = this.terrain.samplePoints([...points, ...this.measurePath]),
+      summary = this.measureSummary(heights),
+      positions = points.map((p) => Cartesian3.fromDegrees(p.lon, p.lat));
+    points.forEach((p, i) =>
+      this.measureEntities.push(
+        this.viewer.entities.add({
+          position: positions[i],
+          point: {
+            pixelSize: 8,
+            color: color.measure,
+            outlineColor: Color.BLACK,
+            outlineWidth: 2,
+            heightReference: HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Infinity,
+          },
+          label:
+            i && i === points.length - 1
+              ? {
+                  text: distanceText(summary.totalM),
+                  font: '13px sans-serif',
+                  fillColor: Color.WHITE,
+                  style: LabelStyle.FILL_AND_OUTLINE,
+                  outlineWidth: 3,
+                  pixelOffset: new Cartesian2(0, -16),
+                  heightReference: HeightReference.CLAMP_TO_GROUND,
+                  disableDepthTestDistance: Infinity,
+                }
+              : undefined,
+        }),
+      ),
+    );
+    // A ground-clamped line drops out over uneven terrain in 3D. Follow the terrain where
+    // its height is known and stay visible through it elsewhere.
+    const path = this.measurePath.map((sample) => {
+      const height = heights.get(sample),
+        from = heights.get(sample.from) ?? 0,
+        to = heights.get(sample.to) ?? 0,
+        fallback = from + (to - from) * sample.fraction;
+      return this.position(sample.lat, sample.lon, (finite(height) ? height : fallback) + 2);
+    });
+    if (path.length)
+      this.measureEntities.push(
+        this.viewer.entities.add({
+          polyline: {
+            positions: path,
+            width: 3,
+            arcType: ArcType.NONE,
+            material: color.measure,
+            depthFailMaterial: color.measure,
+          },
+        }),
+      );
+    this.onMeasure(summary);
+    this.render();
   }
   /** 3D camera position (m AMSL) and vertical FOV, or null outside 3D. */
   cameraPose() {

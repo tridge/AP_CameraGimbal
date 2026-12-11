@@ -493,7 +493,8 @@ kbd {
 .segmented button:last-child {
   border-radius: 0 5px 5px 0;
 }
-.segmented button.selected {
+.segmented button.selected,
+#map-measure.selected {
   background: #4c697b;
   border-color: #7994a5;
 }
@@ -904,9 +905,12 @@ dialog details {
 .transport > div {
   flex-wrap: wrap;
 }
-.map-layers button {
+.map-tool {
+  top: 144px; /* below the layers button */
+}
+.map-layers button,
+.map-tool {
   position: absolute;
-  top: 100px; /* below the zoom buttons */
   right: 12px;
   z-index: 2;
   display: grid;
@@ -915,6 +919,9 @@ dialog details {
   height: 38px;
   padding: 0;
   box-shadow: 0 2px 6px #0007;
+}
+.map-layers button {
+  top: 100px; /* below the zoom buttons */
 }
 .map-layers select {
   position: absolute;
@@ -941,6 +948,11 @@ dialog details {
 .map-click-position output {
   color: #e1e8ed;
   user-select: all;
+}
+#map-contour-metres {
+  margin-left: 4px;
+  padding: 0 2px;
+  font-size: 12px;
 }
 .map-click-position button {
   margin-left: 6px;
