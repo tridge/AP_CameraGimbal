@@ -280,10 +280,10 @@ upload service or server process.
   `/data/sites/logviewer/video/shared/viewer-config.js`, so both pages use the one
   `googleMapsApiKey`; the key's website restriction must allow `https://plot.ardupilot.org/*`.
   When updating an existing install, copy the snippet again, run `nginx -t` and reload nginx.
-- Samples: the page links `samples/log80-run13` and `samples/randy-run2` (`.spz` and `.json`,
-  the `splat.spz` and `meta.json` from `export_web.py`). They live in
-  `/data/sites/logviewer/splat/samples/`, outside the releases, served by the snippet's
-  `/splat/samples/` location.
+- Samples: the page links `samples/log80-run13` (`.spz` and `.json`, the `splat.spz` and
+  `meta.json` from `export_web.py`). It lives in `/data/sites/logviewer/splat/samples/`,
+  outside the releases, served by the snippet's `/splat/samples/` location. The other
+  samples are `?url=` links to splats on another server.
 - Check: `/splat/` shows the open-a-file page, `viewer.js` is served as JavaScript with gzip,
   and a local `.ply` and a `?url=` link both open.
 
