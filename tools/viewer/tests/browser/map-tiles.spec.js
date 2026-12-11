@@ -67,6 +67,7 @@ test('the tile menu changes the map tiles in 2D and 3D', async ({ page }) => {
   for (const [value, pattern] of [
     ['satellite', /server\.arcgisonline\.com\/.*World_Imagery/],
     ['nsw-topo', /maps\.six\.nsw\.gov\.au\/.*NSW_Topo_Map/],
+    ['nsw-base', /maps\.six\.nsw\.gov\.au\/.*NSW_Base_Map/],
     ['osm', /tile\.openstreetmap\.org/],
   ])
     for (const mode of ['2d', '3d']) {
@@ -95,7 +96,7 @@ test('the tile menu changes the map tiles in 2D and 3D', async ({ page }) => {
   // arrow keys step through the list without closing it; Enter closes it
   await page.locator('#map-tiles').press('ArrowUp');
   await expect(page.locator('#map-tiles')).toBeVisible();
-  await expect(page.locator('#map-tiles')).toHaveValue('nsw-topo');
+  await expect(page.locator('#map-tiles')).toHaveValue('nsw-base');
   await page.locator('#map-tiles').press('Enter');
   await expect(page.locator('#map-tiles')).toBeHidden();
   await expect(page.locator('#map-layers')).toBeFocused();

@@ -543,6 +543,14 @@ export class ReviewMap {
           disableCheckIfAllPixelsAreTransparent: true,
         }),
       });
+    if (validated.imagery === 'nsw-base')
+      provider = new UrlTemplateImageryProvider({
+        url: 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Base_Map/MapServer/tile/{z}/{y}/{x}',
+        credit: 'NSW Spatial Services',
+        maximumLevel: 19,
+        rectangle: Rectangle.fromDegrees(140.999, -37.509, 159.257, -28.124),
+        enablePickFeatures: false,
+      });
     if (validated.imagery === 'nsw-topo')
       provider = new UrlTemplateImageryProvider({
         url: 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Topo_Map/MapServer/tile/{z}/{y}/{x}',

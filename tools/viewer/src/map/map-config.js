@@ -7,6 +7,7 @@ export const IMAGERY_LAYERS = [
   ['google-hybrid', 'Google Hybrid'],
   ['google-terrain', 'Google Terrain'],
   ['nsw-topo', 'NSW Topographic'],
+  ['nsw-base', 'NSW Base Map'],
   ['osm', 'OpenStreetMap'],
   ['none', 'Offline globe'],
 ];

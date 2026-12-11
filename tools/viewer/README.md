@@ -389,7 +389,7 @@ page; restrict Google keys to the intended hosting origin.
 
 ```js
 window.VIEWER_CONFIG = {
-  imagery: 'google', // satellite, google, google-hybrid, google-terrain, nsw-topo, osm, none
+  imagery: 'google', // satellite, google, google-hybrid, google-terrain, nsw-topo, nsw-base, osm, none
   googleMapsApiKey: 'YOUR_ORIGIN_RESTRICTED_MAP_TILES_API_KEY',
   terrainUrl: 'https://plot.ardupilot.org/quantized/', // shared service, CORS enabled
   terrainDatum: 'amsl', // plot SRTM tiles; use ellipsoid for ellipsoidal terrain
@@ -406,7 +406,8 @@ No file bytes are sent.
 
 The layers button on the map, below the zoom buttons, changes the map tiles at any time, in 2D and in
 3D: ESRI Satellite, Google Satellite, Google Hybrid, Google Terrain, NSW
-Topographic (New South Wales only, to zoom level 16), OpenStreetMap and an
+Topographic (the scanned map sheets, New South Wales only, to zoom level 16),
+NSW Base Map (the drawn map of the same area, to zoom level 19), OpenStreetMap and an
 offline globe. `imagery` in `viewer-config.js` sets the one shown first. The
 three Google entries use the
 [Google2DImageryProvider Map Tiles API](https://cesium.com/learn/cesiumjs/ref-doc/Google2DImageryProvider.html)
