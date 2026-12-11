@@ -1,17 +1,31 @@
 import { finite } from '../domain/time.js';
 
+/** Map tile choices, in menu order: [imagery id, label]. */
+export const IMAGERY_LAYERS = [
+  ['satellite', 'ESRI Satellite'],
+  ['google', 'Google Satellite'],
+  ['google-hybrid', 'Google Hybrid'],
+  ['google-terrain', 'Google Terrain'],
+  ['nsw-topo', 'NSW Topographic'],
+  ['osm', 'OpenStreetMap'],
+  ['none', 'Offline globe'],
+];
+
+/** The Google layers come from the Map Tiles API, which needs a key. */
+export const imageryNeedsKey = (imagery) => /^google(-|$)/.test(imagery);
+
 /** Validate everything before preparing providers or changing active map state. */
 export function validateMapConfiguration(config, baseURL) {
   if (!config || typeof config !== 'object') throw new Error('Map configuration is required.');
   const imagery = config.imagery === undefined ? 'none' : config.imagery;
-  if (!['none', 'osm', 'satellite', 'google'].includes(imagery))
+  if (!IMAGERY_LAYERS.some(([id]) => id === imagery))
     throw new Error('Unknown map imagery provider.');
   const terrainUrl = config.terrainUrl === undefined ? '' : config.terrainUrl;
   if (typeof terrainUrl !== 'string') throw new Error('Terrain URL must be text.');
   if (typeof (config.googleMapsApiKey ?? '') !== 'string')
     throw new Error('Google Maps Tile API key must be text.');
   const googleMapsApiKey = (config.googleMapsApiKey ?? '').trim();
-  if (imagery === 'google' && !googleMapsApiKey)
+  if (imageryNeedsKey(imagery) && !googleMapsApiKey)
     throw new Error('Enter a Google Maps Tile API key to enable Google imagery.');
   const offset = config.amslToEllipsoidMetres === undefined ? 0 : config.amslToEllipsoidMetres;
   if (!finite(offset)) throw new Error('Geoid offset must be finite.');

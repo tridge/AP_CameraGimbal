@@ -389,7 +389,7 @@ page; restrict Google keys to the intended hosting origin.
 
 ```js
 window.VIEWER_CONFIG = {
-  imagery: 'google', // none, osm, satellite, google
+  imagery: 'google', // satellite, google, google-hybrid, google-terrain, nsw-topo, osm, none
   googleMapsApiKey: 'YOUR_ORIGIN_RESTRICTED_MAP_TILES_API_KEY',
   terrainUrl: 'https://plot.ardupilot.org/quantized/', // shared service, CORS enabled
   terrainDatum: 'amsl', // plot SRTM tiles; use ellipsoid for ellipsoidal terrain
@@ -402,10 +402,23 @@ zooming in retains the nearest available imagery instead of showing the provider
 "Map data not yet available" tiles. This works in both 2D and 3D.
 Map tile requests reveal the viewport to
 the selected imagery provider, including the aircraft area once a video is opened.
-No file bytes are sent. OpenStreetMap and an offline globe are selectable. Google imagery uses the
-[Google2DImageryProvider Map Tiles API](https://cesium.com/learn/cesiumjs/ref-doc/Google2DImageryProvider.html).
+No file bytes are sent.
+
+The layers button on the map, below the zoom buttons, changes the map tiles at any time, in 2D and in
+3D: ESRI Satellite, Google Satellite, Google Hybrid, Google Terrain, NSW
+Topographic (New South Wales only, to zoom level 16), OpenStreetMap and an
+offline globe. `imagery` in `viewer-config.js` sets the one shown first. The
+three Google entries use the
+[Google2DImageryProvider Map Tiles API](https://cesium.com/learn/cesiumjs/ref-doc/Google2DImageryProvider.html)
+and can be chosen once a key is entered in Settings; Google Hybrid is the
+satellite imagery under Google's road and label overlay.
 No Google account, Cesium ion token or cloud upload is needed for local review.
-Provider keys and terrain/imagery choices entered in Settings affect the current
+
+Clicking the map shows the clicked point above it as **Click position**, in
+decimal degrees (`latitude, longitude`). **Copy** puts it on the clipboard for
+pasting into another mapping tool.
+
+Provider keys, the terrain settings and the tile choice affect the current
 session. Review annotations and per-file alignment preferences use localStorage.
 
 The default terrain URL is `https://plot.ardupilot.org/quantized/`, so another

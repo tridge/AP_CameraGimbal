@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateMapConfiguration, freshMapPosition } from '../src/map/map-config.js';
+import {
+  IMAGERY_LAYERS,
+  imageryNeedsKey,
+  validateMapConfiguration,
+  freshMapPosition,
+} from '../src/map/map-config.js';
 const base = 'https://viewer.example/viewer/';
 test('all map configuration validation happens before provider changes', () => {
   assert.deepEqual(
@@ -16,9 +21,24 @@ test('all map configuration validation happens before provider changes', () => {
       terrainDatum: 'ellipsoid',
     },
   );
+  // every tile menu entry is a valid configuration; only the Google ones need a key
+  for (const [imagery] of IMAGERY_LAYERS)
+    assert.equal(
+      validateMapConfiguration({ imagery, googleMapsApiKey: 'key' }, base).imagery,
+      imagery,
+    );
+  assert.deepEqual(IMAGERY_LAYERS.map(([id]) => id).filter(imageryNeedsKey), [
+    'google',
+    'google-hybrid',
+    'google-terrain',
+  ]);
+  for (const [imagery] of IMAGERY_LAYERS.filter(([id]) => !imageryNeedsKey(id)))
+    assert.equal(validateMapConfiguration({ imagery }, base).imagery, imagery);
   for (const config of [
     { imagery: 'bad' },
     { imagery: 'google' },
+    { imagery: 'google-hybrid' },
+    { imagery: 'google-terrain', googleMapsApiKey: ' ' },
     { terrainUrl: 'https://other.example/terrain' },
     { terrainUrl: 'javascript:void(0)' },
     { terrainUrl: 'http://plot.ardupilot.org/quantized/' },

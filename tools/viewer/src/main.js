@@ -30,6 +30,7 @@ import {
 import { FrameDecoder } from './media/native-decoder.js';
 import { selectLogAt } from './domain/flight-log.js';
 import { ReviewMap } from './map/map-view.js';
+import { imageryNeedsKey } from './map/map-config.js';
 import { trackTemperatureColor, TRACK_TEMPERATURE_STOPS } from './domain/video-track.js';
 import { thermalMarker, rawThermalSample, pairedRecord } from './domain/thermal-marker.js';
 import { ElevationModel, validPose } from './domain/geometry.js';
@@ -192,25 +193,34 @@ function decoderStatus(text) {
   $('decoder-status').textContent = text;
 }
 try {
-  map = new ReviewMap($('map'), error, terrainChanged, seekFromTrack, (point) => {
-    const text = point
-      ? finite(point.heightAmslM)
-        ? `Terrain height: ${point.heightAmslM.toFixed(1)} m AMSL`
-        : `Terrain height: — · ${point.reason}`
-      : 'Terrain height: — · move pointer over map';
-    if ($('map-terrain-height').textContent !== text) $('map-terrain-height').textContent = text;
-  });
+  map = new ReviewMap(
+    $('map'),
+    error,
+    terrainChanged,
+    seekFromTrack,
+    (point) => {
+      const text = point
+        ? finite(point.heightAmslM)
+          ? `Terrain height: ${point.heightAmslM.toFixed(1)} m AMSL`
+          : `Terrain height: — · ${point.reason}`
+        : 'Terrain height: — · move pointer over map';
+      if ($('map-terrain-height').textContent !== text) $('map-terrain-height').textContent = text;
+    },
+    mapClicked,
+  );
   elevation.terrain = map.terrain;
   map
     .configure(state.config)
     .then((applied) => {
       if (applied) {
         state.config = { ...map.configuration };
+        syncMapTiles();
         updateTelemetry();
       }
     })
     .catch((e) => {
       state.config = { ...map.configuration };
+      syncMapTiles();
       error(e);
     });
 } catch (e) {
@@ -2671,6 +2681,77 @@ $('offset-reset').onclick = () => {
   saveReview();
   updateTelemetry();
 };
+// Decimal latitude, longitude of the last map click, for pasting into other tools.
+function mapClicked(point) {
+  $('map-click-position').textContent = `${point.lat.toFixed(6)}, ${point.lon.toFixed(6)}`;
+  $('map-click-copy').disabled = false;
+}
+$('map-click-copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('map-click-position').textContent);
+    status('Click position copied.');
+  } catch {
+    error(new Error('The browser refused the copy; select the position text instead.'));
+  }
+};
+// The Google layers cannot be chosen, or stepped onto with the arrow keys, without their key.
+function syncMapTiles() {
+  for (const option of $('map-tiles').options)
+    if (imageryNeedsKey(option.value)) option.disabled = !state.config.googleMapsApiKey?.trim();
+  $('map-tiles').value = state.config.imagery ?? 'none';
+}
+syncMapTiles();
+let tilesArrowed = false,
+  tileChoices = 0;
+$('map-tiles').onchange = async (e) => {
+  // a touch picker reports its choice here; arrow keys keep the list open
+  if (!tilesArrowed) showMapTiles(false);
+  tilesArrowed = false;
+  const choice = ++tileChoices;
+  try {
+    if (await map?.setImagery(e.target.value))
+      state.config = {
+        ...state.config,
+        imagery: map.configuration.imagery,
+        ...(imageryNeedsKey(map.configuration.imagery)
+          ? { googleMapsApiKey: map.configuration.googleMapsApiKey }
+          : {}),
+      };
+  } catch (failure) {
+    error(failure);
+  }
+  // once the latest choice settles, the list shows what the map has
+  if (map && choice === tileChoices) $('map-tiles').value = map.configuration.imagery;
+};
+// The layers button below the zoom buttons opens the tile list.
+function showMapTiles(show) {
+  const focused = document.activeElement === $('map-tiles');
+  tilesArrowed = false;
+  $('map-tiles').hidden = !show;
+  $('map-layers').setAttribute('aria-expanded', String(show));
+  if (show) $('map-tiles').focus();
+  else if (focused) $('map-layers').focus();
+}
+$('map-layers').onclick = () => showMapTiles($('map-tiles').hidden);
+// Arrow keys change the tiles with the list open; Enter or a click on an entry closes it.
+// A click on the select itself is a touch browser opening its own picker.
+$('map-tiles').onclick = (e) => {
+  if (e.target !== e.currentTarget) showMapTiles(false);
+};
+$('map-tiles').onkeydown = (e) => {
+  if (e.key === 'Enter') {
+    // focus moves to the layers button: keep this Enter from pressing it
+    e.preventDefault();
+    showMapTiles(false);
+  } else if (/^(Arrow|Home|End|Page)/.test(e.key) || (e.key.length === 1 && e.key !== ' '))
+    tilesArrowed = true; // the keys that move through the list, type-ahead included
+};
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest?.('.map-layers')) showMapTiles(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') showMapTiles(false);
+});
 function setMapMode(mode) {
   map?.setMode(mode);
   for (const m of ['2d', '3d']) {
@@ -2702,7 +2783,6 @@ $('download-video-info').onclick = () => {
 };
 $('settings-button').onclick = () => {
   for (const [id, key] of [
-    ['imagery', 'imagery'],
     ['google-key', 'googleMapsApiKey'],
     ['terrain-url', 'terrainUrl'],
     ['terrain-datum', 'terrainDatum'],
@@ -2766,8 +2846,10 @@ $('calibration-clear').onclick = () => {
 $('apply-settings').onclick = async () => {
   const generation = state.generation;
   try {
+    // a Google layer cannot outlive its key
+    const keyless = imageryNeedsKey($('map-tiles').value) && !$('google-key').value.trim();
     const config = {
-      imagery: $('imagery').value,
+      imagery: keyless ? 'satellite' : $('map-tiles').value,
       googleMapsApiKey: $('google-key').value,
       terrainUrl: $('terrain-url').value,
       terrainDatum: $('terrain-datum').value,
@@ -2786,6 +2868,7 @@ $('apply-settings').onclick = async () => {
     // markers are placed with the height reference in use
     detectionsShown = null;
     state.config = map ? { ...map.configuration } : config;
+    syncMapTiles();
     state.projectionYawSeconds = projectionYawSeconds;
     if (generation === state.generation) state.fovOverride = fov;
     saveReview();

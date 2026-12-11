@@ -19,6 +19,7 @@ import {
   LabelStyle,
   BoundingSphere,
   Request,
+  Rectangle,
   ScreenSpaceEventType,
   Transforms,
   Matrix4,
@@ -32,7 +33,7 @@ import {
   BlendOption,
 } from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
-import { freshMapPosition, validateMapConfiguration } from './map-config.js';
+import { freshMapPosition, imageryNeedsKey, validateMapConfiguration } from './map-config.js';
 import { finite } from '../domain/time.js';
 import { missionSegments, resolveMissionAltitude } from '../domain/flight-log.js';
 import { TerrainElevation } from './terrain-elevation.js';
@@ -61,6 +62,11 @@ const color = {
   look: Color.fromCssColorString('#56d8c1').withAlpha(0.85),
   splatTarget: Color.fromCssColorString('#ffb85b'),
 };
+/** Destroy an unused imagery or terrain provider, with any overlay prepared alongside it. */
+function destroyProvider(provider) {
+  if (provider?.overlay) destroyProvider(provider.overlay);
+  if (provider?.destroy && !provider.isDestroyed?.()) provider.destroy();
+}
 export class ReviewMap {
   constructor(
     container,
@@ -68,6 +74,7 @@ export class ReviewMap {
     onTerrainChange = () => {},
     onTrackSeek = () => {},
     onPointerHeight = () => {},
+    onClick = () => {},
   ) {
     this.onStatus = onStatus;
     this.onPointerHeight = onPointerHeight;
@@ -77,8 +84,11 @@ export class ReviewMap {
     this.pointerSettled = false;
     this.closed = false;
     this.generation = 0;
+    this.imageryGeneration = 0; // tile choices requested
+    this.imageryChosen = 0; // tile choices applied
     this.offset = 0;
     this.configuration = { imagery: 'none', terrainUrl: '', amslToEllipsoidMetres: 0 };
+    this.pendingConfiguration = null;
     this.terrain = new TerrainElevation(
       () => {
         this.videoProjection?.invalidate();
@@ -162,17 +172,18 @@ export class ReviewMap {
     document.addEventListener('visibilitychange', this.pointerUp);
     window.addEventListener('blur', this.pointerUp);
     const handler = this.viewer.screenSpaceEventHandler;
-    const originalClick = handler.getInputAction(ScreenSpaceEventType.LEFT_CLICK);
+    // Replaces the SDK's entity selection, which is unused and throws on an early 2D click.
     handler.setInputAction((event) => {
+      const ground = this.pickGround(event.position);
+      if (finite(ground.lat)) onClick(ground);
       if (this.pickHandler) {
         const pick = this.pickHandler;
         this.setPickHandler(null);
-        pick(this.pickGround(event.position));
+        pick(ground);
         return;
       }
       const hit = this.pickVideoTrack(event.position);
       if (hit) onTrackSeek(hit.pts)?.catch?.(this.onStatus);
-      else originalClick?.(event);
     }, ScreenSpaceEventType.LEFT_CLICK);
     // Tracking is owned by the Follow checkbox, not the SDK's double-click.
     handler.removeInputAction(ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
@@ -317,59 +328,121 @@ export class ReviewMap {
     if (this.follow) this.centerCurrent();
     this.render();
   }
+  /** Replace the map tiles alone, leaving terrain and its datum as they are. */
+  async setImagery(imagery) {
+    const validated = validateMapConfiguration(
+      { ...(this.pendingConfiguration ?? this.configuration), imagery },
+      location.href,
+    );
+    // The latest choice wins. One that cannot be prepared throws, and the tiles stay as they are.
+    const own = ++this.imageryGeneration;
+    const provider = await this.imageryProvider(validated);
+    if (own !== this.imageryGeneration || this.closed) {
+      destroyProvider(provider);
+      return false;
+    }
+    this.replaceImagery(provider);
+    ++this.imageryChosen;
+    this.configuration = {
+      ...this.configuration,
+      imagery: validated.imagery,
+      ...(imageryNeedsKey(validated.imagery)
+        ? { googleMapsApiKey: validated.googleMapsApiKey }
+        : {}),
+    };
+    this.render();
+    return true;
+  }
+  replaceImagery(provider) {
+    const layers = this.viewer.imageryLayers;
+    const previous = Array.from({ length: layers.length }, (_, i) => layers.get(i));
+    this.addImagery(provider);
+    for (const layer of previous) layers.remove(layer, true);
+  }
+  /** Add a prepared provider, and its overlay if it has one; returns the layers added. */
+  addImagery(provider) {
+    const layers = this.viewer.imageryLayers;
+    return [provider, provider?.overlay].filter(Boolean).map((p) => layers.addImageryProvider(p));
+  }
+  /** A ready imagery provider for a validated configuration; null for the offline globe. */
+  async imageryProvider(validated) {
+    let provider = null;
+    if (validated.imagery === 'osm')
+      provider = new OpenStreetMapImageryProvider({ url: 'https://tile.openstreetmap.org/' });
+    if (validated.imagery === 'satellite')
+      provider = new UrlTemplateImageryProvider({
+        url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        credit: 'Esri, Maxar, Earthstar Geographics',
+        maximumLevel: 23,
+        enablePickFeatures: false,
+        // Esri returns HTTP-200 placeholder JPEGs beyond local coverage.
+        // Match the same reference tile/pixels as Cesium's ArcGIS provider
+        // so it retains valid ancestor imagery. Avoid a metadata request:
+        // imagery outages must not prevent terrain/datum configuration.
+        tileDiscardPolicy: new DiscardMissingTileImagePolicy({
+          missingImageUrl:
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/23/0/0',
+          pixelsToCheck: [
+            [0, 0],
+            [200, 20],
+            [20, 200],
+            [80, 110],
+            [160, 130],
+          ].map(([x, y]) => new Cartesian2(x, y)),
+          disableCheckIfAllPixelsAreTransparent: true,
+        }),
+      });
+    if (validated.imagery === 'nsw-topo')
+      provider = new UrlTemplateImageryProvider({
+        url: 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+        credit: 'NSW Spatial Services',
+        maximumLevel: 16,
+        rectangle: Rectangle.fromDegrees(140.999, -37.509, 159.257, -28.124),
+        enablePickFeatures: false,
+      });
+    if (imageryNeedsKey(validated.imagery)) {
+      const google = (options) =>
+        Google2DImageryProvider.fromUrl({
+          key: validated.googleMapsApiKey,
+          language: 'en-AU',
+          region: 'AU',
+          ...options,
+        });
+      provider = await google({
+        mapType: validated.imagery === 'google-terrain' ? 'terrain' : 'satellite',
+      });
+      // hybrid is the satellite base under Google's transparent road and label layer
+      if (validated.imagery === 'google-hybrid')
+        try {
+          provider.overlay = await google({ overlayLayerType: 'layerRoadmap' });
+        } catch (error) {
+          destroyProvider(provider);
+          throw error;
+        }
+    }
+    if (provider?.readyPromise) {
+      try {
+        await provider.readyPromise;
+      } catch (error) {
+        destroyProvider(provider);
+        throw error;
+      }
+    }
+    return provider;
+  }
   async configure(config) {
     const own = ++this.generation;
+    const tiles = this.imageryChosen;
+    this.pendingConfiguration = null;
     const validated = validateMapConfiguration(config, location.href);
-    const dispose = (provider) => {
-      if (provider?.destroy && !provider.isDestroyed?.()) provider.destroy();
-    };
+    this.pendingConfiguration = validated;
+    // a tile choice still preparing used the old configuration: only later ones count
+    ++this.imageryGeneration;
+    const dispose = destroyProvider;
     // Prepare both independently and wait for both even on failure, so a late
     // provider cannot leak or partially replace the active configuration.
     const prepared = await Promise.allSettled([
-      (async () => {
-        let provider = null;
-        if (validated.imagery === 'osm')
-          provider = new OpenStreetMapImageryProvider({ url: 'https://tile.openstreetmap.org/' });
-        if (validated.imagery === 'satellite')
-          provider = new UrlTemplateImageryProvider({
-            url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-            credit: 'Esri, Maxar, Earthstar Geographics',
-            maximumLevel: 23,
-            enablePickFeatures: false,
-            // Esri returns HTTP-200 placeholder JPEGs beyond local coverage.
-            // Match the same reference tile/pixels as Cesium's ArcGIS provider
-            // so it retains valid ancestor imagery. Avoid a metadata request:
-            // imagery outages must not prevent terrain/datum configuration.
-            tileDiscardPolicy: new DiscardMissingTileImagePolicy({
-              missingImageUrl:
-                'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/23/0/0',
-              pixelsToCheck: [
-                [0, 0],
-                [200, 20],
-                [20, 200],
-                [80, 110],
-                [160, 130],
-              ].map(([x, y]) => new Cartesian2(x, y)),
-              disableCheckIfAllPixelsAreTransparent: true,
-            }),
-          });
-        if (validated.imagery === 'google')
-          provider = await Google2DImageryProvider.fromUrl({
-            key: validated.googleMapsApiKey,
-            mapType: 'satellite',
-            language: 'en-AU',
-            region: 'AU',
-          });
-        if (provider?.readyPromise) {
-          try {
-            await provider.readyPromise;
-          } catch (error) {
-            dispose(provider);
-            throw error;
-          }
-        }
-        return provider;
-      })(),
+      this.imageryProvider(validated),
       (async () =>
         validated.terrainUrl
           ? CesiumTerrainProvider.fromUrl(new URL(validated.terrainUrl, location.href).href)
@@ -382,23 +455,32 @@ export class ReviewMap {
       dispose(terrain);
       return false;
     }
-    const failure = prepared.find((result) => result.status === 'rejected');
+    this.pendingConfiguration = null;
+    // A tile choice made while this was preparing wins over the configuration's,
+    // whether or not the configuration's own imagery could be prepared.
+    const keepTiles = tiles !== this.imageryChosen;
+    const failure = prepared.find(
+      (result, i) => result.status === 'rejected' && !(i === 0 && keepTiles),
+    );
     if (failure) {
       dispose(imagery);
       dispose(terrain);
       throw failure.reason;
     }
+    if (keepTiles) dispose(imagery);
     const layers = this.viewer.imageryLayers;
-    const previousLayers = Array.from({ length: layers.length }, (_, i) => layers.get(i));
+    const previousLayers = keepTiles
+      ? []
+      : Array.from({ length: layers.length }, (_, i) => layers.get(i));
     const previousTerrain = this.viewer.terrainProvider;
-    let nextLayer = null;
+    let nextLayers = [];
     try {
       // No await within commit: old layers and datum remain active throughout
       // provider preparation, including rejected/CORS-failed terrain requests.
-      if (imagery) nextLayer = layers.addImageryProvider(imagery);
+      if (!keepTiles) nextLayers = this.addImagery(imagery);
       this.viewer.terrainProvider = terrain;
     } catch (error) {
-      if (nextLayer) layers.remove(nextLayer, true);
+      for (const layer of nextLayers) layers.remove(layer, true);
       this.viewer.terrainProvider = previousTerrain;
       dispose(imagery);
       dispose(terrain);
@@ -411,7 +493,9 @@ export class ReviewMap {
       validated.terrainUrl && validated.terrainDatum === 'amsl'
         ? 0
         : validated.amslToEllipsoidMetres;
-    this.configuration = { ...validated };
+    this.configuration = keepTiles
+      ? { ...validated, imagery: this.configuration.imagery }
+      : { ...validated };
     this.terrain.configure(terrain, validated);
     this.render();
     return true;

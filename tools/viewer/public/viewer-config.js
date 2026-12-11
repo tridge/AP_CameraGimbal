@@ -1,7 +1,9 @@
 // Public runtime settings. Browser API keys must be restricted to the hosting
 // origin; selected videos/logs are never sent to imagery providers.
 window.VIEWER_CONFIG = {
-  imagery: 'satellite', // none, osm, satellite, google
+  // satellite (ESRI), nsw-topo, osm, none; with googleMapsApiKey also google (satellite),
+  // google-hybrid, google-terrain
+  imagery: 'satellite',
   googleMapsApiKey: '',
   terrainUrl: 'https://plot.ardupilot.org/quantized/', // Shared terrain, no local service required.
   terrainDatum: 'amsl', // The shared service preserves SRTM/EGM96 orthometric heights.
