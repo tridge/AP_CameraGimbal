@@ -2334,6 +2334,26 @@ static uint8_t handle_command_int(struct ca_mavlink_server *server,
     mavlink_command_int_t request;
     if (message->len < 29U) return 255;
     mavlink_msg_command_int_decode(message, &request);
+    // The MCU owns gimbal device requests on its UART, as for COMMAND_LONG.
+    if (route->kind == ROUTE_MCU && request.command == MAV_CMD_REQUEST_MESSAGE &&
+        (request.param1 == MAVLINK_MSG_ID_GIMBAL_DEVICE_INFORMATION ||
+         request.param1 == MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS)) return 255;
+    // A broadcast ROI command is for the gimbal, any other for the camera.
+    const bool gimbal_command = request.command == MAV_CMD_DO_SET_ROI_LOCATION ||
+                                request.command == MAV_CMD_DO_SET_ROI_NONE;
+    if (target_matches(server, request.target_system, request.target_component,
+                       server->camera_component_id) &&
+        (request.target_component != 0U || !gimbal_command)) {
+        // Camera commands take the same parameters as COMMAND_LONG.
+        const float params[7] = {request.param1, request.param2, request.param3,
+                                 request.param4, (float)request.x, (float)request.y,
+                                 request.z};
+        uint8_t camera_result = handle_camera_command(server, route, message,
+                                                      request.command, params);
+        return send_ack(server, route, server->camera_component_id,
+                        request.command, camera_result, message);
+    }
+    if (route->kind == ROUTE_MCU) return 255;
 #if APCAM_GIMBAL_OPTIONAL
     if (!have_gimbal(server)) return 255;
 #endif
@@ -3345,8 +3365,7 @@ static void process_message(struct ca_mavlink_server *server,
     } else if (message->msgid ==
                MAVLINK_MSG_ID_AUTOPILOT_STATE_FOR_GIMBAL_DEVICE) {
         handle_autopilot_state_for_gimbal(server, message);
-    } else if (message->msgid == MAVLINK_MSG_ID_COMMAND_INT && route->kind != ROUTE_MCU) {
-        // The COMMAND_INT handlers below implement the gimbal service.
+    } else if (message->msgid == MAVLINK_MSG_ID_COMMAND_INT) {
         log_mavlink_command(message, handle_command_int(server, route, message));
     }
 }
