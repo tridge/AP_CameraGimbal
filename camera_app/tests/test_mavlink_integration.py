@@ -308,6 +308,26 @@ def location_command(connection, command_id, frame, latitude=0.0,
     raise TimeoutError(f"location command {command_id}")
 
 
+def camera_command_int(connection, command_id, params=(), timeout=8,
+                       target_component=CAMERA_COMPONENT):
+    while connection.recv_match(blocking=False) is not None:
+        pass
+    values = list(params) + [0.0] * (4 - len(params))
+    connection.mav.command_int_send(
+        1, target_component, 0, command_id, 0, 0, *values[:4], 0, 0,
+        math.nan,
+    )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        message = connection.recv_match(
+            type="COMMAND_ACK", blocking=True, timeout=1)
+        if (message is not None and
+                message.get_srcComponent() == CAMERA_COMPONENT and
+                message.command == command_id):
+            return message
+    raise TimeoutError(f"camera command {command_id}")
+
+
 def wait_capture_events(connection, count, timeout=8):
     events = []
     deadline = time.monotonic() + timeout
@@ -586,6 +606,27 @@ def full_capability_test(connection, siyi_port, capture_root, recording_state,
         [0.0, 9.0],
     )
     assert ack.result == mavutil.mavlink.MAV_RESULT_UNSUPPORTED
+    # ArduPilot forwards the mode as COMMAND_INT.
+    for mode in (mavutil.mavlink.CAMERA_MODE_IMAGE,
+                 mavutil.mavlink.CAMERA_MODE_VIDEO):
+        ack = camera_command_int(
+            connection, mavutil.mavlink.MAV_CMD_SET_CAMERA_MODE,
+            [0.0, mode, math.nan, math.nan],
+        )
+        assert ack.result == mavutil.mavlink.MAV_RESULT_ACCEPTED
+        settings = request_message(
+            connection, CAMERA_COMPONENT,
+            mavutil.mavlink.MAVLINK_MSG_ID_CAMERA_SETTINGS, "CAMERA_SETTINGS",
+        )
+        assert settings.mode_id == mode
+    ack = camera_command_int(
+        connection, mavutil.mavlink.MAV_CMD_SET_CAMERA_MODE, [0.0, 9.0])
+    assert ack.result == mavutil.mavlink.MAV_RESULT_UNSUPPORTED
+    # A broadcast camera command is answered by the camera component.
+    ack = camera_command_int(
+        connection, mavutil.mavlink.MAV_CMD_SET_CAMERA_MODE,
+        [0.0, mavutil.mavlink.CAMERA_MODE_VIDEO], target_component=0)
+    assert ack.result == mavutil.mavlink.MAV_RESULT_ACCEPTED
 
     ack, _ = command(
         connection, CAMERA_COMPONENT,

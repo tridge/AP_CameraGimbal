@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise fragmented MCU UART MAVLink 1/2, reply routing and SIYI coexistence."""
+import math
 import os
 import ipaddress
 import json
@@ -155,8 +156,13 @@ with tempfile.TemporaryDirectory(prefix='mcu-uart-') as directory:
             send(wire(v2,'command_long',0,0,512,0,283,0,0,0,0,0,0))
             send(wire(v2,'gimbal_device_set_attitude',1,154,0,[1,0,0,0],0,0,0))
             send(wire(v2,'command_int',1,154,6,195,0,0,0,0,0,0,-350000000,1490000000,100))
+            send(wire(v2,'command_int',0,0,0,512,0,0,283,0,0,0,0,0,0))
             pump(); assert not any(m.get_type()=='COMMAND_ACK' for m in messages)
             assert not any(f[11 if v3 else 10] in (0x06,0x0e) for f in frames)
+            # A camera command sent as COMMAND_INT is run and acknowledged.
+            send(wire(v2,'command_int',1,100,0,530,0,0,0,0,math.nan,math.nan,0,0,math.nan))
+            ack=take('COMMAND_ACK'); assert ack.command==530 and ack.result==0
+            assert ack.get_srcComponent()==100; drain()
             # Bad CRC is rejected; the following good request recovers.
             drain(); bad=bytearray(command(v2,512,259)); bad[-1]^=1; send(bad); pump()
             assert not any(m.get_type()=='CAMERA_INFORMATION' for m in messages)
