@@ -39,6 +39,9 @@ jobs:
       - name: Test RC joystick rate control against A8 and MT11 SITL (issue 3)
         run: tests/run_ardupilot_rc_mount_test.sh "$RUNNER_TEMP/ardupilot"
 
+      - name: Test optical flow in flight against A8 SITL terrain video
+        run: tests/run_ardupilot_optical_flow_test.sh "$RUNNER_TEMP/ardupilot"
+
       - name: Upload process logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -50,4 +53,6 @@ jobs:
             build/rc-mount-test/**/*.log
             build/rc-mount-test/**/*.json
             build/rc-mount-test/**/*.BIN
+            build/optical-flow-test/*.log
+            build/optical-flow-test/logs/*.BIN
           if-no-files-found: ignore

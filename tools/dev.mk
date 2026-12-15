@@ -7,7 +7,7 @@ include Makefile
 	sitl-video-telemetry-test a8_sitl-video-telemetry-test \
 	sitl-armed-recording-test a8_sitl-armed-recording-test \
 	recording-recovery-test sitl-supportproxy-test a8_sitl-supportproxy-test \
-	ardupilot-siyi-test ardupilot-mavlink-test mavproxy-camera-test sitl-clean
+	ardupilot-siyi-test ardupilot-mavlink-test ardupilot-optical-flow-test mavproxy-camera-test sitl-clean
 
 .PHONY: safe-tar-test
 safe-tar-test:
@@ -135,6 +135,9 @@ ardupilot-siyi-test:
 
 ardupilot-mavlink-test:
 	+tests/run_ardupilot_mavlink_test.sh
+
+ardupilot-optical-flow-test:
+	+tests/run_ardupilot_optical_flow_test.sh
 
 mavproxy-camera-test:
 	@test -n "$(MAVPROXY_REPO)" || { \

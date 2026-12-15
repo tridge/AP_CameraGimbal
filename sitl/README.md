@@ -572,6 +572,33 @@ palette/source changes, autofocus, still captures and recording) with:
 make -f tools/dev.mk sitl-image-controls-test
 ```
 
+## Optical flow
+
+The MT11, A8, ZR10 and Z1-Mini simulators measure optical flow on their image
+tracking luma and send it to the flight controller as `OPTICAL_FLOW`.
+
+On hardware only the RPi CADDX camera has it; these four can turn it on with
+`#define APCAM_HAVE_OPTICAL_FLOW 1` in their `include/apcam/target_*.h`.
+The ZT30, C11 and C13 have no frames for it.
+
+To see it with ArduPilot SITL:
+
+1. Start `sim_vehicle.py`, load ArduPilot's `Tools/autotest/default_params/ap-cameragimbal.parm`,
+   set `FLOW_TYPE 5` and `FLOW_OPTIONS 1`, and reboot it.
+2. Start a camera with **3D terrain and imagery**.
+3. Set **Optical flow** to enabled on the web UI's Parameters page (`FLOW_ENABLE`).
+4. Point the gimbal straight down and fly.
+
+The OpticalFlow tab shows the live flow and why it is not running. Satellite
+imagery has no detail to track near the ground: fly at 50 m or more. Keep the
+zoom at 1x: the flow is sent with quality 0 while the view is zoomed or side by
+side. Image tracking uses the same frames and is unavailable while optical flow
+is enabled.
+
+With an ArduPilot SITL checkout, `make -f tools/dev.mk ardupilot-optical-flow-test`
+flies ArduCopter over the terrain video and compares the flow ArduPilot
+receives with the flight; see [ArduPilot camera integration tests](../tests/README.md).
+
 ## Network capture tests
 
 Network capture is available on all physical camera targets and Linux SITL.

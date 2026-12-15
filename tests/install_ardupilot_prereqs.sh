@@ -31,4 +31,8 @@ if [[ -f "$HOME/venv-ardupilot/bin/activate" ]]; then
 fi
 MDEF="$repo_root/modules/mavlink/message_definitions" PYMAVLINK_FAST_INDEX=0 \
     python3 -m pip install --no-deps --force-reinstall "$repo_root/modules/mavlink/pymavlink"
-python3 -m pip install -r "$repo_root/sitl/requirements-video.txt"
+python3 -m pip install -r "$repo_root/sitl/requirements-terrain.txt"
+# The optical flow test renders 3D terrain: map3d and an offscreen GL.
+python3 -m pip install --no-deps --force-reinstall \
+    'MAVProxy @ git+https://github.com/ArduPilot/MAVProxy.git@13b1fb1cf6f594a026349e369576a8d11ce1d5b4'
+sudo apt-get install --assume-yes --quiet libegl1 libgl1-mesa-dri libopengl0
