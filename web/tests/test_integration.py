@@ -732,7 +732,7 @@ try:
     for zone in (b"GMT", b"Europe/London", b"America/New_York", b"Australia/Sydney", b"Asia/Kathmandu"):
         assert b'<option value="' + zone + b'">' + zone + b'</option>' in body
     replacement_parameters = {
-        "survey_pattern": "both", "survey_lens": "thermal", "survey_overlap": "50", "survey_fore_pct": "50",
+        "survey_pattern": "both", "survey_lens": "thermal", "survey_photo": "same", "survey_overlap": "50", "survey_fore_pct": "50",
         "survey_aft_pct": "50", "survey_side_pct": "0", "survey_burst": "1", "survey_burst_ms": "100",
         "survey_dwell_ms": "1200", "survey_settle_ms": "200", "survey_error_cd": "100",
         "survey_rate_cd": "100", "survey_terrain_ms": "3000", "survey_terrain_m": "500",

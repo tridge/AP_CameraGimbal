@@ -219,9 +219,11 @@ enum string_id {
     S_SURV_AIM_AHEAD,
     S_SURV_LENS,
     S_SURV_LENS_HELP,
+    S_SURV_PHOTO,
+    S_SURV_PHOTO_HELP,
+    S_SURV_SAME,
     S_SURV_THERMAL,
     S_SURV_WIDE,
-    S_SURV_ZOOM,
     S_SURV_OVERLAP,
     S_SURV_OVERLAP_HELP,
     S_SURV_FORE_PCT,
@@ -1088,10 +1090,12 @@ static constexpr Translations translations = [] {
     result[S_SURV_AIM_ROWS] = {"Fixed ground rows", "Fixed ground rows", "Fixed ground rows"};
     result[S_SURV_AIM_AHEAD] = {"Ahead of aircraft", "Ahead of aircraft", "Ahead of aircraft"};
     result[S_SURV_LENS] = {"Survey camera", "Survey camera", "Survey camera"};
-    result[S_SURV_LENS_HELP] = {"Select the physical camera used for survey captures.", "Select the physical camera used for survey captures.", "Select the physical camera used for survey captures."};
+    result[S_SURV_LENS_HELP] = {"Camera whose field of view sets the survey grid spacing and overlap.", "Camera whose field of view sets the survey grid spacing and overlap.", "Camera whose field of view sets the survey grid spacing and overlap."};
+    result[S_SURV_PHOTO] = {"Survey still camera", "Survey still camera", "Survey still camera"};
+    result[S_SURV_PHOTO_HELP] = {"Camera that takes the survey still images. Same uses the survey camera. Choose Wide to take high resolution stills on a thermal survey grid.", "Camera that takes the survey still images. Same uses the survey camera. Choose Wide to take high resolution stills on a thermal survey grid.", "Camera that takes the survey still images. Same uses the survey camera. Choose Wide to take high resolution stills on a thermal survey grid."};
+    result[S_SURV_SAME] = {"Same as survey camera", "Same as survey camera", "Same as survey camera"};
     result[S_SURV_THERMAL] = {"Raw thermal", "Raw thermal", "Raw thermal"};
     result[S_SURV_WIDE] = {"Wide RGB", "Wide RGB", "Wide RGB"};
-    result[S_SURV_ZOOM] = {"Zoom RGB", "Zoom RGB", "Zoom RGB"};
     result[S_SURV_OVERLAP] = {"Overlap (%)", "Overlap (%)", "Overlap (%)"};
     result[S_SURV_OVERLAP_HELP] = {"Requested overlap in both flight and cross-track directions; achieved overlap is reported separately.", "Requested overlap in both flight and cross-track directions; achieved overlap is reported separately.", "Requested overlap in both flight and cross-track directions; achieved overlap is reported separately."};
     result[S_SURV_FORE_PCT] = {"Forward distance (% AGL)", "Forward distance (% AGL)", "Forward distance (% AGL)"};

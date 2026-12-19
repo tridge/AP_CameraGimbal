@@ -27,7 +27,7 @@ CHECKS = r"""
     const categories = {timezone: 'system', orientation: 'system', mavlink_system_id: 'system',
       network_vpn_enabled: 'network', network_vpn_provider: 'network', network_vpn_network_id: 'network', network_capture: 'network', mavlink_tcp_port: 'network', network_primary_address: 'network', network_secondary_address: 'network',
       brightness: 'video', autorecord: 'video', main_resolution: 'video',
-      proxy_host: 'supportproxy', proxy_video1_port: 'supportproxy', survey_lens: 'survey', survey_overlap: 'survey',
+      proxy_host: 'supportproxy', proxy_video1_port: 'supportproxy', survey_lens: 'survey', survey_photo: 'survey', survey_overlap: 'survey',
       detect_enable: 'detection', detect_gap: 'detection', detect_log: 'detection'};
     for (const [name, category] of Object.entries(categories)) {
       assert(field(name).closest('.parameter-panel').id === 'parameters-' + category, 'wrong category: ' + name);
@@ -81,6 +81,8 @@ CHECKS = r"""
     }
     assert([...field('detect_allow').options].map(o => o.value).join(',') === 'fixed,capped,root,fixed_root,proportional', 'stray pixel allowance choices');
     switchTo('survey');
+    assert([...field('survey_lens').options].map(o => o.value).join(',') === 'thermal,wide', 'survey camera choices');
+    assert([...field('survey_photo').options].map(o => o.value).join(',') === 'same,wide', 'survey still choices');
     const pattern = field('survey_pattern');
     assert(pattern.value === 'both', 'default survey pattern');
     assert([...pattern.options].map(o => o.value).join(',') === 'both,left_right,fore_aft,fore_only,fore_wide,port,starboard,aft_only','survey pattern choices');

@@ -99,6 +99,8 @@ int main()
         assert(count == 0 && strstr(error, "not configurable"));
     }
     denied(std::string(initial) + "[mount]\norientation=inverted\n");
+    denied(std::string(initial) + "[survey]\nlens=zoom\n");
+    denied(std::string(initial) + "[survey]\nphoto=zoom\n");
     std::string fov = initial;
     fov += "hfov_cd=99\n"; denied(fov);
     fov = initial; fov += "hfov_cd=0\n[overlay]\nthermal_fov=true\n"; denied(fov);
