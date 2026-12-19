@@ -201,9 +201,10 @@ private:
         {"thermal", 0},
 #endif
         {"wide", 1},
-#if APCAM_HAVE_ZOOM_LENS
-        {"zoom", 2},
-#endif
+    };
+
+    inline static constexpr ca_config_option survey_photos[] = {
+        {"same", 0}, {"wide", 1},
     };
 
 #if APCAM_HAVE_RAW_THERMAL
@@ -245,6 +246,8 @@ private:
          survey_aims, sizeof(survey_aims)/sizeof(survey_aims[0]), 0, 0, "SURV_AIM"},
         {"survey", "lens", Kind::Enum, offsetof(ca_config, survey.lens), sizeof(unsigned),
          survey_lenses, sizeof(survey_lenses)/sizeof(survey_lenses[0]), 0, 0, "SURV_LENS"},
+        {"survey", "photo", Kind::Enum, offsetof(ca_config, survey.photo), sizeof(unsigned),
+         survey_photos, sizeof(survey_photos)/sizeof(survey_photos[0]), 0, 0, "SURV_PHOTO"},
         {"survey", "overlap", Kind::Uint, offsetof(ca_config, survey.overlap), sizeof(unsigned), NULL, 0, 0, 90, "SURV_OVERLAP"},
         {"survey", "fore_pct", Kind::Uint, offsetof(ca_config, survey.fore_pct), sizeof(unsigned), NULL, 0, 10, 200, "SURV_FORE"},
         {"survey", "aft_pct", Kind::Uint, offsetof(ca_config, survey.aft_pct), sizeof(unsigned), NULL, 0, 10, 200, "SURV_AFT"},
@@ -556,6 +559,12 @@ public:
             if (!strcmp(item.section, section) && !strcmp(item.key, key)) return &item;
         }
         return nullptr;
+    }
+    static const char *stored_value(const char *section, const char *key, const char *value)
+    {
+        if (!strcmp(section, "survey") && !strcmp(key, "lens") &&
+            (!strcmp(value, "zoom") || !strcmp(value, "2"))) return "wide";
+        return value;
     }
     static bool validate(const Field &field, const char *value)
     {
