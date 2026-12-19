@@ -16,12 +16,26 @@ No custom MAVLink dialect is required on the camera/GCS link.
 
 ## Controls
 
-Open web **Parameters → Survey**, select **Raw thermal**, **Wide**, or **Zoom**,
+Survey supports only the thermal and wide cameras for both the grid (`SURV_LENS`)
+and stills (`SURV_PHOTO`). Older configurations that selected zoom use wide instead.
+Open web **Parameters → Survey**, select **Raw thermal** or **Wide RGB**,
 and save parameters. Enable position targeting in System. Start with **Start /
 resume survey**, or choose **Survey** in MAVProxy's camera Mode menu. Selecting
 Survey starts capture as soon as telemetry, terrain, straight flight and gimbal
 ownership are available. Saving survey settings pauses an active survey; resume
 after saving. Start/stop buttons use the saved settings.
+
+**Survey still camera** (`SURV_PHOTO`, INI `photo`) separates the camera that
+takes the stills from the one that sets the grid. The survey camera
+(`SURV_LENS`) sets row spacing, side and fore/aft offsets and the slew timing;
+the still camera takes the images, and its calibration and field of view are
+used for the footprints, sidecars and CAMERA_FOV_STATUS. For a thermal hotspot
+search, set `SURV_LENS` to thermal and `SURV_PHOTO` to wide. The grid
+uses the thermal field of view and does not require a raw thermal stream.
+MT11 saves wide RGB JPEGs at the recording resolution (`REC_RESOLUTION`).
+ZT30 saves wide RGB JPEGs at 2560×1440.
+No survey frames are added to the raw thermal stream.
+The default, same, takes the stills with the survey camera.
 
 The status heartbeat uses temporary storage (`/tmp` on cameras, or `TMPDIR`
 when set), with a filename derived from the configuration path. It does not
@@ -141,7 +155,8 @@ parameters. The corresponding INI section is `[survey]`.
 | --- | --- | --- | --- |
 | SURV_PATTERN | pattern | both | 0 both, 1 left/right, 2 fore/aft, 3 fore-only, 4 fore-wide, 5 port, 6 starboard, 7 aft-only |
 | SURV_AIM | aim | rows | 0 fixed ground rows, 1 ahead of the aircraft; INI uses names |
-| SURV_LENS | lens | thermal | 0 thermal, 1 wide, 2 zoom; INI uses names |
+| SURV_LENS | lens | thermal | Grid camera (0 thermal, 1 wide). INI uses names |
+| SURV_PHOTO | photo | same | Still camera (0 same as SURV_LENS, 1 wide). INI uses names |
 | SURV_OVERLAP | overlap | 50 | Requested overlap percent, 0–90 |
 | SURV_FORE | fore_pct | 50 | Forward offset as percent of AGL; nearest offset for fore-only |
 | SURV_AFT | aft_pct | 50 | Rear offset as percent of AGL; nearest offset for aft-only |
@@ -262,7 +277,7 @@ queues are bounded; a disconnected/slow GCS cannot block SD recording. A queue
 overflow is logged, and `stream_queued` records whether the frame entered the
 stream queue (it is not a delivery acknowledgement).
 
-Wide/zoom captures are JPEGs for only the chosen lens, with pose metadata and the
+Wide captures are JPEGs with pose metadata and the
 same survey sidecar. Sidecars record session/image IDs, ground row and column,
 burst ordinal, frame time, target, actual footprint and settling measurements.
 The footprint uses the locally flat terrain assumption. Hardware sensor exposure
@@ -319,8 +334,7 @@ flight before tuning burst size, overlap and settle thresholds.
 - Synthetic 18 m/s with terrain interruption: 30 distinct thermal captures;
   capture suspended while terrain was stale; stream/SD equality passed
   (`/data/buildlogs/survey-final18-dropout.log`).
-- Wide and zoom JPEG selection: finite three-image limit passed for each lens
-  (`/data/buildlogs/survey-wide-count.log`, `/data/buildlogs/survey-zoom-count2.log`).
+- Wide JPEG capture passed the three-image limit test.
 - Runtime `CAM_MODE` selection, Survey capability advertisement and pairing of actual
   camera capture messages into MAVProxy footprints passed
   (`/data/buildlogs/survey-map-e2e.log`).
