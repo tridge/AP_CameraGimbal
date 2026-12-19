@@ -693,9 +693,10 @@ static const struct option survey_lenses[] = {
     {"thermal", S_SURV_THERMAL},
 #endif
     {"wide", S_SURV_WIDE},
-#if APCAM_HAVE_ZOOM_LENS
-    {"zoom", S_SURV_ZOOM},
-#endif
+};
+
+static const struct option survey_photos[] = {
+    {"same", S_SURV_SAME}, {"wide", S_SURV_WIDE},
 };
 #if APCAM_HAVE_RAW_THERMAL
 static const struct option detect_allows[] = {
@@ -925,6 +926,8 @@ static const struct parameter replacement_parameters[] = {
      PARAM_ENUM, 0, 0, 0, survey_aims, sizeof(survey_aims)/sizeof(survey_aims[0])},
     {"survey_lens", "survey", "lens", S_SURV_LENS, S_SURV_LENS_HELP,
      PARAM_ENUM, 0, 0, 0, survey_lenses, sizeof(survey_lenses)/sizeof(survey_lenses[0])},
+    {"survey_photo", "survey", "photo", S_SURV_PHOTO, S_SURV_PHOTO_HELP,
+     PARAM_ENUM, 0, 0, 0, survey_photos, sizeof(survey_photos)/sizeof(survey_photos[0])},
     {"survey_overlap", "survey", "overlap", S_SURV_OVERLAP, S_SURV_OVERLAP_HELP, PARAM_INTEGER, 0, 90, 1, NULL, 0},
     {"survey_fore_pct", "survey", "fore_pct", S_SURV_FORE_PCT, S_SURV_FORE_PCT_HELP, PARAM_INTEGER, 10, 200, 1, NULL, 0},
     {"survey_aft_pct", "survey", "aft_pct", S_SURV_AFT_PCT, S_SURV_AFT_PCT_HELP, PARAM_INTEGER, 10, 200, 1, NULL, 0},
@@ -1100,7 +1103,7 @@ static const char *replacement_defaults[] = {
 #if APCAM_HAVE_OPTICAL_FLOW
     "false", "10", "true",
 #endif
-    "both", "rows", APCAM_HAVE_THERMAL ? "thermal" : "wide", "50", "50", "50", "0", "1", "100", "1200", "200", "100", "100", "3000", "500", "25", "5", "15",
+    "both", "rows", APCAM_HAVE_THERMAL ? "thermal" : "wide", "same", "50", "50", "50", "0", "1", "100", "1200", "200", "100", "100", "3000", "500", "25", "5", "15",
 #if APCAM_HAVE_RAW_THERMAL
     "false", "32", "capped", "5", "0", "3000", "20", "false",
 #endif
@@ -5183,7 +5186,8 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
         }
     }
 #endif
-    const char *display_value = submitted_value != NULL ? submitted_value : value;
+    const char *display_value = submitted_value != NULL ? submitted_value :
+        APC_Config::stored_value(parameter->section, parameter->key, value);
     if (submitted_value != NULL) present = true;
 
     page->append("<div class=field><label for=\"");
