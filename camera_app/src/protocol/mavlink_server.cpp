@@ -267,6 +267,7 @@ struct ca_mavlink_server {
 static bool survey_running(const ca_mavlink_server *);
 static bool survey_acquiring(ca_mavlink_server *,float,float,const ca_gimbal_attitude &);
 static uint8_t set_camera_mode(ca_mavlink_server *, unsigned);
+static bool survey_ready(ca_mavlink_server *);
 static void survey_pause(ca_mavlink_server *, const char *);
 static void survey_message(ca_mavlink_server *,const mavlink_message_t *);
 static uint8_t survey_capture_start(ca_mavlink_server *, int32_t, float);
@@ -753,7 +754,7 @@ static void send_camera_information(struct ca_mavlink_server *server,
                  CAMERA_CAP_FLAGS_HAS_BASIC_ZOOM |
                  CAMERA_CAP_FLAGS_HAS_BASIC_FOCUS |
                  CAMERA_CAP_FLAGS_HAS_VIDEO_STREAM;
-    if(ca_media_survey_available(server->media,server->settings.survey.lens)) info.flags |= CAMERA_CAP_FLAGS_HAS_IMAGE_SURVEY_MODE;
+    if(survey_ready(server)) info.flags |= CAMERA_CAP_FLAGS_HAS_IMAGE_SURVEY_MODE;
 #ifdef CAMERA_APP_ZT30_RAM
     info.flags=CAMERA_CAP_FLAGS_HAS_VIDEO_STREAM;
 #endif
@@ -788,7 +789,7 @@ static void send_camera_information(struct ca_mavlink_server *server,
 #if APCAM_HAVE_THERMAL_RANGE
     info.flags |= CAMERA_CAP_FLAGS_HAS_THERMAL_RANGE;
 #endif
-    if(ca_media_survey_available(server->media,server->settings.survey.lens))
+    if(survey_ready(server))
         info.flags |= CAMERA_CAP_FLAGS_HAS_IMAGE_SURVEY_MODE;
     // Optional gimbal identity above is based on actual fresh MCU feedback.
 #endif
@@ -3687,7 +3688,7 @@ static uint8_t survey_capture_start(ca_mavlink_server *s,int32_t count,float int
     if(result!=MAV_RESULT_ACCEPTED) return result;
     s->survey->remaining=count?count:-1;
     s->survey->interval_ms=unsigned(fminf(interval*1000,UINT32_MAX));
-    s->survey->interval_warned=false;
+    s->survey->interval_warned=false; s->survey->fov_warned=false;
     return MAV_RESULT_ACCEPTED;
 }
 

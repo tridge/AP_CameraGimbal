@@ -56,13 +56,12 @@ inline bool ca_optics_applied(const ca_optics &o)
     return o.trim_cd[0] || o.trim_cd[1] || o.trim_cd[2] || o.focal_e4 != 10000;
 }
 
-// Survey lens numbering: 0 thermal, 1 wide, 2 zoom.
 inline ca_cal_lens ca_survey_cal_lens(unsigned lens)
 {
 #if defined(APCAM_TARGET) && APCAM_TARGET == APCAM_TARGET_ZR10
     if (lens == 1) return CA_CAL_ZOOM;
 #endif
-    return lens == 0 ? CA_CAL_THERMAL : lens == 2 ? CA_CAL_ZOOM : CA_CAL_WIDE;
+    return lens == 0 ? CA_CAL_THERMAL : lens == 1 ? CA_CAL_WIDE : CA_CAL_NONE;
 }
 
 void ca_calibration_reload(const ca_config &config);

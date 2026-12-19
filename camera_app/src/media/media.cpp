@@ -55,10 +55,10 @@ void APC_Media::_stop_survey()
 }
 
 float APC_Media::survey_hfov(unsigned lens) const
-{ return _backend ? _backend->survey_hfov(lens) : 0; }
+{ return lens<=1 && _backend ? _backend->survey_hfov(lens) : 0; }
 
 bool APC_Media::survey_available(unsigned lens) const
-{ return _backend && _backend->survey_available(lens); }
+{ return lens<=1 && _backend && _backend->survey_available(lens); }
 
 void APC_Media::survey_cancel()
 { if(_survey) ++_survey->generation; }
@@ -78,8 +78,12 @@ bool APC_Media::survey_start(const ca_survey_request &request)
                 auto request=w.request;
                 w.pending=false; w.working=true;
                 g.unlock();
+                // The wide crop may have changed since the request.
+                const float hfov=_backend->survey_hfov(request.lens);
+                if(hfov>0) request.nominal_hfov=hfov;
                 ca_survey_result result{}; result.request=request;
-                if(_backend->capture_survey(request,result,w.generation)<0) result.error=errno?errno:EIO;
+                if(!(hfov>0)) result.error=ECANCELED; // field of view unknown: skip, never guess
+                else if(_backend->capture_survey(request,result,w.generation)<0) result.error=errno?errno:EIO;
                 if(!result.error && !ca_survey_write_metadata(result)) result.error=errno?errno:EIO;
                 g.lock();
                 w.result=result; w.done=true; w.working=false;

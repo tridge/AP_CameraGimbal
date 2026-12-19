@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <mutex>
 #include <new>
 #include <vector>
 #include "camera_app/directories.h"
@@ -65,6 +66,7 @@ struct APC_Media_SITL_State {
     float optical_ratio;
     bool optical_available;
     APC_ATOMIC(sitl_visible_view) visible_view;
+    APC_ATOMIC(float) wide_zoom, zoom_hfov;
     APC_ATOMIC(enum ca_media_lens) lens;
     APC_ATOMIC(bool) thermal_main;
     APC_ATOMIC(bool) combined;
@@ -97,6 +99,7 @@ struct APC_Media_SITL_State {
     ca_tracking_frame tracking_frame;
     ca_tracking_status tracking_status;
     uint64_t thermal_sampled_us, thermal_sequence;
+    std::mutex capture_lock;
     pthread_cond_t capture_changed;
     unsigned capture_mask;
     unsigned capture_generation;
@@ -207,15 +210,14 @@ public:
     float survey_hfov(unsigned lens) const override {
 #if APCAM_HAVE_THERMAL
         if(lens==0) return APCAM_LENS3_FOV_H;
-        if(lens==1) return ca_lens1_hfov(_state->digital_ratio[0]);
-        return ca_zoom_lens_hfov(_state->optical_ratio,_state->digital_ratio[1]);
+        return lens==1 ? ca_lens1_hfov(_state->wide_zoom.load()) : 0;
 #else
         (void)lens; return 0;
 #endif
     }
     bool survey_available(unsigned lens) const override {
 #ifdef CAMERA_APP_SITL
-        return APCAM_HAVE_THERMAL && (lens==0 || lens==1 || (lens==2 && APCAM_HAVE_ZOOM_LENS));
+        return APCAM_HAVE_THERMAL && lens<=1;
 #else
         (void)lens; return false;
 #endif
@@ -745,6 +747,8 @@ int APC_Media_SITL::init(const struct ca_media_config *config)
     media->lens = static_cast<enum ca_media_lens>(APCAM_DEFAULT_RGB_LENS);
     media->visible_view.store({media->lens, APCAM_DEFAULT_RGB_LENS == CA_MEDIA_LENS_ZOOM ?
         ca_zoom_lens_hfov(1, 1) : ca_lens1_hfov(media->zoom)});
+    media->wide_zoom.store(1);
+    media->zoom_hfov.store(ca_zoom_lens_hfov(1, 1));
     media->thermal_gain = config->settings.thermal_gain;
     media->thermal_palette = config->settings.thermal_palette;
     media->capture_root = strdup(config->capture_root);
@@ -859,6 +863,8 @@ static void update_hfov(struct APC_Media_SITL_State *media)
     else
         hfov = ca_lens1_hfov(APCAM_HAVE_ZOOM_LENS ? media->digital_ratio[media->lens] : media->zoom);
     media->visible_view.store({media->lens, hfov});
+    media->wide_zoom.store(APCAM_HAVE_ZOOM_LENS ? media->digital_ratio[0] : media->zoom);
+    media->zoom_hfov.store(ca_zoom_lens_hfov(media->optical_ratio, media->digital_ratio[1]));
 }
 
 float APC_Media_SITL::hfov(bool thermal) const
@@ -1054,28 +1060,44 @@ bool APC_Media_SITL::thermal_range(struct ca_thermal_range *range)
 }
 
 #ifdef CAMERA_APP_SITL
-static int capture_sitl_photo(struct APC_Media_SITL_State *media, enum ca_photo_scope scope, ca_survey_result *survey=nullptr)
+static bool valid_survey_footprint(const ca_survey_result &result)
+{
+    double corners[4][2];
+    const auto &request = result.request;
+    return ca_survey_footprint(result.optical, request.target_alt, request.hfov, request.aspect, corners);
+}
+
+static int capture_sitl_photo(struct APC_Media_SITL_State *media, enum ca_photo_scope scope,
+                              ca_survey_result *survey=nullptr, const std::atomic<uint64_t> *generation=nullptr)
 {
     unsigned mask = media->has_thermal && scope == CA_PHOTO_SCOPE_THERMAL ? 4U :
                     (1U | (APCAM_HAVE_ZOOM_LENS ? 2U : 0U) | (media->has_thermal ? 4U : 0U));
-    if(survey) mask=1U << (survey->request.lens-1);
+    if(survey) mask=1U;
+    // The renderer has one request slot, including while image_lock is released.
+    std::lock_guard<std::mutex> guard(media->capture_lock);
     if (ca_mkdir_p_mounted(media->capture_root, 0755) < 0) return -1;
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
     deadline.tv_sec += 5;
     pthread_mutex_lock(&media->image_lock);
+    if (survey && (!generation || generation->load() != survey->request.generation)) {
+        pthread_mutex_unlock(&media->image_lock);
+        errno = ECANCELED;
+        return -1;
+    }
     media->capture_done = false;
     media->capture_generation++;
     media->capture_mask = mask;
-    media->capture_fov[0] = APCAM_TARGET == APCAM_TARGET_C11 ? APCAM_LENS1_FOV_H :
-        ca_lens1_hfov(APCAM_HAVE_ZOOM_LENS ? media->digital_ratio[0] : media->zoom);
+    const float wide_zoom = media->wide_zoom.load();
+    media->capture_fov[0] = APCAM_TARGET == APCAM_TARGET_C11 ? APCAM_LENS1_FOV_H : ca_lens1_hfov(wide_zoom);
 #if APCAM_HAVE_ZOOM_LENS
-    media->capture_fov[1] = ca_zoom_lens_hfov(media->optical_ratio, media->digital_ratio[1]);
+    media->capture_fov[1] = media->zoom_hfov.load();
 #endif
     media->capture_fov[2] = media->owner->hfov(true);
     int error = 0;
     while (!media->capture_done && !error)
         error = pthread_cond_timedwait(&media->capture_changed, &media->image_lock, &deadline);
+    if (survey && generation->load() != survey->request.generation) error = ECANCELED;
     if (error) {
         media->capture_mask = 0;
         media->capture_generation++; /* discard any late response */
@@ -1086,12 +1108,16 @@ static int capture_sitl_photo(struct APC_Media_SITL_State *media, enum ca_photo_
         if (!media->photo_length[i]) { error = EIO; break; }
         char path[PATH_MAX];
         const ca_cal_lens lens = i==2 ? CA_CAL_THERMAL : rgb_cal_lens(i==1 ? CA_MEDIA_LENS_ZOOM : CA_MEDIA_LENS_WIDE);
-        const auto optics = ca_optics_from_pose(lens, media->capture_fov[i], media->capture_pose);
+        auto pose = media->capture_pose;
+        if (survey) pose.zoom = wide_zoom;
+        const auto optics = ca_optics_from_pose(lens, media->capture_fov[i], pose);
         if(survey) {
-            survey->pose=media->capture_pose; survey->captured_at=media->capture_utc; survey->frame_ms=media->capture_ms;
+            survey->pose=pose; survey->captured_at=media->capture_utc; survey->frame_ms=media->capture_ms;
             if(survey->frame_ms>survey->request.deadline_ms) { error=ETIMEDOUT; break; }
             survey->optical=optics.pose;
+            survey->request.nominal_hfov=media->capture_fov[i];
             survey->request.hfov=optics.hfov_deg;
+            if(!valid_survey_footprint(*survey)) { error=ECANCELED; break; }
         }
         if(ca_still_write_jpeg(media->capture_root,suffix[i],media->photos[i],media->photo_length[i],
             &media->capture_utc,survey ? survey->path : path,survey ? sizeof(survey->path) : sizeof(path),
@@ -1345,13 +1371,19 @@ int APC_Media_SITL::capture_survey(const ca_survey_request &request, ca_survey_r
 {
 #ifdef CAMERA_APP_SITL
     if(request.lens==0) return ca_thermal_stream_capture(_state->thermal_stream,_state->capture_root,request,result,generation);
+    if(request.lens!=1) { errno=ENOTSUP; return -1; }
     if(generation.load()!=request.generation) { errno=ECANCELED; return -1; }
-    if(_state->terrain) return capture_sitl_photo(_state,CA_PHOTO_SCOPE_ALL,&result);
+    if(_state->terrain) return capture_sitl_photo(_state,CA_PHOTO_SCOPE_ALL,&result,&generation);
     clock_gettime(CLOCK_REALTIME,&result.captured_at);
     timespec mono;clock_gettime(CLOCK_MONOTONIC,&mono);
     result.frame_ms=uint64_t(mono.tv_sec)*1000+mono.tv_nsec/1000000;
-    (void)ca_metadata_at(result.frame_ms,&result.pose);
+    if(result.frame_ms>request.deadline_ms || !ca_metadata_at(result.frame_ms,&result.pose)) {
+        errno=ETIMEDOUT; return -1;
+    }
+    result.pose.zoom=_state->wide_zoom.load();
+    result.request.nominal_hfov=ca_lens1_hfov(result.pose.zoom);
     ca_survey_calibrate(result);
+    if(!valid_survey_footprint(result)) { errno=ECANCELED; return -1; }
     const char *source=getenv("CAMERA_APP_SITL_PHOTO");
     if(!source) { errno=ENODATA; return -1; }
     FILE *f=fopen(source,"rb"); if(!f) return -1;
@@ -1359,7 +1391,7 @@ int APC_Media_SITL::capture_survey(const ca_survey_request &request, ca_survey_r
     unsigned char buf[4096]; size_t n;
     while((n=fread(buf,1,sizeof(buf),f))) pixels.insert(pixels.end(),buf,buf+n);
     bool ok=!ferror(f);fclose(f); if(!ok) return -1;
-    return ca_still_write_jpeg(_state->capture_root,request.lens==1?'C':'Z',pixels.data(),pixels.size(),
+    return ca_still_write_jpeg(_state->capture_root,'C',pixels.data(),pixels.size(),
         &result.captured_at,result.path,sizeof(result.path),&result.optical);
 #else
     (void)request;(void)result;(void)generation;errno=ENOTSUP;return -1;
