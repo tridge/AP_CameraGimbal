@@ -14,6 +14,7 @@ static std::atomic<unsigned> metadata_count{0};
 class SurveyBackend final : public TestMediaBackend {
 public:
     bool survey_available(unsigned) const override { return true; }
+    float survey_hfov(unsigned) const override { return 60; }
     bool recording() const override { return ::recording; }
     int capture_survey(const ca_survey_request &request, ca_survey_result &result,
                        const std::atomic<uint64_t> &generation) override
@@ -53,6 +54,10 @@ int main()
     APC_Media media(config);
     assert(media.initialize() == 0);
     ca_survey_request request{};
+    request.lens = 2;
+    assert(!media.survey_available(2) && media.survey_hfov(2) == 0);
+    assert(!media.survey_start(request));
+    request.lens = 0;
     request.generation = 10;
     request.index = 42;
     auto start = [&] {

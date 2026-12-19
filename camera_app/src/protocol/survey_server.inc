@@ -18,16 +18,23 @@ struct survey_runtime {
     int64_t cycle=0;
     uint64_t hold_ms=0; // ahead aiming: earliest first frame of the current view
     uint64_t lead_ms; // first sweep of a leg: extra time for the gimbal to reach the first view
+    float grid_hfov=0, grid_aspect=1; // SURV_LENS optics the grid was built from
     unsigned slot=0, burst=0;
     int32_t remaining=-1;
     unsigned interval_ms=0;
     unsigned frame_ms=0; // frame spacing for the current view's burst
     bool interval_warned=false; // skip warning sent since IMAGE_START_CAPTURE
+    bool fov_warned=false;
     bool local_terrain=false;
     bool paused=true, owned=false, grid_valid=false, target_valid=false, pending=false, acquired=false;
     mavlink_terrain_report_t terrain{};
     const char *state="idle";
 };
+
+static bool survey_ready(ca_mavlink_server *s)
+{
+    return ca_media_survey_available(s->media,ca_survey_photo_lens(s->settings.survey));
+}
 
 static bool survey_running(const ca_mavlink_server *s)
 { return s->survey && s->camera_mode==CAMERA_MODE_IMAGE_SURVEY && !s->survey->paused; }
@@ -67,15 +74,21 @@ static void survey_claim(ca_mavlink_server *s, bool release)
     send_message(s,&s->flight_controller_route,&m);
 }
 
-static void survey_pause(ca_mavlink_server *s, const char *reason)
+static void survey_release(ca_mavlink_server *s)
 {
-    if(!s->survey || s->survey->paused) return;
     auto &v=*s->survey;
-    v.paused=true; v.owned=false; v.grid_valid=false; v.target_valid=false;
-    ++v.generation; v.state=reason;
+    v.owned=false; v.grid_valid=false; v.target_valid=false;
+    v.claim_ms=0; v.straight_ms=0;
     ca_media_survey_cancel(s->media);
     s->target_location_active=false; stop_tracking_rate(s);
     survey_claim(s,true);
+}
+
+static void survey_pause(ca_mavlink_server *s, const char *reason)
+{
+    if(!s->survey || s->survey->paused) return;
+    s->survey->paused=true; s->survey->state=reason; ++s->survey->generation;
+    survey_release(s);
     parameter_status(s,reason);
 }
 
@@ -94,11 +107,12 @@ static uint8_t set_camera_mode(ca_mavlink_server *s, unsigned mode)
     if(mode>2 || (!APCAM_HAVE_PHOTO && mode!=1)) return MAV_RESULT_UNSUPPORTED;
     if(mode==2) {
         if(s->manual_control && *s->manual_control) return MAV_RESULT_TEMPORARILY_REJECTED;
-        if(!s->settings.position_targeting || !ca_media_survey_available(s->media,s->settings.survey.lens)) return MAV_RESULT_UNSUPPORTED;
+        if(!s->settings.position_targeting || !survey_ready(s)) return MAV_RESULT_UNSUPPORTED;
         auto &v=*s->survey;
         if(!survey_running(s)) {
             survey_clear_external(s);
             v.paused=false; v.owned=false; v.grid_valid=false; v.target_valid=false;
+            v.fov_warned=false; v.grid_hfov=0;
             v.claim_ms=0; v.manager_ms=0; v.straight_ms=0; v.rejected_ms=0; ++v.generation;
             v.remaining=-1; v.interval_ms=0; v.state="waiting for gimbal ownership";
             s->captures_remaining=0; s->capture_interval_s=0;
@@ -194,7 +208,8 @@ static void survey_request_mission_item(ca_mavlink_server *s,uint64_t now)
     v.mission_request_ms=now;
 }
 
-// Calibrated field of view of a survey lens: grid spacing, footprints and saved results all use it.
+// Calibrated field of view of a survey lens: the grid lens sets spacing, the
+// still lens sets footprints and saved results.
 static ca_optics survey_optics(ca_mavlink_server *s,unsigned lens)
 {
     return ca_optics_from_pose(ca_survey_cal_lens(lens),ca_media_survey_hfov(s->media,lens),ca_metadata{});
@@ -258,10 +273,10 @@ static void survey_status_file(ca_mavlink_server *s,uint64_t now)
     FILE *f=fopen(tmp,"w"); if(!f) return;
     fprintf(f,"{\"mode\":%u,\"state\":\"%s\",\"leg\":%u,\"cycle\":%lld,\"slot\":%u,\"positions\":%u,\"pattern\":%u,"
         "\"captured\":%u,\"skipped\":%u,\"unsettled\":%u,\"cycle_seconds\":%.2f,"
-        "\"row_spacing_m\":%.2f,\"nominal_overlap_pct\":%.1f,\"path_source\":\"%s\",\"terrain_source\":\"%s\",\"terrain_age_ms\":%llu}\n",
+        "\"row_spacing_m\":%.2f,\"grid_hfov_deg\":%.4f,\"nominal_overlap_pct\":%.1f,\"path_source\":\"%s\",\"terrain_source\":\"%s\",\"terrain_age_ms\":%llu}\n",
         s->camera_mode,v.state,v.leg,(long long)v.cycle,v.grid_valid?v.slot+1:0,
         ca_survey_positions(s->settings.survey.pattern),s->settings.survey.pattern,v.captured,v.skipped,v.unsettled,
-        v.grid_valid?v.grid.cycle_s:0,v.grid_valid?v.grid.spacing:0,v.grid_valid?v.grid.nominal_overlap:0,
+        v.grid_valid?v.grid.cycle_s:0,v.grid_valid?v.grid.spacing:0,v.grid_valid?v.grid_hfov:0,v.grid_valid?v.grid.nominal_overlap:0,
         v.grid_valid?(v.grid_navigation?"navigation":"ground track"):"none",
         v.local_terrain?"uploaded":"flight controller",
         (unsigned long long)(v.terrain_ms?now-v.terrain_ms:0));
@@ -293,6 +308,33 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
     }
     if(s->manual_control && *s->manual_control) { survey_pause(s,"survey paused: manual control"); return; }
     if(v.owned && now-v.manager_ms>3000) { survey_pause(s,"survey paused: ownership timeout"); return; }
+    const auto &cfg=s->settings.survey;
+    const unsigned photo=ca_survey_photo_lens(cfg);
+    if(!survey_ready(s)) {
+        // Thermal readiness can lapse between frames during a stream stall.
+        if(photo==0) {
+            if(v.owned || v.claim_ms) survey_release(s);
+            v.state="waiting for thermal frames";
+        } else survey_pause(s,"survey paused: still camera unavailable");
+        return;
+    }
+    const auto grid=survey_optics(s,cfg.lens);
+    const auto optics=photo==cfg.lens?grid:survey_optics(s,photo);
+    const bool missing_grid=!ca_survey_valid_hfov(grid.hfov_deg);
+    const bool missing_still=!ca_survey_valid_hfov(optics.hfov_deg);
+    // Keep the leg's reference FOV across a temporary loss of grid feedback.
+    if(!missing_grid && v.grid_hfov>0 && fabsf(grid.hfov_deg-v.grid_hfov)>.01f) {
+        survey_pause(s,"survey paused: lens field of view changed"); return;
+    }
+    if(missing_grid || missing_still) {
+        if(missing_grid && (v.owned || v.claim_ms)) survey_release(s);
+        v.state=missing_grid?"waiting for grid camera field of view":"waiting for still camera field of view";
+        if(!v.fov_warned) {
+            v.fov_warned=true;
+            parameter_status(s,missing_grid?"Survey: grid camera field of view unknown":"Survey: still camera field of view unknown");
+        }
+        if(missing_grid || !v.owned) return;
+    } else v.fov_warned=false;
     if(!v.claim_ms || now-v.claim_ms>=1000) { survey_claim(s,false); v.claim_ms=now; }
     if(!v.owned) {
         v.state=v.rejected_ms && now-v.rejected_ms<2000 ?
@@ -301,7 +343,6 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
     }
     ca_survey_pose pose{};
     float yaw=0,yaw_rate=0;
-    const auto &cfg=s->settings.survey;
     bool valid=current_vehicle_position(s,&pose.lat,&pose.lon,&pose.alt) && current_vehicle_attitude(s,&yaw,&yaw_rate);
     pose.vn=s->vehicle_vn_m_s; pose.ve=s->vehicle_ve_m_s; pose.ground=v.terrain.terrain_height;
     double terrain_distance=hypot((pose.lat-double(v.terrain.lat))*1e-7*111319.5,
@@ -333,12 +374,9 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         (navigation && fabs(wrap_pi_f(course-path_course))*180/PI_F>cfg.turn_deg) ||
         (v.grid_valid && fabs(wrap_pi_f(path_course-v.grid.course))*180/PI_F>cfg.turn_deg)) {
         if(v.grid_valid || v.target_valid) { ++v.generation; ca_media_survey_cancel(s->media); }
-        v.grid_valid=false; v.target_valid=false; v.straight_ms=0;
+        v.grid_valid=false; v.grid_hfov=0; v.target_valid=false; v.straight_ms=0;
         s->target_location_active=false; stop_tracking_rate(s);
         v.state=!valid?"waiting for fresh terrain and telemetry":"waiting for straight flight"; return;
-    }
-    if(v.grid_valid && fabsf(survey_optics(s,cfg.lens).hfov_deg-v.request.hfov)>.01f) {
-        survey_pause(s,"survey paused: lens field of view changed"); return;
     }
     // A small heading difference accumulates arbitrarily large lateral error
     // on long legs. Reanchor future rows, but never move a burst's fixed target
@@ -365,9 +403,9 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         if(!ca_backend_gimbal_attitude(s->backend,&a) || now<a.timestamp_ms || now-a.timestamp_ms>300) {
             v.state="waiting for fresh gimbal attitude"; return;
         }
-        const auto optics=survey_optics(s,cfg.lens);
-        float aspect=cfg.lens==0?1.25f:16.0f/9;
-        if(!v.grid.init(path_pose,cfg,optics.hfov_deg,aspect,APCAM_GIMBAL_RATE_MAX,now)) return;
+        const float aspect=ca_survey_aspect(cfg.lens);
+        if(!v.grid.init(path_pose,cfg,grid.hfov_deg,aspect,APCAM_GIMBAL_RATE_MAX,now)) return;
+        v.grid_hfov=grid.hfov_deg; v.grid_aspect=aspect;
         v.grid_navigation=navigation;
         ++v.leg; v.grid_valid=true; v.cycle=0; v.slot=0;
         v.burst=0; v.steady_ms=0; v.next_image_ms=0;
@@ -384,8 +422,6 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         ca_targeting_predict_position(&v.grid.origin.lat,&v.grid.origin.lon,&ground,
             path_pose.vn,path_pose.ve,0,v.grid.cycle_s/2+v.lead_ms*.001);
         v.cycle_start=now+v.lead_ms;
-        v.request.nominal_hfov=optics.nominal_hfov_deg;
-        v.request.hfov=optics.hfov_deg; v.request.aspect=aspect;
         v.state="survey leg started";
         if(!realigning) parameter_status(s,"Survey started; see achieved overlap and coverage");
     }
@@ -409,7 +445,7 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
             // terrain independently at every target, without moving a burst.
             v.grid.height=pose.alt-pose.ground;
             v.grid.nominal_overlap=100*(1-v.grid.spacing/
-                (2*v.grid.height*tan(v.request.hfov*PI_F/360)/v.request.aspect));
+                (2*v.grid.height*tan(v.grid_hfov*PI_F/360)/v.grid_aspect));
         }
         deadline=v.grid.deadline(v.cycle_start,v.slot);
         if(now<v.cycle_start) return;
@@ -458,7 +494,8 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
                                 v.slot,r.target_lat,r.target_lon,r.row,r.column);
         } else
             v.grid.target(v.cycle,v.slot,r.target_lat,r.target_lon,r.row,r.column);
-        r.target_alt=pose.ground; r.lens=cfg.lens;
+        r.target_alt=pose.ground; r.lens=photo;
+        r.aspect=ca_survey_aspect(r.lens);
         auto terrain=ca_terrain_height(r.target_lat,r.target_lon,r.target_alt);
         r.target_terrain_uploaded=terrain==CA_TERRAIN_READY;
         if(terrain==CA_TERRAIN_PENDING) { v.state="loading target terrain"; return; }
@@ -469,6 +506,7 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         memset(s->tracking_integral,0,sizeof(s->tracking_integral));
         v.acquired=false; v.target_valid=true;
     }
+    if(missing_still) { v.steady_ms=0; return; }
     v.state="slewing";
     ca_gimbal_attitude a{};
     float pitch,target_yaw,pr,yr;
@@ -492,10 +530,11 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
     if(!v.burst && now<v.hold_ms) { if(settled) v.state="holding for capture point"; return; }
     uint64_t burst_reserve=uint64_t(cfg.burst-v.burst-1)*v.frame_ms+150;
     if(!settled && now+burst_reserve<deadline) return;
-    ca_metadata m; ca_metadata_snapshot(&m); double corners[4][2];
-    m=ca_optics_from_pose(ca_survey_cal_lens(cfg.lens),0,m).pose;
-    if(!ca_survey_footprint(m,v.request.target_alt,v.request.hfov,v.request.aspect,corners)) return;
     auto &r=v.request;
+    r.nominal_hfov=optics.nominal_hfov_deg; r.hfov=optics.hfov_deg;
+    ca_metadata m; ca_metadata_snapshot(&m); double corners[4][2];
+    m=ca_optics_from_pose(ca_survey_cal_lens(r.lens),0,m).pose;
+    if(!ca_survey_footprint(m,r.target_alt,r.hfov,r.aspect,corners)) return;
     if(s->next_image_index==INT32_MAX) { s->next_image_index=1; ++v.session; r.session=v.session; }
     r.index=s->next_image_index; r.burst=v.burst; r.eligible_ms=now; r.deadline_ms=deadline;
     r.settled=settled; r.pointing_error_deg=error; r.residual_rate_deg_s=residual; r.ground=pose.ground;

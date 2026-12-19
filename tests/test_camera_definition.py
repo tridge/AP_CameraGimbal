@@ -52,7 +52,11 @@ class Definitions(unittest.TestCase):
                 if 'CAM_MODE' in params:
                     options = params['CAM_MODE'].findall('options/option')
                     self.assertEqual([o.get('value') for o in options], ['0', '1', '2'] if target in ('mt11', 'zt30') else ['0', '1'])
-                self.assertEqual('SURV_LENS' in params, target in ('mt11', 'zt30'))
+                for name, first in (('SURV_LENS', 'thermal'), ('SURV_PHOTO', 'same')):
+                    self.assertEqual(name in params, target in ('mt11', 'zt30'))
+                    if name in params:
+                        self.assertEqual([(o.get('name'), o.get('value')) for o in params[name].findall('options/option')],
+                                         [(first, '0'), ('wide', '1')])
                 self.assertEqual('SURV_PATTERN' in params, target in ('mt11', 'zt30'))
                 if target == 'mt11':
                     self.assertEqual(params['SURV_PATTERN'].get('default'), '0')
