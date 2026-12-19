@@ -198,7 +198,7 @@ const char *ca_photo_scope_name(enum ca_photo_scope scope)
     return scope == CA_PHOTO_SCOPE_ALL ? "all" : "thermal";
 }
 
-static int read_config(struct ca_config *config, FILE *file,
+static int read_config(struct ca_config *config, FILE *file, bool stored,
                        char *error, size_t error_size)
 {
     char line[CONFIG_LINE_MAX];
@@ -269,6 +269,7 @@ static int read_config(struct ca_config *config, FILE *file,
 #else
             const char *setting = value;
 #endif
+            if (stored) setting = APC_Config::stored_value(section, key, setting);
             if (seen[i] || !APC_Config::assign(parsed, *field, setting)) {
                 snprintf(error, error_size,
                          "line %u has an invalid or duplicate %s",
@@ -351,7 +352,7 @@ int ca_config_load(struct ca_config *config, const char *path,
         errno = saved_errno;
         return -1;
     }
-    int result = read_config(config, file, error, error_size);
+    int result = read_config(config, file, true, error, error_size);
     int saved_errno = errno;
     fclose(file);
     errno = saved_errno;
@@ -368,7 +369,7 @@ int ca_config_parse(struct ca_config *config, const char *text, size_t length,
     }
     FILE *file = fmemopen((void *)text, length, "r");
     if (!file) return -1;
-    int result = read_config(config, file, error, error_size);
+    int result = read_config(config, file, false, error, error_size);
     int saved_errno = errno;
     fclose(file);
     errno = saved_errno;

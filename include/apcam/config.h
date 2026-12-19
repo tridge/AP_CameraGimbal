@@ -181,7 +181,8 @@ enum ca_survey_aim { CA_SURVEY_AIM_ROWS=0, CA_SURVEY_AIM_AHEAD=1 };
 
 struct ca_survey_config {
     unsigned pattern;
-    unsigned lens; // 0 raw thermal, 1 wide RGB, 2 zoom RGB
+    unsigned lens; // 0 raw thermal, 1 wide RGB
+    unsigned photo; // 0 same as lens, 1 wide RGB
     unsigned overlap;
     unsigned fore_pct;
     unsigned aft_pct;
