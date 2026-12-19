@@ -20,9 +20,12 @@ from pymavlink.quaternion import Quaternion
 
 ROOT = Path(__file__).resolve().parents[1]
 M = mavutil.mavlink
+# SITL field of view of each survey lens
+LENS_HFOV = {'thermal': 24.20, 'wide': 71.53}
+LENS_ASPECT = {'thermal': 640/512, 'wide': 16/9}
 
 
-def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal", count=0, xml_mode=False, terrain_root=None, terrain_variation=False, replay=None, pattern="both", gentle_turn=False, no_stream=False, navigation=False, aim="rows"):
+def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal", count=0, xml_mode=False, terrain_root=None, terrain_variation=False, replay=None, pattern="both", gentle_turn=False, no_stream=False, navigation=False, aim="rows", photo="same"):
     sys.path.insert(0,str(mavproxy))
     spec=importlib.util.spec_from_file_location("survey_coverage_under_test",
         mavproxy/'MAVProxy/modules/mavproxy_camera/survey.py')
@@ -35,8 +38,9 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
     track = json.loads(replay.read_text()) if replay else None
     track_times = [p['t'] for p in track] if track else []
     if track:
-        cfg.write_text('[mavlink]\nsystem_id=42\n[survey]\nburst=2\nburst_ms=100\ndwell_ms=400\nsettle_ms=100\nfore_pct=25\naft_pct=25\n')
-    with cfg.open('a') as f: f.write(f'pattern={pattern}\naim={aim}\n')
+        cfg.write_text(f'[mavlink]\nsystem_id=42\n[survey]\nlens={lens}\nburst=2\nburst_ms=100\ndwell_ms=400\nsettle_ms=100\nfore_pct=25\naft_pct=25\n')
+    with cfg.open('a') as f: f.write(f'pattern={pattern}\naim={aim}\nphoto={photo}\n')
+    still = lens if photo=='same' else photo
     gp, cp, raw = port(), port(), port()
     env = dict(os.environ, CAMERA_APP_CONFIG=str(cfg), CAMERA_APP_BACKEND='mt11',
                CAMERA_APP_SITL_PHOTO=str(ROOT/'camera_app/tests/photo.jpg'),
@@ -93,6 +97,7 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
             last_heartbeat = last_terrain = 0
             pause_at = duration-5
             stopped_count = None
+            row_spacing = grid_hfov = 0
             while time.monotonic()-start < duration:
                 elapsed = time.monotonic()-start
                 lat = (-35.48 if terrain_root else -35.2785018) + math.degrees(speed*elapsed/6378137)
@@ -152,6 +157,16 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
                             path_states[elapsed] = path_status['state']
                     link.mav.gimbal_manager_status_send(int(elapsed*1000), 0, 154, 42 if owned else 0, 154 if owned else 0, 0, 0)
                     last_heartbeat = elapsed
+                    # Save the initial grid before overlap is updated for terrain changes.
+                    try:
+                        grid_status = json.loads(survey_status_path(cfg).read_text())
+                        if not row_spacing and grid_status.get('row_spacing_m'):
+                            row_spacing = grid_status['row_spacing_m']
+                            grid_hfov = grid_status['grid_hfov_deg']
+                            cycle_seconds = grid_status['cycle_seconds']
+                            overlap = grid_status['nominal_overlap_pct']
+                    except (OSError, ValueError):
+                        pass
                 link.mav.global_position_int_send(int(elapsed*1000), round(lat*1e7), round(lon*1e7),
                                                    round(altitude*1000), round((altitude-ground)*1000), round(vn*100), round(ve*100), round(vd*100), round(math.degrees(yaw)%360*100))
                 link.mav.autopilot_state_for_gimbal_device_send(42, 154, round(time.monotonic()*1e6),
@@ -161,6 +176,9 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
                     last_terrain = elapsed
                 if not started and elapsed > 1:
                     link.mav.srcSystem, link.mav.srcComponent = 255, 190
+                    if still == 'wide':
+                        # The live zoom lens must not supply the wide JPEG's zoom.
+                        link.mav.param_ext_set_send(42,100,b'CAM_LENS',(1).to_bytes(4,'little'),M.MAV_PARAM_EXT_TYPE_INT32)
                     link.mav.command_long_send(42,100,M.MAV_CMD_REQUEST_MESSAGE,0,M.MAVLINK_MSG_ID_CAMERA_INFORMATION,0,0,0,0,0,0)
                     if xml_mode:
                         link.mav.param_ext_set_send(42,100,b'CAM_MODE',(2).to_bytes(4,'little'),M.MAV_PARAM_EXT_TYPE_INT32)
@@ -212,9 +230,13 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
             if thread:
                 thread.join(timeout=3)
             (output/'captures.json').write_text(json.dumps(captures, indent=2))
-            capture_glob='*.bin.json' if lens=='thermal' else '*.jpg.json'
+            capture_glob='*.bin.json' if still=='thermal' else '*.jpg.json'
             records = [json.loads(p.read_text()) for p in (output/'capture').rglob(capture_glob)]
             assert not errors, errors
+            if still == 'wide':
+                assert any(m.param_id=='CAM_LENS' and m.param_result==M.PARAM_ACK_ACCEPTED for m in mode_acks)
+                assert not frames, ('wide survey frames in raw thermal stream', list(frames))
+                assert all(r['stream_queued'] is False for r in records)
             assert len(coverage.images)==sum(c['capture_result']==1 for c in captures), 'captured footprint pairing failed'
             assert M.MAVLINK_MSG_ID_TERRAIN_REPORT in intervals, intervals
             assert any(f & M.CAMERA_CAP_FLAGS_HAS_IMAGE_SURVEY_MODE for f in capabilities), capabilities
@@ -324,16 +346,32 @@ def run(output, speed, duration, mavproxy, terrain_dropout=False, lens="thermal"
             for p in (output/'capture').rglob(capture_glob):
                 record = json.loads(p.read_text())
                 assert record['footprint'] is not None, record
-                if lens!='thermal':
-                    assert Path(str(p)[:-5]).read_bytes().startswith(b'\xff\xd8')
+                assert record['lens']==('thermal','wide').index(still), (record['lens'],still)
+                if still!='thermal':
+                    jpeg = Path(str(p)[:-5]).read_bytes()
+                    assert jpeg.startswith(b'\xff\xd8')
+                    assert b'apcg:Zoom="1.0"' in jpeg
                     continue
                 pixels = Path(str(p)[:-5]).read_bytes()
                 assert len(pixels) == 640*512*2, 'incomplete raw thermal image'
                 if not no_stream:
                     assert record['image_index'] in frames, ('survey frame missing from stream', record['image_index'])
                     assert hashlib.sha256(pixels).hexdigest() == frames[record['image_index']]
+            assert row_spacing > 0 and grid_hfov > 0, 'no grid reported'
+            # the grid follows SURV_LENS, never the still camera
+            still_hfov = {round(r['hfov_deg'],2) for r in records}
+            assert abs(grid_hfov-LENS_HFOV[lens]) < .05, (lens, grid_hfov)
+            if not (replay or terrain_root or terrain_variation or gentle_turn or navigation):
+                # At 400 m AGL and 50% overlap, a slow sweep can still limit spacing.
+                length = 2 * (altitude-ground) * math.tan(math.radians(LENS_HFOV[lens]/2)) / LENS_ASPECT[lens]
+                expected = max(length/2, cycle_seconds * speed)
+                # Status rounds the sweep time to hundredths of a second.
+                assert abs(row_spacing-expected) < .01*speed+.01, (lens, row_spacing, expected)
+                assert abs(overlap-100*(1-row_spacing/length)) < .1, (lens, overlap, row_spacing)
+            assert still_hfov == {LENS_HFOV[still]}, (still, still_hfov)
             validation = 'SD capture without a stream client' if no_stream else 'identical stream/SD pixels'
-            print(f'PASS {speed} m/s {lens} {pattern} aim={aim}: {len(records)} unique survey frames; stop, count, terrain subscription; ' + (validation if lens=='thermal' else 'selected-lens JPEGs'))
+            print(f'PASS {speed} m/s {lens} grid, {still} stills, {pattern} aim={aim}: {len(records)} unique survey frames, '
+                  f'row spacing {row_spacing:.1f}m, grid HFOV {grid_hfov:.2f}; stop, count, terrain subscription; ' + (validation if still=='thermal' else 'selected-lens JPEGs'))
         finally:
             finished.set()
             if link:
@@ -349,7 +387,7 @@ if __name__ == '__main__':
     parser.add_argument('--duration', type=float, default=80)
     parser.add_argument('--mavproxy', type=Path, required=True)
     parser.add_argument("--terrain-dropout", action="store_true")
-    parser.add_argument("--lens", choices=("thermal","wide","zoom"), default="thermal")
+    parser.add_argument("--lens", choices=LENS_HFOV, default="thermal")
     parser.add_argument("--count", type=int, default=0)
     parser.add_argument("--xml-mode", action="store_true")
     parser.add_argument('--terrain-root', type=Path)
@@ -357,6 +395,7 @@ if __name__ == '__main__':
     parser.add_argument('--replay', type=Path)
     parser.add_argument('--pattern', choices=('both','left_right','fore_aft','fore_only','fore_wide','port','starboard','aft_only'), default='both')
     parser.add_argument('--aim', choices=('rows','ahead'), default='rows')
+    parser.add_argument('--photo', choices=('same','wide'), default='same', help='still camera (SURV_PHOTO)')
     parser.add_argument('--gentle-turn', action='store_true', help='regress grid drift after a gentle 5.4-degree turn')
     parser.add_argument('--no-stream', action='store_true', help='verify SD capture with no thermal stream consumer')
     parser.add_argument('--navigation', action='store_true', help='exercise waypoint-path telemetry and fallbacks for 95 seconds')
@@ -365,4 +404,4 @@ if __name__ == '__main__':
         parser.error('--gentle-turn requires fore_only/fore_aft/aft_only and no replay/uploaded terrain')
     if args.navigation and (args.pattern!='fore_only' or args.duration<95 or args.count or args.gentle_turn or args.replay or args.terrain_root or args.terrain_dropout):
         parser.error('--navigation requires fore_only, duration >=95 and no count/turn/replay/terrain overrides')
-    run(args.output, args.speed, args.duration, args.mavproxy, args.terrain_dropout, args.lens, args.count, args.xml_mode, args.terrain_root, args.terrain_variation, args.replay, args.pattern, args.gentle_turn, args.no_stream, args.navigation, args.aim)
+    run(args.output, args.speed, args.duration, args.mavproxy, args.terrain_dropout, args.lens, args.count, args.xml_mode, args.terrain_root, args.terrain_variation, args.replay, args.pattern, args.gentle_turn, args.no_stream, args.navigation, args.aim, args.photo)
