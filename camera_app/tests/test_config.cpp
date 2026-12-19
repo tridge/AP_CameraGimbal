@@ -162,7 +162,7 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.265") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 83U);
+    assert(ca_config_param_count() == 84U);
     for (auto &lens : config.calibration) assert(lens.focal == 10000 && !lens.roll && !lens.id);
     int cal_id = ca_config_param_find("CAL_W_ID");
     assert(ca_config_param_save(&config,path,cal_id,2147483647)==0 && config.calibration[CA_CAL_WIDE].id==2147483647);
@@ -198,10 +198,24 @@ int main(int argc, char **argv)
     assert(ca_config_param_save(&config,path,pattern,8)<0);
     assert(ca_config_param_save(&config,path,pattern,0)==0);
     int survey_lens=ca_config_param_find("SURV_LENS");
-    assert(ca_config_param_options(survey_lens,&survey_options,&survey_min,&survey_max)==3);
-    assert(ca_config_param_save(&config,path,survey_lens,2)==0);
-    assert(config.survey.lens==2);
+    assert(ca_config_param_options(survey_lens,&survey_options,&survey_min,&survey_max)==2);
+    assert(ca_config_param_save(&config,path,survey_lens,1)==0);
+    assert(ca_config_param_save(&config,path,survey_lens,2)<0);
+    assert(ca_config_param_assign(&config,survey_lens,2)<0);
+    assert(config.survey.lens==1);
     assert(ca_config_param_save(&config,path,survey_lens,0)==0);
+    int survey_photo=ca_config_param_find("SURV_PHOTO");
+    assert(config.survey.photo==0);
+    assert(ca_config_param_options(survey_photo,&survey_options,&survey_min,&survey_max)==2);
+    assert(ca_config_param_save(&config,path,survey_photo,1)==0);
+    assert(config.survey.photo==1);
+    ca_config_defaults(&reloaded);
+    assert(ca_config_load(&reloaded,path,error,sizeof(error))==0);
+    assert(reloaded.survey.photo==1);
+    assert(ca_config_param_save(&config,path,survey_photo,2)<0);
+    assert(ca_config_param_assign(&config,survey_photo,2)<0);
+    assert(config.survey.photo==1);
+    assert(ca_config_param_save(&config,path,survey_photo,0)==0);
     int survey_side=ca_config_param_find("SURV_SIDE");
     assert(config.survey.side_pct==0);
     assert(ca_config_param_save(&config,path,survey_side,150)==0);
@@ -331,6 +345,18 @@ int main(int argc, char **argv)
     assert(strstr(contents, "autorecord = while_armed\n") != NULL);
     assert(strstr(contents, "unknown_future_option = 1\n") != NULL);
     assert(strstr(contents, "timezone = Australia/Brisbane\n") != NULL);
+
+    fd = open(path, O_WRONLY | O_TRUNC);
+    assert(fd >= 0);
+    write_config(fd, "[survey]\nlens=zoom\noverlap=37\n");
+    ca_config_defaults(&reloaded);
+    assert(ca_config_load(&reloaded,path,error,sizeof(error))==0);
+    assert(reloaded.survey.lens==1 && reloaded.survey.photo==0 && reloaded.survey.overlap==37);
+
+    fd = open(path, O_WRONLY | O_TRUNC);
+    assert(fd >= 0);
+    write_config(fd, "[survey]\nphoto=2\n");
+    assert(ca_config_load(&reloaded,path,error,sizeof(error))<0);
 
     /* Existing installations can omit new keys or repeat a section with
      * different keys. Neither case should lose settings or create duplicates. */
