@@ -36,6 +36,22 @@ inline unsigned ca_survey_positions(unsigned pattern)
     }
 }
 
+// SURV_LENS sets the grid; SURV_PHOTO, if set, takes the stills.
+inline unsigned ca_survey_photo_lens(const ca_survey_config &c)
+{
+    return c.photo ? c.photo : c.lens;
+}
+
+inline float ca_survey_aspect(unsigned lens)
+{
+    return lens == 0 ? 1.25f : 16.0f / 9;
+}
+
+inline bool ca_survey_valid_hfov(float hfov)
+{
+    return hfov > 0 && hfov < 150;
+}
+
 // A fixed ground grid for one straight flight leg. No target moves during a burst.
 struct ca_survey_grid {
     ca_survey_pose origin;

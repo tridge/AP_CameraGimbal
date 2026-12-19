@@ -102,7 +102,7 @@ bool ca_survey_grid::init(const ca_survey_pose &p, const ca_survey_config &c,
     height = p.alt-p.ground;
     speed = hypot(p.vn,p.ve);
     if (!isfinite(height) || height < 5 || speed < c.min_speed ||
-        !isfinite(hfov) || hfov <= 0 || hfov >= 150 || aspect <= 0 || rate <= 0) return false;
+        !ca_survey_valid_hfov(hfov) || aspect <= 0 || rate <= 0) return false;
     slot_count=ca_survey_positions(c.pattern);
     if(!slot_count) return false;
     for(unsigned k=0;k<slot_count;k++) slots[k]=k;
@@ -249,7 +249,7 @@ bool ca_survey_footprint(const ca_metadata &m, float ground, float hfov,
                          float aspect, double points[4][2])
 {
     if (!m.have_position || !m.have_vehicle_attitude || !m.have_gimbal_attitude ||
-        !isfinite(ground) || m.alt_amsl_m<=ground || !isfinite(hfov) || hfov<=0 || hfov>=150 || aspect<=0) return false;
+        !isfinite(ground) || m.alt_amsl_m<=ground || !ca_survey_valid_hfov(hfov) || aspect<=0) return false;
     const double h=tan(hfov*rad/2),v=h/aspect;
     const int xs[4]={-1,1,1,-1},ys[4]={-1,-1,1,1};
     for(unsigned i=0;i<4;i++) {

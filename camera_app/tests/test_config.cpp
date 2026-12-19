@@ -3,6 +3,7 @@
 #endif
 #include "camera_app/config.h"
 #include "apcam/APC_Config.h"
+#include "camera_app/survey.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -202,13 +203,13 @@ int main(int argc, char **argv)
     assert(ca_config_param_save(&config,path,survey_lens,1)==0);
     assert(ca_config_param_save(&config,path,survey_lens,2)<0);
     assert(ca_config_param_assign(&config,survey_lens,2)<0);
-    assert(config.survey.lens==1);
+    assert(config.survey.lens==1 && ca_survey_photo_lens(config.survey)==1);
     assert(ca_config_param_save(&config,path,survey_lens,0)==0);
     int survey_photo=ca_config_param_find("SURV_PHOTO");
-    assert(config.survey.photo==0);
+    assert(config.survey.photo==0 && ca_survey_photo_lens(config.survey)==0);
     assert(ca_config_param_options(survey_photo,&survey_options,&survey_min,&survey_max)==2);
     assert(ca_config_param_save(&config,path,survey_photo,1)==0);
-    assert(config.survey.photo==1);
+    assert(config.survey.photo==1 && ca_survey_photo_lens(config.survey)==1);
     ca_config_defaults(&reloaded);
     assert(ca_config_load(&reloaded,path,error,sizeof(error))==0);
     assert(reloaded.survey.photo==1);
