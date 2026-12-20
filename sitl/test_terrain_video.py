@@ -315,8 +315,16 @@ def synthetic():
                     assert key
                 frames.extend(decoder.decode(video.av.Packet(data[8:])))
             assert len(frames) == 5
+            # The previous recording can end on a keyframe.
+            hevc = video.Encoder((320, 180), 20, 'h265')
+            hevc.encode(rgb, 0)
+            data = hevc.encode(rgb, 90000, force_key=True)
+            _, key = video.struct.unpack('!II', data[:8])
+            assert key
+            decoder = video.av.CodecContext.create('hevc', 'r')
+            assert decoder.decode(video.av.Packet(data[8:]))
             print(f'PASS terrain loading ({peak} workers), camera motion, grayscale, '
-                  'image controls, stale telemetry, H.264 and forced source-switch keyframes')
+                  'image controls, stale telemetry and forced H.264 and HEVC keyframes')
         finally:
             scene.close()
             for worker in scene.manager.workers:
