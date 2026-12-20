@@ -2,6 +2,10 @@ lxml==6.0.2
 pymavlink==2.4.49
 numpy==2.2.6; python_version < '3.11'
 numpy==2.3.5; python_version >= '3.11'
+# GaussianSplat tools
+scipy==1.15.3; python_version < '3.11'
+scipy==1.16.3; python_version >= '3.11'
+opencv-python-headless==5.1.0.95
 ubi-reader==0.8.12
 jefferson==0.4.7
 PyYAML==6.0.3
