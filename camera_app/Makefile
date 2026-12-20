@@ -836,6 +836,18 @@ $(THERMAL_TEST_TARGET): tests/test_thermal.cpp $(BACKEND_DIR)/thermal.cpp src/lo
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -o $@ $(filter %.cpp,$^) -lpthread
 
+.PHONY: mt11-record-tap-test
+test: mt11-record-tap-test
+mt11-record-tap-test: build/tests/test_mt11_record_tap
+	./$<
+
+build/tests/test_mt11_record_tap: tests/test_mt11_record_tap.cpp $(BACKEND_DIR)/media.cpp $(BACKEND_DIR)/pipeline.h \
+		$(BACKEND_DIR)/pipeline.cpp src/config.cpp src/protocol/survey.cpp src/protocol/targeting.cpp src/protocol/calibration.cpp
+	mkdir -p $(@D)
+	$(HOST_CXX) $(MEDIA_CPPFLAGS) $(filter-out -static,$(APP_CXXFLAGS)) \
+		-Wno-unused-parameter -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ \
+		$(filter-out $(BACKEND_DIR)/media.cpp,$(filter %.cpp,$^)) -lpthread
+
 $(MT11_IMX586_TEST_TARGET): tests/test_mt11_imx586.cpp $(BACKEND_DIR)/imx586.cpp \
 		$(BACKEND_DIR)/imx586.h $(BACKEND_DIR)/imx586_mode0_registers.inc
 	$(call progress,Linking $@)

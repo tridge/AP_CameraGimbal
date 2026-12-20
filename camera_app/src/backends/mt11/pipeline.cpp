@@ -386,8 +386,9 @@ bool ca_mt11_single_sensor(void)
     return single;
 }
 
-td_s32 ca_mt11_set_inverted(td_bool inverted, ot_vpss_grp record_group)
+td_s32 ca_mt11_set_inverted(td_bool inverted, ot_vpss_grp record_group, bool &wide_record_disabled)
 {
+    wide_record_disabled = false;
     for (ot_vpss_grp group = CA_MT11_FIRST_PIPE;
          group <= CA_MT11_WIDE_GROUP; group++) {
         for (ot_vpss_chn channel = 0; channel < 3;
@@ -395,6 +396,8 @@ td_s32 ca_mt11_set_inverted(td_bool inverted, ot_vpss_grp record_group)
             ot_vpss_chn_attr attr;
             td_s32 result = ss_mpi_vpss_disable_chn(group, channel);
             if (result != TD_SUCCESS) return result;
+            if (group == CA_MT11_WIDE_GROUP && channel == CA_MT11_RECORD_CHN)
+                wide_record_disabled = true;
             result = ss_mpi_vpss_get_chn_attr(group, channel, &attr);
             if (result == TD_SUCCESS) {
                 attr.mirror_en = inverted;
