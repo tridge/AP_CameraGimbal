@@ -152,7 +152,7 @@ sitl-clean:
 
 .PHONY: z1mini-test z1mini-test-headers
 z1mini-test-headers:
-	$(MAKE) -C web build/version.h build/icons.h
+	$(MAKE) -C web build/version.h build/icons.h build/webroot.h
 z1mini-test: z1mini-test-headers
 	+python3 tests/test_z1mini.py
 	+python3 web/tests/test_z1mini_upgrade.py
