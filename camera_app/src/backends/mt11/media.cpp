@@ -78,6 +78,13 @@ struct APC_Media_MT11_State {
     bool record_path_active;
     // only the selected RGB VPSS group runs; the other starts for photos
     bool group_running[2];
+    // record output depth left at 1 by a failed tap restore
+    bool record_depth_stuck;
+    // Invalidate a pending wide still on a lens, crop, orientation or recording change.
+    atomic_uint record_changes;
+    bool record_tap_enabled;
+    // record output left enabled by a failed tap disable
+    bool record_tap_left_enabled;
     bool thread_started;
     bool autofocus_thread_started;
     bool manual_focus_thread_started;
@@ -109,6 +116,7 @@ struct APC_Media_MT11_State {
     struct ca_thermal_range thermal_range;
     atomic_bool encoded_frame_logged[4];
     APC_ATOMIC(mt11_visible_view) visible_view;
+    APC_ATOMIC(float) wide_hfov;
     float zoom;
     float digital_ratio[2];
     ot_vpss_grp selected_group;
@@ -166,11 +174,9 @@ public:
     int capture_photo(enum ca_photo_scope scope) override;
     float survey_hfov(unsigned lens) const override {
         if(lens==0) return CA_THERMAL_HFOV_DEG;
-        if(lens==1) return ca_lens1_hfov(_state->digital_ratio[CA_MT11_WIDE_GROUP]);
-        return ca_zoom_lens_hfov(_state->e5739?ca_e5739_zoom(_state->e5739):1,
-                                 _state->digital_ratio[CA_MT11_ZOOM_GROUP]);
+        return lens==1 ? _state->wide_hfov.load() : 0;
     }
-    bool survey_available(unsigned lens) const override { return lens<=2; }
+    bool survey_available(unsigned lens) const override { return lens<=1; }
     int capture_survey(const ca_survey_request &, ca_survey_result &, const std::atomic<uint64_t> &) override;
     int get_thermal_gain(uint8_t *gain) override;
     int set_thermal_gain(uint8_t gain) override;
@@ -241,16 +247,51 @@ static td_s32 set_group_running_locked(struct APC_Media_MT11_State *media,
     return result;
 }
 
+static void retry_tap_disable_locked(struct APC_Media_MT11_State *media)
+{
+    if (!media->record_tap_left_enabled ||
+        (media->selected_group == CA_MT11_WIDE_GROUP && media->record_path_active)) return;
+    media->record_tap_left_enabled =
+        ss_mpi_vpss_disable_chn(CA_MT11_WIDE_GROUP, CA_MT11_RECORD_CHN) != TD_SUCCESS;
+}
+
+static void restore_tap_depth_locked(APC_Media_MT11_State *media)
+{
+    ot_vpss_chn_attr attr;
+    td_s32 code = ss_mpi_vpss_get_chn_attr(CA_MT11_WIDE_GROUP, CA_MT11_RECORD_CHN, &attr);
+    if (code == TD_SUCCESS) {
+        attr.depth = 0U;
+        code = ss_mpi_vpss_set_chn_attr(CA_MT11_WIDE_GROUP, CA_MT11_RECORD_CHN, &attr);
+    }
+    media->record_depth_stuck = code != TD_SUCCESS;
+    if (code != TD_SUCCESS) ca_log("record tap depth restore failed: 0x%x", (unsigned)code);
+}
+
+static td_s32 enable_record_locked(APC_Media_MT11_State *media, ot_vpss_grp group)
+{
+    if (group == CA_MT11_WIDE_GROUP && (media->record_tap_enabled || media->record_tap_left_enabled))
+        return TD_SUCCESS;
+    return ss_mpi_vpss_enable_chn(group, CA_MT11_RECORD_CHN);
+}
+
 static td_s32 set_record_path_locked(struct APC_Media_MT11_State *media,
                                      bool active)
 {
     const ot_venc_start_param start = {.recv_pic_num = -1};
     td_s32 result = TD_SUCCESS;
 
-    if (active == media->record_path_active) return TD_SUCCESS;
+    if (media->record_depth_stuck) restore_tap_depth_locked(media);
+    if (active == media->record_path_active) {
+        retry_tap_disable_locked(media);
+        return TD_SUCCESS;
+    }
+    const bool wide = media->selected_group == CA_MT11_WIDE_GROUP;
+    if (wide) atomic_fetch_add(&media->record_changes, 1U);
     pthread_mutex_lock(&media->venc_lock);
+    bool enabled = media->record_path_active;
     if (active) {
-        result = ss_mpi_vpss_enable_chn(media->selected_group, CA_MT11_RECORD_CHN);
+        result = enable_record_locked(media, media->selected_group);
+        enabled = result == TD_SUCCESS;
         for (unsigned channel = CA_MT11_RGB_RECORD_VENC;
              result == TD_SUCCESS && channel <= CA_MT11_THERMAL_RECORD_VENC;
              channel++) {
@@ -267,9 +308,15 @@ static td_s32 set_record_path_locked(struct APC_Media_MT11_State *media,
             (void)ss_mpi_venc_reset_chn(channel);
             media->venc_started[channel] = TD_FALSE;
         }
-        (void)ss_mpi_vpss_disable_chn(media->selected_group, CA_MT11_RECORD_CHN);
+        if (enabled && !(wide && (media->record_tap_enabled || media->record_tap_left_enabled))) {
+            (void)ss_mpi_vpss_disable_chn(media->selected_group, CA_MT11_RECORD_CHN);
+        }
+    } else if (wide) {
+        // Take ownership only after both encoders have started.
+        media->record_tap_enabled = media->record_tap_left_enabled = false;
     }
     media->record_path_active = active && result == TD_SUCCESS;
+    retry_tap_disable_locked(media);
     pthread_mutex_unlock(&media->venc_lock);
     if (result != TD_SUCCESS) {
         ca_log("record path %s failed: 0x%x", active ? "start" : "stop",
@@ -732,6 +779,7 @@ int APC_Media_MT11::init(const struct ca_media_config *config)
     media->visible_view.store({CA_MEDIA_LENS_WIDE, CA_VISIBLE_HFOV_DEG});
     media->digital_ratio[CA_MT11_ZOOM_GROUP] = 1.0f;
     media->digital_ratio[CA_MT11_WIDE_GROUP] = 1.0f;
+    media->wide_hfov.store(ca_lens1_hfov(1));
     if (ca_e5739_open(&media->e5739,
                       "/app/cfg/zoom/E5739_focus.txt") < 0) {
         ca_log("E5739 optical zoom unavailable; optical zoom requests will fail");
@@ -969,10 +1017,63 @@ static void jpeg_attributes(ot_venc_chn_attr *attr, td_u32 width,
     attr->gop_attr.gop_mode = OT_VENC_GOP_MODE_NORMAL_P;
 }
 
+struct record_tap {
+    bool depth_set;
+};
+
+// Open the wide record output for one still, then restore its frame queue.
+static td_s32 record_tap_open_locked(struct APC_Media_MT11_State *media,
+                                     struct record_tap *tap)
+{
+    const auto group = CA_MT11_WIDE_GROUP;
+    retry_tap_disable_locked(media);
+    if (!media->group_running[group]) return TD_FAILURE;
+    ot_vpss_chn_attr attr;
+    td_s32 code = ss_mpi_vpss_get_chn_attr(group, CA_MT11_RECORD_CHN, &attr);
+    if (code != TD_SUCCESS) return code;
+    if (attr.depth == 0U) {
+        attr.depth = 1U;
+        code = ss_mpi_vpss_set_chn_attr(group, CA_MT11_RECORD_CHN, &attr);
+        if (code != TD_SUCCESS) return code;
+        tap->depth_set = true;
+    }
+    // Defer any pending depth restore until this tap closes.
+    if (media->record_depth_stuck) {
+        tap->depth_set = true;
+        media->record_depth_stuck = false;
+    }
+    if (group != media->selected_group || !media->record_path_active) {
+        code = enable_record_locked(media, group);
+        if (code != TD_SUCCESS) return code;
+        media->record_tap_enabled = true;
+        media->record_tap_left_enabled = false;
+    }
+    return TD_SUCCESS;
+}
+
+static void record_tap_close_locked(struct APC_Media_MT11_State *media,
+                                    struct record_tap *tap)
+{
+    const auto group = CA_MT11_WIDE_GROUP;
+    if (media->record_tap_enabled) {
+        media->record_tap_enabled = false;
+        td_s32 code = ss_mpi_vpss_disable_chn(group, CA_MT11_RECORD_CHN);
+        // retried by the next tap or recording change
+        media->record_tap_left_enabled = code != TD_SUCCESS;
+        if (code != TD_SUCCESS) ca_log("record tap disable failed: 0x%x", (unsigned)code);
+    }
+    if (tap->depth_set) restore_tap_depth_locked(media);
+}
+
 static int capture_group_jpeg(struct APC_Media_MT11_State *media, ot_vpss_grp group,
                               ot_vpss_chn channel, td_u32 width,
-                              td_u32 height, char suffix, ca_survey_result *survey=nullptr)
+                              td_u32 height, char suffix, ca_survey_result *survey=nullptr,
+                              const std::atomic<uint64_t> *generation=nullptr)
 {
+    if (survey && (!generation || group != CA_MT11_WIDE_GROUP || channel != CA_MT11_RECORD_CHN)) {
+        errno = EINVAL;
+        return -1;
+    }
     ot_venc_chn_attr attr;
     ot_venc_start_param start = {.recv_pic_num = 1};
     ot_video_frame_info frame = {};
@@ -991,11 +1092,16 @@ static int capture_group_jpeg(struct APC_Media_MT11_State *media, ot_vpss_grp gr
     int result = -1;
     bool woken = false;
     td_u64 wake_pts = 0;
+    // record output opened by this still; media->lock is held only to open and close it
+    bool tapping = false;
+    struct record_tap tap = {};
+    unsigned tap_changes = 0;
+    float tap_zoom = 0;
 
     if (group != CA_MT11_THERMAL_GROUP) {
         pthread_mutex_lock(&media->lock);
         if (!media->group_running[group]) {
-            (void)ss_mpi_sys_get_cur_pts(&wake_pts);
+            if (!survey) (void)ss_mpi_sys_get_cur_pts(&wake_pts);
             woken = set_group_running_locked(media, group, true) == TD_SUCCESS;
         }
         pthread_mutex_unlock(&media->lock);
@@ -1008,18 +1114,40 @@ static int capture_group_jpeg(struct APC_Media_MT11_State *media, ot_vpss_grp gr
     code = ss_mpi_venc_start_chn(CA_MT11_STILL_VENC, &start);
     if (code != TD_SUCCESS) goto mpi_fail;
     started = true;
+    if (survey) {
+        stage = "record output tap";
+        pthread_mutex_lock(&media->lock);
+        // a lens switch may have stopped the group since it was woken
+        if (!media->group_running[group]) {
+            woken = set_group_running_locked(media, group, true) == TD_SUCCESS;
+        }
+        code = record_tap_open_locked(media, &tap);
+        tap_changes = atomic_load(&media->record_changes);
+        survey->request.nominal_hfov = media->wide_hfov.load();
+        tap_zoom = media->digital_ratio[CA_MT11_WIDE_GROUP];
+        tapping = true;
+        pthread_mutex_unlock(&media->lock);
+        if (code != TD_SUCCESS) goto mpi_fail;
+        stage = "VPSS frame timestamp";
+        code = ss_mpi_sys_get_cur_pts(&wake_pts);
+        if (code != TD_SUCCESS) goto mpi_fail;
+    }
     stage = "VPSS frame acquisition";
     code = ss_mpi_vpss_get_chn_frame(group, channel, &frame, 1000);
     if (code != TD_SUCCESS) goto mpi_fail;
     frame_acquired = true;
-    // skip frames queued before a stopped group was woken
-    for (unsigned stale = 0; woken && frame.video_frame.pts < wake_pts &&
+    // skip frames queued before a stopped group was woken or the tap opened
+    for (unsigned stale = 0; (woken || tapping) && frame.video_frame.pts < wake_pts &&
                              stale < 8U; stale++) {
         (void)ss_mpi_vpss_release_chn_frame(group, channel, &frame);
         frame_acquired = false;
         code = ss_mpi_vpss_get_chn_frame(group, channel, &frame, 1000);
         if (code != TD_SUCCESS) goto mpi_fail;
         frame_acquired = true;
+    }
+    if (tapping && frame.video_frame.pts < wake_pts) {
+        errno = ETIMEDOUT;
+        goto done;
     }
     if (clock_gettime(CLOCK_REALTIME, &captured_at) < 0) goto done;
     if(survey) {
@@ -1028,13 +1156,32 @@ static int capture_group_jpeg(struct APC_Media_MT11_State *media, ot_vpss_grp gr
         survey->frame_ms=uint64_t(mono.tv_sec)*1000+mono.tv_nsec/1000000;
         if(survey->frame_ms>survey->request.deadline_ms ||
            !ca_metadata_at(survey->frame_ms,&survey->pose)) { errno=ETIMEDOUT; goto done; }
+        if(generation->load()!=survey->request.generation ||
+           atomic_load(&media->record_changes)!=tap_changes || !(survey->request.nominal_hfov>0)) {
+            errno=ECANCELED; goto done;
+        }
+        survey->pose.zoom=tap_zoom;
         ca_survey_calibrate(*survey);
+        double corners[4][2];
+        if(!ca_survey_footprint(survey->optical,survey->request.target_alt,survey->request.hfov,
+                                survey->request.aspect,corners)) { errno=ECANCELED; goto done; }
     }
     stage = "JPEG frame submission";
     code = ss_mpi_venc_send_frame(CA_MT11_STILL_VENC, &frame, 1000);
     if (code != TD_SUCCESS) goto mpi_fail;
     (void)ss_mpi_vpss_release_chn_frame(group, channel, &frame);
     frame_acquired = false;
+    if (tapping) {
+        pthread_mutex_lock(&media->lock);
+        record_tap_close_locked(media, &tap);
+        const bool changed = atomic_load(&media->record_changes) != tap_changes;
+        pthread_mutex_unlock(&media->lock);
+        tapping = false;
+        if (changed || generation->load() != survey->request.generation) {
+            errno = ECANCELED;
+            goto done;
+        }
+    }
 
     stage = "JPEG completion";
     for (unsigned attempt = 0; attempt < 50U; attempt++) {
@@ -1090,7 +1237,8 @@ static int capture_group_jpeg(struct APC_Media_MT11_State *media, ot_vpss_grp gr
 mpi_fail:
     ca_log("%c JPEG capture failed at %s: 0x%x", suffix, stage,
            (unsigned)code);
-    errno = EIO;
+    // a lens, orientation or recording change during the tap skips this still
+    errno = tapping && atomic_load(&media->record_changes) != tap_changes ? ECANCELED : EIO;
 done:
     {
         int saved_errno = errno;
@@ -1101,6 +1249,11 @@ done:
         free(stream.pack);
         if (frame_acquired) {
             (void)ss_mpi_vpss_release_chn_frame(group, channel, &frame);
+        }
+        if (tapping) {
+            pthread_mutex_lock(&media->lock);
+            record_tap_close_locked(media, &tap);
+            pthread_mutex_unlock(&media->lock);
         }
         if (started) (void)ss_mpi_venc_stop_chn(CA_MT11_STILL_VENC);
         if (created) (void)ss_mpi_venc_destroy_chn(CA_MT11_STILL_VENC);
@@ -1240,6 +1393,18 @@ int APC_Media_MT11::set_thermal_palette(uint8_t palette)
     return ca_mt11_thermal_set_palette(media->thermal, palette);
 }
 
+static td_s32 set_inverted_locked(APC_Media_MT11_State *media, bool inverted)
+{
+    atomic_fetch_add(&media->record_changes, 1U);
+    bool wide_record_disabled;
+    td_s32 result = ca_mt11_set_inverted(inverted ? TD_TRUE : TD_FALSE,
+                                         media->record_path_active ? media->selected_group : -1,
+                                         wide_record_disabled);
+    // The tap loses its channel even if a later attribute update fails.
+    if (wide_record_disabled) media->record_tap_enabled = media->record_tap_left_enabled = false;
+    return result;
+}
+
 int APC_Media_MT11::set_inverted(bool inverted)
 {
     auto *media = _state;
@@ -1250,9 +1415,7 @@ int APC_Media_MT11::set_inverted(bool inverted)
     }
     if (atomic_load(&media->inverted) == inverted) return 0;
     pthread_mutex_lock(&media->lock);
-    result = ca_mt11_set_inverted(inverted ? TD_TRUE : TD_FALSE,
-                                  media->record_path_active
-                                      ? media->selected_group : -1);
+    result = set_inverted_locked(media, inverted);
     pthread_mutex_unlock(&media->lock);
     if (result != TD_SUCCESS) {
         ca_log("output orientation change failed: 0x%x", (unsigned)result);
@@ -1271,6 +1434,8 @@ static int select_lens_locked(struct APC_Media_MT11_State *media, enum ca_media_
 
     if (group != media->selected_group) {
         ot_vpss_grp old_group = media->selected_group;
+        if (media->record_depth_stuck) restore_tap_depth_locked(media);
+        atomic_fetch_add(&media->record_changes, 1U);
         if (set_group_running_locked(media, group, true) != TD_SUCCESS) {
             errno = EIO;
             return -1;
@@ -1298,7 +1463,7 @@ static int select_lens_locked(struct APC_Media_MT11_State *media, enum ca_media_
             }
             if (bind_record == TD_SUCCESS) {
                 enable_record = media->record_path_active
-                    ? ss_mpi_vpss_enable_chn(group, CA_MT11_RECORD_CHN)
+                    ? enable_record_locked(media, group)
                     : TD_SUCCESS;
             }
         }
@@ -1327,6 +1492,7 @@ static int select_lens_locked(struct APC_Media_MT11_State *media, enum ca_media_
             return -1;
         }
         if (media->record_path_active) {
+            if (group == CA_MT11_WIDE_GROUP) media->record_tap_enabled = media->record_tap_left_enabled = false;
             (void)ss_mpi_vpss_disable_chn(old_group, CA_MT11_RECORD_CHN);
         }
         media->selected_group = group;
@@ -1338,6 +1504,15 @@ static int select_lens_locked(struct APC_Media_MT11_State *media, enum ca_media_
         : ca_lens1_hfov(media->digital_ratio[group]);
     media->visible_view.store({lens, hfov});
     return 0;
+}
+
+static td_s32 set_crop_locked(APC_Media_MT11_State *media, ot_vpss_grp group, float ratio)
+{
+    if (group == CA_MT11_WIDE_GROUP) atomic_fetch_add(&media->record_changes, 1U);
+    td_s32 result = ca_mt11_set_digital_zoom(group, ratio);
+    if (result == TD_SUCCESS && group == CA_MT11_WIDE_GROUP)
+        media->wide_hfov.store(ca_lens1_hfov(ratio));
+    return result;
 }
 
 int APC_Media_MT11::set_zoom(float zoom)
@@ -1379,7 +1554,7 @@ int APC_Media_MT11::set_zoom(float zoom)
         return -1;
     }
     if (fabsf(digital_ratio - media->digital_ratio[group]) > 0.001f) {
-        td_s32 crop_result = ca_mt11_set_digital_zoom(group, digital_ratio);
+        td_s32 crop_result = set_crop_locked(media, group, digital_ratio);
         if (crop_result != TD_SUCCESS) {
             float rollback_optical;
             ca_log("VPSS group %d digital crop %.2fx failed: 0x%x", group,
@@ -1440,7 +1615,7 @@ int APC_Media_MT11::set_lens_zoom(enum ca_media_lens lens, float zoom)
         if (ca_e5739_set_zoom(media->e5739, zoom, &optical) < 0) goto done;
     }
     if (fabsf(digital - media->digital_ratio[group]) > 0.001f &&
-        ca_mt11_set_digital_zoom(group, digital) != TD_SUCCESS) {
+        set_crop_locked(media, group, digital) != TD_SUCCESS) {
         if (lens == CA_MEDIA_LENS_ZOOM)
             (void)ca_e5739_set_zoom(media->e5739, previous_optical, &optical);
         errno = EIO;
@@ -2294,16 +2469,23 @@ std::unique_ptr<APC_Media_Backend> APC_Media_Backend::create(const ca_media_conf
     return APC_Media_MT11::create(config);
 }
 
+static int capture_wide_survey(APC_Media_MT11_State *media, ca_survey_result &result,
+                              const std::atomic<uint64_t> &generation)
+{
+    if (generation.load() != result.request.generation) { errno = ECANCELED; return -1; }
+    if (result.request.lens != 1) { errno = ENOTSUP; return -1; }
+    unsigned width, height;
+    ca_video_resolution_size(media->config.settings.recording_resolution, &width, &height);
+    pthread_mutex_lock(&media->photo_lock);
+    int ret = capture_group_jpeg(media, CA_MT11_WIDE_GROUP,
+        CA_MT11_RECORD_CHN, width, height, 'C', &result, &generation);
+    pthread_mutex_unlock(&media->photo_lock);
+    return ret;
+}
+
 int APC_Media_MT11::capture_survey(const ca_survey_request &request, ca_survey_result &result,
                                  const std::atomic<uint64_t> &generation)
 {
     if(request.lens==0) return ca_thermal_stream_capture(_state->thermal_stream,_state->config.capture_root,request,result,generation);
-    if(generation.load()!=request.generation) { errno=ECANCELED; return -1; }
-    unsigned width,height;
-    ca_video_resolution_size(_state->config.settings.main_resolution,&width,&height);
-    pthread_mutex_lock(&_state->photo_lock);
-    int ret=capture_group_jpeg(_state,request.lens==1?CA_MT11_WIDE_GROUP:CA_MT11_ZOOM_GROUP,
-        CA_MT11_RTSP_MAIN_CHN,width,height,request.lens==1?'C':'Z',&result);
-    pthread_mutex_unlock(&_state->photo_lock);
-    return ret;
+    return capture_wide_survey(_state, result, generation);
 }
