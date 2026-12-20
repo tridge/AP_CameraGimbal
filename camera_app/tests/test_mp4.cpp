@@ -148,7 +148,7 @@ int main(int argc, char **argv)
         start = end;
         frames++;
         if (frames == 10U && getenv("CA_TEST_MP4_PAUSE") != NULL) {
-            puts("READY active recording");
+            printf("READY active recording HFOV %.4f\n", (double)hfov_deg);
             fflush(stdout);
             if (getchar() == EOF) _exit(0);
         }
