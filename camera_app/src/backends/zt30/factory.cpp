@@ -384,19 +384,21 @@ public:
         return context->thermal_live && context->thermal_live->ready() && context->thermal_live->thermal_range(range);
     }
     float survey_hfov(unsigned lens) const override {
-        if(lens==0)return context->thermal_hfov_cd.load()*.01f;
+        if(lens==0) {
+            const unsigned hfov=context->thermal_hfov_cd.load();
+            return hfov>=100?hfov*.01f:0;
+        }
         if(lens==1)return zoom_feedback().hfov(true,monotonic_ns()/1000000);
-        if(lens==2)return zoom_feedback().hfov(false,monotonic_ns()/1000000);
         return 0;
     }
     bool survey_available(unsigned lens) const override {
-        if(lens==0)return context->raw_stream && context->thermal_live && context->thermal_live->ready() && context->thermal_hfov_cd.load()>=100;
-        return lens>=1 && lens<=2 && context->photo_opened && context->photos && context->photos->available();
+        if(lens==0)return context->raw_stream && context->thermal_live && context->thermal_live->ready();
+        return lens==1 && context->photo_opened && context->photos && context->photos->available();
     }
     int capture_survey(const ca_survey_request &request,ca_survey_result &result,
                        const std::atomic<uint64_t> &generation) override {
-        if(!survey_available(request.lens)) { errno=ENOTSUP;return -1; }
         if(request.lens==0)return ca_thermal_stream_capture(context->raw_stream,context->capture_root.c_str(),request,result,generation);
+        if(!survey_available(request.lens)) { errno=ENOTSUP;return -1; }
         return context->photos->capture_survey(context->capture_root.c_str(),request,result,generation);
     }
     // SIYI/UniGCS use background module zoom even when wide is selected;
