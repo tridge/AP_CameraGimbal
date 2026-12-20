@@ -19,14 +19,17 @@ import urllib.parse
 REPO = Path(__file__).resolve().parents[2]
 
 
-def wait_line(process, expected):
+def wait_line(process, expected, fields=0):
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
         assert selector.select(10), f'no writer output: {process.poll()}'
-    assert process.stdout.readline().strip() == expected
+    words = process.stdout.readline().split()
+    count = len(words) - fields
+    assert count >= 0 and b' '.join(words[:count]) == expected, words
+    return words[count:]
 
 
-def check_video(path, frames, clean=True):
+def check_video(path, frames, hfov, clean=True):
     probe = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-show_streams',
                             '-of', 'json', str(path)], capture_output=True, check=True)
     info = json.loads(probe.stdout)['streams'][0]
@@ -39,8 +42,27 @@ def check_video(path, frames, clean=True):
     telemetry = subprocess.check_output([os.sys.executable, str(REPO / 'tools/video_telemetry.py'), str(path)])
     records = [json.loads(line) for line in telemetry.splitlines()]
     assert len(records) >= frames
-    assert all(abs(r['hfov_deg'] - 51.5466) < .001 for r in records)
+    assert all(abs(r['hfov_deg'] - hfov) < .001 for r in records), (hfov, records[0]['hfov_deg'])
     assert [r['pts90k'] for r in records[:frames]] == list(range(0, frames * 9000, 9000))
+
+
+def wait_fragments(path, count, timeout=5):
+    # recordings reach the card from a background writer about once a second
+    deadline = time.monotonic() + timeout
+    while True:
+        data = path.read_bytes() if path.exists() else b''
+        offset = fragments = 0
+        while offset + 8 <= len(data):
+            size, kind = struct.unpack_from('>I4s', data, offset)
+            if size < 8 or offset + size > len(data):
+                break
+            # a fragment is complete once its mdat is
+            fragments += kind == b'mdat'
+            offset += size
+        if fragments >= count:
+            return
+        assert time.monotonic() < deadline, ('recording not written', path, fragments, count)
+        time.sleep(.05)
 
 
 def main():
@@ -98,7 +120,11 @@ def main():
                     time.sleep(.02)
             writer = subprocess.Popen([str(REPO / 'camera_app/tests/test_mp4'), str(fixture), str(path)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, CA_TEST_MP4_PAUSE='1'))
-            wait_line(writer, b'READY active recording')
+            # test_mp4 reports the HFOV it records for its build target
+            kind, value = wait_line(writer, b'READY active recording', 2)
+            assert kind == b'HFOV'
+            hfov = float(value)
+            wait_fragments(path, 10)
             # Verify that the HTTP size snapshot waits for an in-progress frame
             # write, instead of exposing an incomplete moof/mdat to players.
             with path.open('rb') as lock, concurrent.futures.ThreadPoolExecutor() as pool:
@@ -109,7 +135,7 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_UN)
                 active = output / 'download-active.mp4'
                 active.write_bytes(pending.result(timeout=5))
-            check_video(active, 10)
+            check_video(active, 10, hfov)
             if args.vlc:
                 from check_vlc_video import check_vlc_video
                 check_vlc_video(active, 1.0)
@@ -117,18 +143,19 @@ def main():
             writer.stdin.write(b'\n')
             writer.stdin.flush()
             wait_line(writer, b'READY unclosed recording')
+            wait_fragments(path, 23)
             grown = output / 'download-grown.mp4'
             grown.write_bytes(download())
             assert grown.stat().st_size > active.stat().st_size
             assert grown.read_bytes().startswith(active.read_bytes())
-            check_video(grown, 23)
+            check_video(grown, 23, hfov)
             if args.vlc:
                 check_vlc_video(grown, 2.3)
             writer.kill()  # SIGKILL: no close, metadata finalization or cleanup
             writer.wait(timeout=5)
             assert writer.returncode == -9
             assert path.read_bytes() == grown.read_bytes()
-            check_video(path, 23)
+            check_video(path, 23, hfov)
             if args.vlc:
                 check_vlc_video(path, 2.3)
             # Simulate torn final writes: partial moof header/body, mdat header
@@ -147,7 +174,7 @@ def main():
                                      start + moof_size + 4, len(data) - 100)):
                 truncated = output / f'truncated-{i}.mp4'
                 truncated.write_bytes(data[:cut])
-                check_video(truncated, 22, clean=False)
+                check_video(truncated, 22, hfov, clean=False)
             print('PASS Files downloads during recording, immutable prefixes, SIGKILL and torn final fragments')
         finally:
             for process in (writer, web):

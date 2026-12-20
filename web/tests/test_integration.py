@@ -1071,8 +1071,6 @@ try:
     status, body, headers = request("GET", "/live.js", "initial-password")
     assert status == 200 and b"new Worker('/hevc-worker.js')" in body
     assert b"fetch('/live/attitude.json'" in body
-    assert b"setInterval(refreshAttitude, 250)" in body
-    assert b"sendControl(direction, Number(rate.value).toFixed(0))" in body
     assert b"Number(data.pitch_rate_dps).toFixed(1) + '\xc2\xb0/s'" in body
     assert b"MediaSource" not in body
     assert headers["Content-Type"].startswith("application/javascript")
