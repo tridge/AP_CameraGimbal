@@ -6,6 +6,7 @@ import base64
 import http.client
 import re
 import socket
+import shutil
 import subprocess
 import tempfile
 import time
@@ -26,6 +27,8 @@ with tempfile.TemporaryDirectory(prefix='z1mini-service-') as directory:
     config.mkdir()
     (app / 'camera.ini.default').write_bytes((repo/'packaging/z1mini/camera.ini').read_bytes())
     (app / 'web.pass.default').write_text('test-password\n')
+    # without its assets the Z1 web serves only the firmware recovery page
+    shutil.copytree(repo / 'web/webroot', app / 'webroot')
     if native:
         (app/'ax-capture').write_text('#!/bin/sh\nexit 1\n')
         (app/'ax-capture').chmod(0o755)
@@ -41,6 +44,7 @@ with tempfile.TemporaryDirectory(prefix='z1mini-service-') as directory:
 #include <string.h>
 #include <pthread.h>
 #include <signal.h>
+#include "apcam/config_status.h"
 static volatile sig_atomic_t stopping;
 static void stop_leader(int sig) { (void)sig; stopping=1; pthread_exit(NULL); }
 static void *media_worker(void *arg) {
@@ -79,13 +83,21 @@ int main(int argc, char **argv) {
     if (!vendor) {
         FILE *ready = fopen(getenv("CAMERA_APP_READY_PATH"), "w");
         if (!ready) return 4;
-        fprintf(ready, "pid=%d\nbackend=z1mini\n", getpid());
+        fprintf(ready, "backend=z1mini\npid=%d\n", getpid());
         fclose(ready);
+        /* acknowledge the saved config as the real app does */
+        uint64_t hash;
+        char path[4096];
+        snprintf(path, sizeof(path), "%s.config", getenv("CAMERA_APP_READY_PATH"));
+        FILE *status = fopen(path, "w");
+        if (!status || apcam_config_file_hash(getenv("CAMERA_APP_CONFIG"), &hash) < 0) return 4;
+        fprintf(status, "%016llx %d applied\nConfiguration applied.\n", (unsigned long long)hash, getpid());
+        fclose(status);
     }
     while (1) pause();
 }
 ''')
-    subprocess.run(['c++', '-std=gnu++17', '-Wno-missing-field-initializers', '-O2', '-pthread', str(source), '-o', str(app / 'camera-app')], check=True)
+    subprocess.run(['c++', '-std=gnu++17', '-Wno-missing-field-initializers', '-O2', '-pthread', '-I'+str(repo/'include'), str(source), '-o', str(app / 'camera-app')], check=True)
     (customer / 'gb_control').write_bytes((app / 'camera-app').read_bytes())
     (customer / 'gb_control').chmod(0o755)
     (customer/'ipc').mkdir()
