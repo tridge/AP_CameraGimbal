@@ -46,11 +46,13 @@ def browser_check(page, script, setup, checks, name, script_attributes=''):
 
 
 LIVE_SETUP = r"""
-const fixture = {zoom:10.3, calls:[], failCommand:false, failRenew:false, deferPoll:false, releasePoll:null};
+const fixture = {zoom:10.3, calls:[], polls:[], leftTimes:[], failCommand:false, failRenew:false, deferPoll:false, releasePoll:null};
+const token='0123456789abcdef0123456789abcdef';
 HTMLMediaElement.prototype.load = function() {};
 HTMLMediaElement.prototype.play = function() { return Promise.resolve(); };
 window.fetch = async (url, options={}) => {
   if (url==='/live/attitude.json') {
+    fixture.polls.push(performance.now());
     const snapshot={roll_deg:0,pitch_deg:-45,yaw_deg:0,roll_rate_dps:0,pitch_rate_dps:0,yaw_rate_dps:0,zoom:fixture.zoom};
     if (fixture.deferPoll) {
       fixture.deferPoll=false;
@@ -59,8 +61,10 @@ window.fetch = async (url, options={}) => {
     return {ok:true,json:async()=>snapshot};
   }
   if (url!=='/live/control') throw new Error('Unexpected request '+url);
-  const action=options.body.get('action'); fixture.calls.push([action,options.body.get('value')]);
-  if (action==='acquire') return {ok:true,text:async()=> '0123456789abcdef0123456789abcdef'};
+  const action=options.body.get('action');
+  if (action==='left') fixture.leftTimes.push(performance.now());
+  fixture.calls.push([action,options.body.get('value'),options.body.get('lease'),Number(options.body.get('seq'))]);
+  if (action==='acquire') return {ok:true,text:async()=>token};
   if (action==='renew' && fixture.failRenew) return {ok:false,status:400,text:async()=> 'expired'};
   if (action==='zoom') {
     if (fixture.failCommand) { fixture.failCommand=false; return {ok:false,status:400,text:async()=> 'rejected'}; }
@@ -80,9 +84,27 @@ await wait(()=>value.textContent==='10.3x');
 assert(Number(zoom.value)===10,'actual quantized zoom clamps only the slider');
 enable.checked=true; enable.dispatchEvent(new Event('change'));
 await wait(()=>enable.checked && !enable.disabled && !zoom.disabled);
+const rate=document.getElementById('live-rate');rate.value='23';rate.dispatchEvent(new Event('input'));
+assert(sessionStorage.getItem('camera.live.rate')==='23','manual rate preference was not stored');
+const left=document.querySelector('[data-direction=left]');
+left.setPointerCapture=()=>{}; // Synthetic pointers cannot be captured.
+left.dispatchEvent(new PointerEvent('pointerdown',{pointerId:1}));
+await wait(()=>fixture.leftTimes.length>=3);
+window.dispatchEvent(new PointerEvent('pointerup',{pointerId:1}));
+for (let i=1;i<fixture.leftTimes.length;i++) {
+  const gap=fixture.leftTimes[i]-fixture.leftTimes[i-1];
+  assert(gap<180,'held direction exceeded camera pulse interval: '+gap);
+}
+await sleep(150);
+const moves=fixture.calls.filter(c=>c[0]==='left'||c[0]==='stop');
+assert(moves.at(-1)[0]==='stop','hold did not stop on release');
+assert(moves.slice(0,-1).every(([action,value])=>action==='left' && value==='23'),'wrong direction or rate');
+assert(moves.every(([,,lease,seq],i)=>lease===token && seq===i+1),'wrong lease or sequence');
 const setZoom=n=>{zoom.value=n;zoom.dispatchEvent(new Event('input'));zoom.dispatchEvent(new Event('change'));};
 setZoom(9);
 await sleep(1700);
+const interval=fixture.polls[2]-fixture.polls[1];
+assert(interval>=150 && interval<=400,'unexpected attitude dial polling interval: '+interval);
 assert(enable.checked,'slow lens movement released manual control');
 assert(value.textContent==='9.0x','polling overwrote pending slider change');
 setZoom(7);setZoom(5);
@@ -104,8 +126,6 @@ assert(zoom.disabled,'an expired lease did not disable controls');
 const stream=document.getElementById('live-stream');
 stream.value='1';stream.dispatchEvent(new Event('change'));
 assert(sessionStorage.getItem('camera.live.stream')==='1','stream preference was not stored independently of labels');
-const rate=document.getElementById('live-rate');rate.value='23';rate.dispatchEvent(new Event('input'));
-assert(sessionStorage.getItem('camera.live.rate')==='23','manual rate preference was not stored');
 """
 
 
@@ -170,6 +190,11 @@ assert(nav.form.elements.namedItem('lang').value===other,'translated label chang
 def check_live_browser(page, script, language):
     browser_check(page, script, LIVE_SETUP, LIVE_CHECKS, 'live control '+language)
     if language == 'en':
+        browser_check(page, script, LIVE_SETUP + "document.querySelector('.attitude-panel').remove();", """
+            await wait(()=>fixture.polls.length>=3);
+            const interval=fixture.polls[2]-fixture.polls[1];
+            assert(interval>=800 && interval<=1500,'unexpected zoom polling interval: '+interval);
+        """, 'live polling without attitude dial')
         browser_check(page, script, LIVE_SETUP.replace('setTimeout(resolve,2000)', 'setTimeout(resolve,80)'),
                       LIVE_ASYNC_CHECKS, 'asynchronous live zoom', 'data-zoom-async="1"')
 
