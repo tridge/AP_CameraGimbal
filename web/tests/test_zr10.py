@@ -221,13 +221,20 @@ with tempfile.TemporaryDirectory(prefix="zr10-web-") as directory:
         firmware = (Path(fixture).read_bytes() if fixture else
                     pack(b"\x85\x19" + b"\xff" * (CUSTOMER_SIZE - 2)))
         installed = root / "mnt/ZR10_UpgradeSD.bin"
+        staging = root / "mnt/.apcam-fw-upload.partial"
+        def cleaned():
+            # the server replies before it removes the staging file
+            deadline = time.monotonic() + 3
+            while (staging.exists() or list((root / "mnt").glob("*.tmp"))) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            return not staging.exists() and not list((root / "mnt").glob("*.tmp"))
         def upload(data, expected=400, extra=None):
             status, body = request("/upgrade", "POST", body=data,
                                    extra_headers=headers | (extra or {}))
             assert status == expected, (status, body)
             if expected != 201:
                 assert not installed.exists()
-            assert not list((root / "mnt").glob("*.tmp"))
+            assert cleaned()
         upload(firmware, extra={"X-Firmware-Name": "A8_FW_test.bin"})
         upload(firmware[:-1])
         corrupt = bytearray(firmware)
@@ -238,15 +245,14 @@ with tempfile.TemporaryDirectory(prefix="zr10-web-") as directory:
         corrupt[100] ^= 1
         struct.pack_into("<I", corrupt, len(corrupt)-28, zlib.crc32(corrupt[:-36]))
         upload(corrupt)
-        # A conflict must not delete a pre-existing temporary upload.
-        stale = root / "mnt/ZR10_FW_test.bin.tmp"
-        stale.write_bytes(b"keep")
-        assert request("/upgrade", "POST", body=firmware, extra_headers=headers)[0] == 409
-        assert stale.read_bytes() == b"keep"
-        stale.unlink()
+        # What an interrupted upload left, under the old or the current name, is replaced.
+        (root / "mnt/ZR10_FW_test.bin.tmp").write_bytes(b"partial")
+        staging.write_bytes(b"partial")
+        upload(firmware, 201)
+        installed.unlink()
         assert request("/upgrade", "POST", body=firmware, extra_headers=headers,
                        interrupt_after=32768)[0] == 400
-        assert not installed.exists() and not list((root / "mnt").glob("*.tmp"))
+        assert not installed.exists() and cleaned()
         upload(firmware, 201)
         assert installed.read_bytes() == firmware
         assert request("/upgrade", "POST", body=firmware, extra_headers=headers)[0] == 409

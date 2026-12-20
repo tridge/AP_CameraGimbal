@@ -1268,7 +1268,8 @@ try:
     assert b"checks about every 5 seconds" in body
     final_firmware = root / "mnt" / "MT11_FW_Integration.bin"
     assert final_firmware.read_bytes() == firmware
-    assert not (root / "mnt" / "MT11_FW_Integration.bin.tmp").exists()
+    staging = root / "mnt" / ".apcam-fw-upload.partial"
+    assert not staging.exists()
 
     # A package just uploaded is waiting for the updater: it is not replaced.
     status, body, _ = request(
@@ -1285,6 +1286,21 @@ try:
     assert reply.status == 409 and b"waiting for the updater" in reply.read()
     refused.close()
 
+    # A directory blocking the staging name can be removed from Files.
+    staging.mkdir()
+    status, _, _ = request("GET", "/delete-confirm?" + urllib.parse.urlencode({"path": str(staging)}),
+                           "new-secure-password")
+    assert status == 200, status
+    status, _, _ = form("/delete", "new-secure-password", csrf,
+                        {"path": str(staging), "confirm": "yes"})
+    assert status == 200 and not staging.exists(), status
+
+    # A stale staging file can also be removed before the next upload.
+    staging.write_bytes(b"left by a power loss")
+    status, _, _ = form("/delete", "new-secure-password", csrf,
+                        {"path": str(staging), "confirm": "yes"})
+    assert status == 200 and not staging.exists(), status
+
     # An older package, and what an interrupted upload left, are replaced.
     old = time.time() - 120
     os.utime(final_firmware, (old, old))
@@ -1292,6 +1308,7 @@ try:
     stale.write_bytes(b"partial")
     kept = root / "mnt" / "notes.bin.tmp"
     kept.write_bytes(b"not firmware")
+    staging.write_bytes(b"left by a power loss")
     upload_headers["X-Firmware-Name"] = "MT11_FW_Replacement.bin"
     replacement = firmware[::-1]
     status, body, _ = request(
@@ -1299,9 +1316,8 @@ try:
     )
     assert status == 201, (status, body)
     assert (root / "mnt" / "MT11_FW_Replacement.bin").read_bytes() == replacement
-    assert not final_firmware.exists() and not stale.exists()
+    assert not final_firmware.exists() and not stale.exists() and not staging.exists()
     assert kept.read_bytes() == b"not firmware"
-    kept.unlink()
     # so the interrupted upload below is taken in, not refused as too soon
     os.utime(root / "mnt" / "MT11_FW_Replacement.bin", (old, old))
 
@@ -1317,13 +1333,37 @@ try:
         "Content-Length: 4096\r\nConnection: close\r\n\r\n"
     ).encode()
     raw.sendall(headers + b"partial")
+    # while it is arriving, only the staging name exists, never one the updater scans for
+    deadline = time.monotonic() + 3
+    while not staging.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert staging.exists()
+    assert not list((root / "mnt").glob("MT11_FW_*"))
+    # A hard link models a FAT alias for the same file.
+    alias = staging.with_name("APCAMF~1.PAR")
+    os.link(staging, alias)
+    status, files, _ = request("GET", "/files?" + urllib.parse.urlencode({"path": str(staging.parent)}),
+                               "new-secure-password")
+    assert status == 200, status
+    for path in (staging, alias):
+        confirm = "/delete-confirm?" + urllib.parse.urlencode({"path": str(path)})
+        assert confirm.encode() in files
+        status, _, _ = request("GET", confirm, "new-secure-password")
+        assert status == 200, status
+        status, body, _ = form("/delete", "new-secure-password", csrf,
+                               {"path": str(path), "confirm": "yes"})
+        assert status == 403 and b"A firmware upload is in progress" in body, (status, body)
+        assert path.exists()
+    alias.unlink()
+    status, _, _ = form("/delete", "new-secure-password", csrf,
+                        {"path": str(kept), "confirm": "yes"})
+    assert status == 200 and not kept.exists() and staging.exists(), status
     raw.close()
     time.sleep(0.2)
     deadline = time.monotonic() + 3
-    temporary = root / "mnt" / f"{interrupted_name}.tmp"
-    while temporary.exists() and time.monotonic() < deadline:
+    while staging.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert not temporary.exists()
+    assert not staging.exists()
     assert not (root / "mnt" / interrupted_name).exists()
 
     print("PASS login sessions, languages, parameter migration, time sync, users, native live video/PTZ, sensors, capture gallery, SSH keys and firmware upload")

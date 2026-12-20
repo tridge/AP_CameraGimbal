@@ -383,6 +383,7 @@ enum string_id {
     S_E_PATH_RESOLVE,
     S_E_TARGET_MISSING,
     S_E_DELETE_BENEATH,
+    S_E_DELETE_STAGING,
     S_E_TARGET_CHANGED,
     S_E_DELETE_FAILED,
     S_E_OPEN_DIRECTORY,
@@ -680,7 +681,6 @@ enum string_id {
     S_E_C11_FW_SIZE,
     S_E_FW_CONTENT_TYPE,
     S_E_FW_NAME,
-    S_E_FW_NAME_LONG,
     S_E_FW_LOCK,
     S_E_FW_MICROSD,
     S_E_FW_SPACE,
@@ -688,7 +688,7 @@ enum string_id {
     S_E_FW_PENDING,
     S_E_FW_REMOVE,
     S_E_FW_NAME_EXISTS,
-    S_E_FW_TEMP_EXISTS,
+    S_E_FW_STAGING_REMOVE,
     S_E_FW_CREATE,
     S_E_FW_PUBLISH,
     S_E_FW_APPEARED,
@@ -1232,6 +1232,7 @@ static constexpr Translations translations = [] {
     result[S_E_PATH_RESOLVE] = {"Cannot resolve path: %s", "无法解析路径：%s", "パスを解決できません: %s"};
     result[S_E_TARGET_MISSING] = {"Target does not exist", "目标不存在", "対象が存在しません"};
     result[S_E_DELETE_BENEATH] = {"Deletion is permitted only beneath %s", "只允许删除 %s 之下的内容", "削除できるのは %s 配下のみです"};
+    result[S_E_DELETE_STAGING] = {"A firmware upload is in progress", "正在上传固件", "ファームウェアのアップロードが進行中です"};
     result[S_E_TARGET_CHANGED] = {"Target changed while preparing deletion", "准备删除时目标发生了变化", "削除の準備中に対象が変化しました"};
     result[S_E_DELETE_FAILED] = {"Deletion failed: %s", "删除失败：%s", "削除に失敗しました: %s"};
     result[S_E_OPEN_DIRECTORY] = {"Cannot open directory: %s", "无法打开目录：%s", "ディレクトリを開けません: %s"};
@@ -1342,7 +1343,7 @@ static constexpr Translations translations = [] {
     result[S_STATUS_RESTART] = {"Restart camera app", "重新启动相机应用", "カメラアプリを再起動"};
     result[S_STATUS_UPGRADE_BUTTON] = {"Upgrade Firmware&hellip;", "升级固件&hellip;", "ファームウェアを更新&hellip;"};
     result[S_STATUS_UPGRADE_HELP] = {"Select a <code>%s</code> package. ", "请选择 <code>%s</code> 升级包。", "<code>%s</code> パッケージを選択してください。"};
-    result[S_STATUS_UPGRADE_SYNC_MT11] = {"A complete upload is synced as <code>.bin.tmp</code>, atomically renamed to <code>.bin</code>, and synced again before the updater can discover it.", "上传完成后先以 <code>.bin.tmp</code> 同步写入，再原子地重命名为 <code>.bin</code> 并再次同步，之后升级程序才会发现它。", "アップロードが完了すると <code>.bin.tmp</code> として同期し、<code>.bin</code> にアトミックにリネームして再度同期してから、アップデーターが検出できるようになります。"};
+    result[S_STATUS_UPGRADE_SYNC_MT11] = {"A complete upload is written and synced as <code>.apcam-fw-upload.partial</code>, then atomically renamed to <code>.bin</code>; only then can the updater discover it.", "上传完成后先以 <code>.apcam-fw-upload.partial</code> 写入并同步，再原子地重命名为 <code>.bin</code>，此后升级程序才能发现它。", "アップロードが完了すると <code>.apcam-fw-upload.partial</code> として書き込んで同期し、<code>.bin</code> にアトミックにリネームします。アップデーターが検出できるのはその後です。"};
     result[S_STATUS_UPGRADE_SYNC_A8] = {"A complete upload is synced to the microSD card as <code>%s</code>; U-Boot installs it on the next reboot.", "上传完成后会以 <code>%s</code> 同步写入 microSD 卡；U-Boot 会在下次重启时安装。", "アップロードが完了すると <code>%s</code> として microSD カードに同期され、次回の再起動時に U-Boot がインストールします。"};
     result[S_STATUS_UPGRADE_INSTALL_Z1] = {"The package is verified, installed into the application partition and the camera reboots. Settings and the web password are kept.", "升级包经校验后安装到应用分区，随后相机重启。设置和网页密码将被保留。", "パッケージは検証後にアプリ領域へインストールされ、カメラが再起動します。設定とウェブパスワードは保持されます。"};
     result[S_STATUS_REBOOT_CONFIRM] = {"I confirm this camera should reboot", "我确认要重启此相机", "このカメラを再起動することを確認しました"};
@@ -1550,7 +1551,6 @@ static constexpr Translations translations = [] {
     result[S_E_C11_FW_SIZE] = {"Update size must be between 1 byte and 20 MiB", "更新包大小必须在 1 字节至 20 MiB 之间", "アップデートのサイズは 1 バイト〜20 MiB である必要があります"};
     result[S_E_FW_CONTENT_TYPE] = {"Firmware upload must use application/octet-stream", "固件上传必须使用 application/octet-stream", "ファームウェアのアップロードは application/octet-stream で行う必要があります"};
     result[S_E_FW_NAME] = {"Filename must match %s and contain only safe ASCII characters", "文件名必须符合 %s 且只包含安全的 ASCII 字符", "ファイル名は %s の形式で、安全な ASCII 文字のみを含む必要があります"};
-    result[S_E_FW_NAME_LONG] = {"Firmware filename is too long", "固件文件名过长", "ファームウェアのファイル名が長すぎます"};
     result[S_E_FW_LOCK] = {"Cannot lock firmware uploads: %s", "无法锁定固件上传：%s", "ファームウェアのアップロードをロックできません: %s"};
     result[S_E_FW_MICROSD] = {"Cannot access mounted microSD: %s", "无法访问已挂载的 microSD 卡：%s", "マウントされた microSD にアクセスできません: %s"};
     result[S_E_FW_SPACE] = {"Not enough free space on the microSD card", "microSD 卡剩余空间不足", "microSD カードの空き容量が不足しています"};
@@ -1558,7 +1558,7 @@ static constexpr Translations translations = [] {
     result[S_E_FW_PENDING] = {"A %s firmware package was uploaded moments ago and is waiting for the updater. Try again in a minute.", "刚刚已上传 %s 固件升级包，正在等待升级程序处理。请一分钟后重试。", "%s ファームウェアパッケージが少し前にアップロードされ、アップデーターの処理を待っています。1 分後にもう一度お試しください。"};
     result[S_E_FW_REMOVE] = {"Cannot remove the earlier firmware file %s: %s", "无法删除之前的固件文件 %s：%s", "以前のファームウェアファイル %s を削除できません: %s"};
     result[S_E_FW_NAME_EXISTS] = {"A firmware file with that name already exists on the card", "卡上已存在同名的固件文件", "同じ名前のファームウェアファイルがカード上にすでに存在します"};
-    result[S_E_FW_TEMP_EXISTS] = {"A temporary upload with that name already exists on the card", "卡上已存在同名的临时上传文件", "同じ名前の一時アップロードファイルがカード上にすでに存在します"};
+    result[S_E_FW_STAGING_REMOVE] = {"Cannot remove the stale upload file %s: %s", "无法删除残留的上传文件 %s：%s", "残っているアップロードファイル %s を削除できません: %s"};
     result[S_E_FW_CREATE] = {"Cannot create %s/%s: %s", "无法创建 %s/%s：%s", "%s/%s を作成できません: %s"};
     result[S_E_FW_PUBLISH] = {"Cannot publish %s/%s: %s", "无法发布 %s/%s：%s", "%s/%s を公開できません: %s"};
     result[S_E_FW_APPEARED] = {"A firmware file with that name appeared during upload", "上传期间出现了同名的固件文件", "アップロード中に同じ名前のファームウェアファイルが現れました"};

@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix='a8-upgrade-test-') as directory:
             status, message = request('/upgrade', firmware, headers | {'X-Firmware-Name': name})
             assert status == 201, (status, message)
             assert installed.read_bytes() == firmware
-            assert not list(media.glob('*.tmp'))
+            assert not list(media.glob('*.tmp')) and not (media / '.apcam-fw-upload.partial').exists()
             assert request('/upgrade', b'x', headers | {'X-Firmware-Name': name})[0] == 409
             assert installed.read_bytes() == firmware
             installed.unlink()
