@@ -257,15 +257,20 @@ picker for packages named `MT11_FW_*.bin` up to 128 MiB. The authenticated
 browser sends the binary body
 directly rather than wrapping it in a memory-heavy multipart form. The server
 checks its per-process CSRF token before reading the upload, streams bytes to
-`/mnt/NAME.bin.tmp`, fsyncs and globally syncs the complete temporary file,
-then atomically renames it to `/mnt/NAME.bin`, fsyncs the directory and syncs
-again. Only the final rename makes the package visible to `product_upgrade`.
-Interrupted uploads remove the temporary file; existing temporary or final
-packages and concurrent uploads are refused. Once publication completes, the
-browser continues the progress display while polling the camera. A temporary
-network loss is treated as the expected reboot, and a new web-server process
-token confirms that the upgraded camera has returned. The wait times out after
-120 seconds with a power/network diagnostic rather than claiming success.
+`/mnt/.apcam-fw-upload.partial`, fsyncs and globally syncs the complete
+temporary file, then atomically renames it to `/mnt/NAME.bin`, fsyncs the
+directory and syncs again. The vendor updater matches any file starting with
+`MT11_FW_`, so the temporary name must not: an upload staged as `NAME.bin.tmp`
+was taken mid-upload, and the updater killed the web server and stopped the
+upload. Interrupted uploads remove the temporary file, and a staging file left
+by a power loss is replaced by the next upload. A lock serializes uploads
+and lets you delete the staging file from the Files page only when no upload
+is in progress. You can still delete other files during an upload.
+Once publication completes, the browser continues the progress display while
+polling the camera. A temporary network loss is treated as the expected
+reboot, and a new web-server process token confirms that the upgraded camera
+has returned. The wait times out after 120 seconds with a power/network
+diagnostic rather than claiming success.
 The stock updater scans `/mnt` approximately every five seconds. Uploading
 firmware can erase the kernel and rootfs, so stable power is mandatory.
 

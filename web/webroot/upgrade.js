@@ -111,7 +111,7 @@
     request.setRequestHeader('X-Firmware-Name', file.name);
     request.upload.onprogress = event => {
       if (event.lengthComputable) { progress.hidden = false; progress.value = event.loaded * 50 / event.total; }
-      status.textContent = L.writing.replace('%s', L.mediaRoot + '/' + file.name + '.tmp');
+      status.textContent = L.writing.replace('%s', L.staging ? L.mediaRoot + '/' + L.staging : file.name);
     };
     request.onload = () => {
       status.textContent = request.responseText.trim() || (L.httpStatus + request.status);

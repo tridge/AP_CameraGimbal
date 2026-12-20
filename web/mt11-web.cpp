@@ -107,6 +107,12 @@
 #else
 #define WEB_INSTALLS_FIRMWARE 0
 #endif
+#if APCAM_TARGET == APCAM_TARGET_C11
+#define MEDIA_STAGING_NAME ".c11-web-upload.partial"
+#else
+// vendor updaters scan for name prefixes, so stage under a name none match
+#define MEDIA_STAGING_NAME ".apcam-fw-upload.partial"
+#endif
 #if APCAM_HAVE_THERMAL || WEB_INSTALLS_FIRMWARE || APCAM_TARGET == APCAM_TARGET_C11
 #define WEB_UPGRADE_REBOOTS_JS "true"
 #else
@@ -4793,6 +4799,22 @@ static bool canonical_existing_path(const char *path, char resolved[PATH_MAX],
     return true;
 }
 
+// FAT can expose the same staging file under several names.
+static bool is_media_staging(const char *root, const struct stat &st)
+{
+#if defined(ZT30_WEB_NATIVE) || APCAM_TARGET == APCAM_TARGET_C13 || \
+    WEB_INSTALLS_FIRMWARE || !WEB_HAVE_FIRMWARE_UPLOAD
+    return false;
+#endif
+    char path[PATH_MAX];
+    struct stat staging;
+
+    if (!S_ISREG(st.st_mode) ||
+        snprintf(path, sizeof(path), "%s/%s", root, MEDIA_STAGING_NAME) >= (int)sizeof(path)) return false;
+    return lstat(path, &staging) == 0 &&
+           st.st_dev == staging.st_dev && st.st_ino == staging.st_ino;
+}
+
 static bool path_can_be_deleted(const char *path)
 {
     char root[PATH_MAX];
@@ -4807,8 +4829,7 @@ static bool path_can_be_deleted(const char *path)
         if (realpath(parent, resolved) == NULL) return false;
         return strcmp(resolved, root) == 0 || path_is_below(root, resolved);
     }
-    if (realpath(path, resolved) == NULL) return false;
-    return path_is_below(root, resolved);
+    return realpath(path, resolved) != NULL && path_is_below(root, resolved);
 }
 
 static int remove_tree_item(const char *path, const struct stat *st,
@@ -4831,8 +4852,17 @@ static bool delete_media_path(const char *path, char *deleted_path,
     struct stat st;
     int result;
 
-    if (path == NULL || path[0] != '/' || realpath(MEDIA_ROOT, root) == NULL ||
-        lstat(path, &st) < 0) {
+    if (path == NULL || path[0] != '/' || realpath(MEDIA_ROOT, root) == NULL) {
+        snprintf(error, error_size, "%s", T(S_E_TARGET_MISSING));
+        return false;
+    }
+#ifdef O_PATH
+    // Pin the inode so a replacement cannot reuse its number during the check.
+    APC_FileDescriptor target(open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC));
+    if (target.get() < 0 || fstat(target.get(), &st) < 0) {
+#else
+    if (lstat(path, &st) < 0) {
+#endif
         snprintf(error, error_size, "%s", T(S_E_TARGET_MISSING));
         return false;
     }
@@ -4860,7 +4890,22 @@ static bool delete_media_path(const char *path, char *deleted_path,
             snprintf(error, error_size, T(S_E_DELETE_BENEATH), MEDIA_ROOT);
             return false;
         }
-        if (lstat(resolved, &st) < 0) {
+        APC_FileDescriptor upgrade_lock;
+        if (is_media_staging(root, st)) {
+            upgrade_lock.reset(open(UPGRADE_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0600));
+            if (upgrade_lock.get() < 0 || flock(upgrade_lock.get(), LOCK_EX | LOCK_NB) < 0) {
+                if (upgrade_lock.get() >= 0 && errno == EWOULDBLOCK) {
+                    snprintf(error, error_size, "%s", T(S_E_DELETE_STAGING));
+                } else {
+                    snprintf(error, error_size, T(S_E_FW_LOCK), strerror(errno));
+                }
+                return false;
+            }
+        }
+        // An upload may have replaced the target during the staging check.
+        struct stat current;
+        if (lstat(resolved, &current) < 0 ||
+            current.st_dev != st.st_dev || current.st_ino != st.st_ino) {
             snprintf(error, error_size, "%s", T(S_E_TARGET_CHANGED));
             return false;
         }
@@ -6867,23 +6912,28 @@ static const char *upgrade_script = "upgrade.js";
 #define UPGRADE_CONFIRM_STRING S_JS_FW_CONFIRM_APP
 #define UPGRADE_UPLOADED_STRING S_APP_UPDATE_PENDING
 #define UPGRADE_WRITE_ROOT RUNTIME_DIR
+#define UPGRADE_STAGING_NAME ""
 #elif APCAM_TARGET == APCAM_TARGET_C13
 #define UPGRADE_CONFIRM_STRING S_JS_FW_STAGE_C13
 #define UPGRADE_UPLOADED_STRING S_APP_UPDATE_PENDING
 #define UPGRADE_WRITE_ROOT "/oem/apcam-update"
+#define UPGRADE_STAGING_NAME "upload.tmp"
 #elif WEB_INSTALLS_FIRMWARE
 #define UPGRADE_CONFIRM_STRING S_JS_FW_CONFIRM_Z1
 #define UPGRADE_UPLOADED_STRING S_JS_FW_INSTALLED
 #define UPGRADE_WRITE_ROOT RUNTIME_DIR
+#define UPGRADE_STAGING_NAME ""
 #elif APCAM_TARGET == APCAM_TARGET_C11
 /* The supervisor swaps the slot and relaunches the app; no manual reboot. */
 #define UPGRADE_CONFIRM_STRING S_JS_FW_CONFIRM_APP
 #define UPGRADE_UPLOADED_STRING S_APP_UPDATE_PENDING
 #define UPGRADE_WRITE_ROOT MEDIA_ROOT
+#define UPGRADE_STAGING_NAME MEDIA_STAGING_NAME
 #else
 #define UPGRADE_CONFIRM_STRING TARGET_TEXT(S_JS_FW_CONFIRM, S_JS_FW_CONFIRM_A8)
 #define UPGRADE_UPLOADED_STRING S_JS_FW_UPLOADED
 #define UPGRADE_WRITE_ROOT MEDIA_ROOT
+#define UPGRADE_STAGING_NAME MEDIA_STAGING_NAME
 #endif
 #ifndef FIRMWARE_INSTALL_NAME
 #define FIRMWARE_INSTALL_NAME_JS ""
@@ -6905,7 +6955,8 @@ static void send_upgrade_script(int fd)
 #elif APCAM_TARGET == APCAM_TARGET_C13
         {"maxSize", "1048576"},
 #endif
-        {"mediaRoot", UPGRADE_WRITE_ROOT}, {"reboots", WEB_UPGRADE_REBOOTS_JS},
+        {"mediaRoot", UPGRADE_WRITE_ROOT}, {"staging", UPGRADE_STAGING_NAME},
+        {"reboots", WEB_UPGRADE_REBOOTS_JS},
         {"prefix", FIRMWARE_PREFIX}, {"suffix", FIRMWARE_SUFFIX},
         {"installName", FIRMWARE_INSTALL_NAME_JS},
         {"timeout", T(S_JS_FW_TIMEOUT)}, {"timeoutAlert", T(S_JS_FW_TIMEOUT_ALERT)},
@@ -7631,7 +7682,7 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
     handle_firmware_install(fd, request, peer);
 #else
     char filename[256];
-    char temporary[272];
+    const char *temporary = UPGRADE_STAGING_NAME;
     char content_type[128];
     struct statvfs space;
     struct stat st;
@@ -7681,11 +7732,6 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
 #else
     const char *published = filename;
 #endif
-    if (snprintf(temporary, sizeof(temporary), "%s.tmp", filename) >=
-        (int)sizeof(temporary)) {
-        send_text_errorf(fd, 400, "Bad Request", S_E_FW_NAME_LONG);
-        return;
-    }
     {
     upgrade_lock = open(UPGRADE_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (upgrade_lock < 0 || flock(upgrade_lock, LOCK_EX) < 0) {
@@ -7709,23 +7755,21 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
         send_text_errorf(fd, 503, "Service Unavailable", S_E_FW_MICROSD, strerror(errno));
         goto done;
     }
-#if APCAM_TARGET == APCAM_TARGET_C11
-    // Only the published queue entry triggers this launcher. Ordinary
-    // release files may also be kept on the SD card for later use.
-    strcpy(temporary, ".c11-web-upload.partial");
-    // The upgrade lock gives us exclusive ownership of this staging name.
+    // The upgrade lock gives us exclusive ownership of the staging name.
     if (unlinkat(directory, temporary, 0) < 0 && errno != ENOENT) {
-        send_text_errorf(fd, 500, "Internal Server Error", S_E_FW_TEMP_EXISTS);
+        send_text_errorf(fd, 500, "Internal Server Error", S_E_FW_STAGING_REMOVE, temporary,
+                         strerror(errno));
         goto done;
     }
-#else
+    // C11 release files may stay on the card; only its queue entry triggers an update
+#if APCAM_TARGET != APCAM_TARGET_C11
     DIR *listing = fdopendir(dup(directory));
     if (listing == NULL) {
         send_text_errorf(fd, 500, "Internal Server Error", S_E_FW_INSPECT, MEDIA_ROOT,
                          strerror(errno));
         goto done;
     }
-    // An earlier package still on the card, or what an interrupted upload left, is
+    // An earlier package still on the card, or a NAME.tmp left by older firmware, is
     // replaced by this one. One just uploaded is left for the updater to take.
     bool pending = false;
     char failed[256] = "";
@@ -7775,10 +7819,6 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
     }
     if (fstatat(directory, published, &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) {
         send_text_errorf(fd, 409, "Conflict", S_E_FW_NAME_EXISTS);
-        goto done;
-    }
-    if (fstatat(directory, temporary, &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) {
-        send_text_errorf(fd, 409, "Conflict", S_E_FW_TEMP_EXISTS);
         goto done;
     }
     output = openat(directory, temporary,
