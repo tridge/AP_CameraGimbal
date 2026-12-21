@@ -741,6 +741,10 @@ static const struct parameter replacement_parameters[] = {
     {"position_targeting", "mavlink", "position_targeting",
      S_P_POSITION_TARGETING, S_H_POSITION_TARGETING,
      PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
+#if APCAM_HAVE_SIYI
+    {"gimbal_state", "mavlink", "gimbal_state", S_P_GIMBAL_STATE, S_H_GIMBAL_STATE,
+     PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
+#endif
     {"log_disarmed", "logging", "disarmed", S_P_LOG_DISARMED, S_H_LOG_DISARMED,
      PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
 #if APCAM_HAVE_LIDAR
@@ -1002,7 +1006,11 @@ static const char *replacement_defaults[] = {
     APCAM_DEFAULT_ORIENTATION == 0 ? "auto" : APCAM_DEFAULT_ORIENTATION == 1 ? "upright" : "inverted",
     "none", APCAM_STRING_VALUE(APCAM_DEFAULT_SYSTEM_ID), "100",
     APCAM_STRING_VALUE(APCAM_DEFAULT_MAVLINK_PORT), APCAM_STRING_VALUE(APCAM_DEFAULT_MAVLINK_PORT),
-    APCAM_DEFAULT_POSITION_TARGETING ? "true" : "false", "false",
+    APCAM_DEFAULT_POSITION_TARGETING ? "true" : "false",
+#if APCAM_HAVE_SIYI
+    "true",
+#endif
+    "false",
 #if APCAM_HAVE_LIDAR
     "when_armed",
 #endif

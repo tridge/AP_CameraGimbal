@@ -747,6 +747,7 @@ try:
         "mavlink_tcp_port": "14600",
         "mavlink_udp_port": "14601",
         "position_targeting": "false",
+        "gimbal_state": "false",
         "tracking_method": "angle",
         "osd_cross": "true",
         "osd_recording": "true",
@@ -846,6 +847,7 @@ try:
     assert 'tcp_port = 14600' in saved_config
     assert 'udp_port = 14601' in saved_config
     assert 'position_targeting = false' in saved_config
+    assert 'gimbal_state = false' in saved_config
     assert 'cross = true' in saved_config and 'thermal_fov = true' in saved_config
     assert 'recording = true' in saved_config
     assert 'autorecord = while_armed' in saved_config

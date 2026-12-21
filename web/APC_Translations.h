@@ -182,6 +182,7 @@ enum string_id {
     S_RESTART_REQUIRED,
     S_P_POSITION_TARGETING,
     S_H_POSITION_TARGETING,
+    S_P_GIMBAL_STATE, S_H_GIMBAL_STATE,
     S_P_THERMAL_PALETTE,
     S_H_THERMAL_PALETTE,
     S_P_THERMAL_GAIN,
@@ -1032,6 +1033,8 @@ static constexpr Translations translations = [] {
     result[S_RESTART_REQUIRED] = {"Requires camera app restart.", "需要重启相机应用。", "カメラアプリの再起動が必要です。"};
     result[S_P_POSITION_TARGETING] = {"Position targeting", "位置目标指向", "位置ターゲット指向"};
     result[S_H_POSITION_TARGETING] = {"When enabled, advertise and handle geographic ROI targets in the camera. Disable to make ArduPilot calculate and send angle targets. Changes apply when saved; the updated capability is advertised to the flight controller.", "启用时，由相机宣告并处理地理 ROI 目标。禁用时，由 ArduPilot 计算并发送角度目标。保存后生效。", "有効にすると、カメラが地理 ROI ターゲットを通知して処理します。無効にすると、ArduPilot が角度ターゲットを計算して送信します。保存時に反映します。"};
+    result[S_P_GIMBAL_STATE] = {"Vehicle state to gimbal", "向云台发送飞行器状态", "機体状態をジンバルへ送信"};
+    result[S_H_GIMBAL_STATE] = {"Pass the vehicle's attitude, position and velocity from MAVLink to the gimbal controller, which uses them to hold its horizon in turns. Applies on Save.", "将 MAVLink 中的飞行器姿态、位置和速度发送给云台控制器，用于在转弯时保持水平。保存后生效。", "MAVLink から得た機体の姿勢・位置・速度をジンバル制御器へ送り、旋回中の水平維持に使います。保存時に反映します。"};
     result[S_P_THERMAL_PALETTE] = {"Thermal palette", "热成像调色板", "サーマルパレット"};
     result[S_H_THERMAL_PALETTE] = {"Pseudo-colour palette applied by the thermal module to video and still images.", "热成像模块应用于视频和照片的伪彩调色板。", "サーマルモジュールが映像と静止画に適用する疑似カラーパレット。"};
     result[S_P_THERMAL_GAIN] = {"Thermal gain", "热成像增益", "サーマルゲイン"};
