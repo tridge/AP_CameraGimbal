@@ -113,8 +113,8 @@ def calibration_for(lenses):
     values = {}
     for lens in lenses:
         roll, tilt, pan, focal = ERRORS['thermal' if lens == 'thermal' else 'rgb']
-        values.update({f'{lens}_roll': round(roll*100), f'{lens}_tilt': round(tilt*100),
-                       f'{lens}_pan': round(pan*100), f'{lens}_focal': round(focal*10000), f'{lens}_id': 12345})
+        values.update({f'{lens}_roll': roll, f'{lens}_tilt': tilt,
+                       f'{lens}_pan': pan, f'{lens}_focal': round(focal*10000), f'{lens}_id': 12345})
     return values
 
 
