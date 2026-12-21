@@ -73,7 +73,7 @@ export function parseCalibration(value) {
       trim = [t?.roll, t?.tilt, t?.pan],
       focal = lens.focal_scale;
     if (
-      !trim.every((v) => finite(v) && Math.abs(v) <= 10) ||
+      !trim.every((v) => finite(v) && Math.abs(v) <= 30) ||
       !finite(focal) ||
       focal < 0.9 ||
       focal > 1.1
