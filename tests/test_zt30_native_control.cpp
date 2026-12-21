@@ -387,6 +387,24 @@ int main() {
     }
     u->attitude_request_ms=u->zoom_query_ms=monotonic_ms();ca_backend_periodic(u);
     assert(read(pipefds[0],wire,sizeof(wire))<0 && errno==EAGAIN);
+    // Only a completed feed packet owns the ACK, including after a short write.
+    u->emit=emit;
+    for (uint8_t op : {0x22,0x3e}) {
+        uint8_t payload[CA_SIYI_POSITION_LENGTH]{};
+        const size_t length=op==0x22 ? CA_SIYI_ATTITUDE_LENGTH : CA_SIYI_POSITION_LENGTH;
+        short_prefix=0;write_blocked=true;
+        assert(send_vehicle_packet(u,op,payload,length,true)<0 && u->tx_offset==5);
+        assert(!u->vehicle_feed.own_reply(op,2));
+        write_blocked=false;
+        assert(flush_pending(u)==0 && !u->tx_length);
+        emitted.clear();
+        size_t n=ca_siyi_build(wire,sizeof(wire),2,1,op,&one,1);
+        handle_tunnel_reply(u,wire,n);
+        assert(emitted.empty());
+        n=ca_siyi_build(wire,sizeof(wire),1,1,op,&one,1);
+        handle_tunnel_reply(u,wire,n);
+        assert(emitted.size()==n);
+    }
     short_fd=-1;ca_backend_close(u);close(pipefds[0]);
     // Exercise real UART open/flock/reopen; configured upright is still untrusted.
     char device[128];assert(openpty(&master,&slave,device,nullptr,nullptr)==0);close(slave);
