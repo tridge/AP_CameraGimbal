@@ -102,7 +102,7 @@ class Definitions(unittest.TestCase):
                                      ['CAM_LENS','CAM_ZOOM','CAM_OPT_ZOOM'])
                 for name, p in params.items():
                     boolean = name in {'OSD_CROSS', 'OSD_RECORD', 'OSD_THERMAL_FOV',
-                                       'LOG_DISARMED', 'MAV_POS_TARGET', 'DET_ENABLE', 'DET_LOG'}
+                                       'LOG_DISARMED', 'MAV_POS_TARGET', 'MAV_GMB_STATE', 'DET_ENABLE', 'DET_LOG'}
                     self.assertEqual(p.get('type'), 'bool' if boolean else
                                      'float' if name in ('CAM_ZOOM', 'CAM_OPT_ZOOM') else 'int32')
                     if boolean:
