@@ -28,6 +28,8 @@
 #endif
 #define APCAM_HAVE_SIYI (APCAM_VENDOR_PROTOCOL == APCAM_PROTOCOL_SIYI)
 #define APCAM_HAVE_XFROBOT (APCAM_VENDOR_PROTOCOL == APCAM_PROTOCOL_XFROBOT)
+// MT11 forwards vehicle attitude to its gimbal, so the mount offset matters.
+#define APCAM_HAVE_MOUNT_CALIBRATION (APCAM_TARGET == APCAM_TARGET_MT11)
 #ifndef APCAM_HAVE_SITL
 #define APCAM_HAVE_SITL 1
 #endif

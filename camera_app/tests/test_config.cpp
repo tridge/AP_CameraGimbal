@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <initializer_list>
 #include <math.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -163,7 +164,27 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.265") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 84U);
+    assert(ca_config_param_count() == 87U);
+    assert(!config.gimbal_mount.roll && !config.gimbal_mount.pitch && !config.gimbal_mount.yaw);
+    const int pitch = ca_config_param_find("CAL_G_PITCH");
+    // Older firmware reads only integers, so zero must not gain decimals.
+    assert(ca_config_param_save(&config, path, pitch, -.001) == 0);
+    {
+        char line[256];
+        bool saved_zero = false;
+        FILE *saved = fopen(path, "r");
+        assert(saved);
+        while (fgets(line, sizeof(line), saved)) saved_zero |= !strcmp(line, "mount_pitch = 0\n");
+        fclose(saved);
+        assert(saved_zero);
+    }
+    assert(ca_config_param_save(&config, path, pitch, -5.25) == 0);
+    assert(ca_config_param_save(&config, path, pitch, -500) < 0);
+    assert(ca_config_param_get(&config, pitch) == -5.25);
+    const auto *roll = APC_Config::find("calibration", "wide_roll");
+    assert(roll && APC_Config::validate(*roll, "-30") && APC_Config::validate(*roll, "30.0"));
+    for (const char *invalid : {"30.001", "-30.001", "nan", "inf", "1.5x"})
+        assert(!APC_Config::validate(*roll, invalid));
     for (auto &lens : config.calibration) assert(lens.focal == 10000 && !lens.roll && !lens.id);
     int cal_id = ca_config_param_find("CAL_W_ID");
     assert(ca_config_param_save(&config,path,cal_id,2147483647)==0 && config.calibration[CA_CAL_WIDE].id==2147483647);
@@ -174,6 +195,8 @@ int main(int argc, char **argv)
     ca_config persisted;
     ca_config_defaults(&persisted);
     assert(ca_config_load(&persisted,path,error,sizeof(error))==0 && !persisted.calibration[CA_CAL_WIDE].id);
+    assert(persisted.gimbal_mount.pitch == -525);
+    assert(persisted.calibration[CA_CAL_WIDE].tilt == -3000);
     const int recording_codec = ca_config_param_find("REC_CODEC");
     assert(ca_config_param_save(&config, path, recording_codec, CA_VIDEO_H264) == 0);
     assert(config.recording_codec == CA_VIDEO_H264 && config.main_codec == CA_VIDEO_H265);
@@ -280,7 +303,7 @@ int main(int argc, char **argv)
             assert(isupper((unsigned char)*c) || *c == '_' || isdigit((unsigned char)*c));
         }
         /* Every numeric kind must round-trip through its INI representation. */
-        int value = ca_config_param_get(&config, i);
+        double value = ca_config_param_get(&config, i);
         assert(ca_config_param_save(&config, path, i, value) == 0);
         assert(ca_config_param_get(&config, i) == value);
     }
