@@ -55,6 +55,7 @@ int main(int argc, char **argv)
     assert(config.sub_codec == CA_VIDEO_H264);
     assert(config.brightness == 50);
     assert(config.position_targeting);
+    assert(config.gimbal_vehicle_state);
     assert(config.support.video1_port == 0U);
     assert(config.support.video2_port == 0U);
     assert(config.support.video3_port == 0U);
@@ -96,7 +97,7 @@ int main(int argc, char **argv)
                  "photo_scope = all\n"
                  "[mount]\norientation = inverted\n"
                  "[uart]\nprotocol = mavlink\n"
-                 "[mavlink]\nposition_targeting = false\ntracking_method = angle\n"
+                 "[mavlink]\nposition_targeting = false\ngimbal_state = false\ntracking_method = angle\n"
                  "system_id = 42\ntcp_port = 14600\nudp_port = 14601\n"
                  "[thermal]\npalette = ironbow\ngain = low\n"
                  "[recording]\nautorecord = true\nresolution = 3840x2160\n"
@@ -129,6 +130,7 @@ int main(int argc, char **argv)
     assert(config.orientation == CA_MOUNT_INVERTED);
     assert(config.uart_protocol == CA_UART_MAVLINK);
     assert(!config.position_targeting);
+    assert(!config.gimbal_vehicle_state);
     assert(config.tracking_method == CA_TRACK_ANGLE);
     ca_config retained;
     ca_config_defaults(&retained);
@@ -160,7 +162,7 @@ int main(int argc, char **argv)
                   "ironbow") == 0);
     assert(strcmp(config.main_alias, "main.265") == 0 && config.sub_alias[0] == '\0');
 
-    assert(ca_config_param_count() == 82U);
+    assert(ca_config_param_count() == 83U);
     for (auto &lens : config.calibration) assert(lens.focal == 10000 && !lens.roll && !lens.id);
     int cal_id = ca_config_param_find("CAL_W_ID");
     assert(ca_config_param_save(&config,path,cal_id,2147483647)==0 && config.calibration[CA_CAL_WIDE].id==2147483647);
