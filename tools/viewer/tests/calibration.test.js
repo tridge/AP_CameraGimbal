@@ -57,7 +57,7 @@ test('a calibration file is validated', () => {
   assert.throws(() => parseCalibration({ schema: 'other' }), /calibration file/);
   assert.throws(() => parseCalibration(file({})), /no lenses/);
   assert.throws(
-    () => parseCalibration(file({ zoom: { ...zoom, trim_deg: { roll: 30, tilt: 0, pan: 0 } } })),
+    () => parseCalibration(file({ zoom: { ...zoom, trim_deg: { roll: 30.001, tilt: 0, pan: 0 } } })),
     /out of range/,
   );
   assert.throws(

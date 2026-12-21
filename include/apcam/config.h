@@ -221,8 +221,13 @@ struct ca_detect_config {
 
 enum ca_cal_lens { CA_CAL_WIDE, CA_CAL_ZOOM, CA_CAL_THERMAL, CA_CAL_NONE };
 
+struct ca_gimbal_mount {
+    int roll, pitch, yaw; // Base relative to aircraft, centidegrees
+};
+
 struct ca_lens_calibration {
-    int roll, tilt, pan, focal, id;
+    int roll, tilt, pan; // centidegrees, matching recorded trim_cd and lens IDs
+    int focal, id;
 };
 
 /* [upload] what and after_upload. The numbers match camera_app/uploader.h. */
@@ -258,6 +263,7 @@ struct ca_optical_flow_config {
 
 struct ca_config {
     struct ca_lens_calibration calibration[CA_CAL_NONE];
+    struct ca_gimbal_mount gimbal_mount;
     struct ca_survey_config survey;
     struct ca_detect_config detect;
     struct ca_optical_flow_config optical_flow;
@@ -360,12 +366,13 @@ struct ca_config_option {
 };
 /* Metadata from the same table used to validate persistent parameter writes. */
 bool ca_config_param_is_bool(size_t index);
+bool ca_config_param_is_degrees(size_t index);
 size_t ca_config_param_options(size_t index, const struct ca_config_option **options,
                                 int *minimum, int *maximum);
 const char *ca_config_param_name(size_t index);
 int ca_config_calibration_id_index(size_t index);
 int ca_config_param_find(const char *name);
-int ca_config_param_get(const struct ca_config *config, size_t index);
+double ca_config_param_get(const struct ca_config *config, size_t index);
 int ca_config_param_save(struct ca_config *config, const char *path,
                           size_t index, double value);
 const char *ca_photo_scope_name(enum ca_photo_scope scope);

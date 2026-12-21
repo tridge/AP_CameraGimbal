@@ -189,6 +189,10 @@ enum string_id {
     S_H_THERMAL_GAIN,
     S_PARAMS_SURVEY,
     S_CAL_TAB,
+    S_CAL_MOUNT,
+    S_CAL_MOUNT_HELP,
+    S_CAL_PITCH,
+    S_CAL_YAW,
     S_CAL_ROLL,
     S_CAL_TILT,
     S_CAL_PAN,
@@ -1059,9 +1063,16 @@ static constexpr Translations translations = [] {
     result[S_P_THERMAL_GAIN] = {"Thermal gain", "热成像增益", "サーマルゲイン"};
     result[S_H_THERMAL_GAIN] = {"High gain gives the most sensitivity for ordinary scenes. Low gain covers hotter scenes with less sensitivity.", "高增益对普通场景灵敏度最高。低增益可覆盖更高温的场景，但灵敏度较低。", "高ゲインは通常のシーンで最も高感度です。低ゲインはより高温のシーンに対応しますが、感度は下がります。"};
     result[S_CAL_TAB] = {"Calibration", "标定", "較正"};
-    result[S_CAL_ROLL] = {"Roll (centidegrees)", "横滚（百分之一度）", "ロール（百分の一度）"};
-    result[S_CAL_TILT] = {"Tilt (centidegrees)", "俯仰（百分之一度）", "チルト（百分の一度）"};
-    result[S_CAL_PAN] = {"Pan (centidegrees)", "偏航（百分之一度）", "パン（百分の一度）"};
+    result[S_CAL_MOUNT] = {"Gimbal mount", "云台安装", "ジンバル取付"};
+    result[S_CAL_MOUNT_HELP] = {
+        "Fixed base relative to aircraft. Positive roll is right side down, pitch nose up, yaw nose right. Requires MAV_GMB_STATE.",
+        "云台底座相对飞机的角度。横滚正值为右侧向下，俯仰正值为抬头，偏航正值为向右。需启用 MAV_GMB_STATE。",
+        "機体に対する固定台座の角度。正のロールは右下がり、ピッチは機首上げ、ヨーは機首右向きです。MAV_GMB_STATE を有効にしてください。"};
+    result[S_CAL_PITCH] = {"Pitch (degrees)", "俯仰（度）", "ピッチ（度）"};
+    result[S_CAL_YAW] = {"Yaw (degrees)", "偏航（度）", "ヨー（度）"};
+    result[S_CAL_ROLL] = {"Roll (degrees)", "横滚（度）", "ロール（度）"};
+    result[S_CAL_TILT] = {"Tilt (degrees)", "俯仰（度）", "チルト（度）"};
+    result[S_CAL_PAN] = {"Pan (degrees)", "偏航（度）", "パン（度）"};
     result[S_CAL_FOCAL] = {"Focal scale × 10000", "焦距比例 × 10000", "焦点距離倍率 × 10000"};
     result[S_CAL_ID] = {"Calibration ID", "标定编号", "較正 ID"};
     result[S_CAL_WIDE] = {"Wide", "广角", "広角"};

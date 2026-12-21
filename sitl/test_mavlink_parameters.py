@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -237,7 +238,9 @@ def main():
     args = parser.parse_args()
     EXPECTED.update(f"CAL_{lens}_{field}" for lens in ("WZT" if args.backend == "mt11" else "W")
                     for field in ("ROLL", "TILT", "PAN", "FOCAL", "ID"))
-    if args.backend != "mt11":
+    if args.backend == "mt11":
+        EXPECTED.update({"CAL_G_ROLL", "CAL_G_PITCH", "CAL_G_YAW"})
+    else:
         EXPECTED.difference_update({"REC_CODEC", "OSD_THERMAL_FOV", "RAW_STREAM_FPS", "RAW_RECORD_FPS", "PROXY_VID3_PORT",
                                     "THERMAL_GAIN", "LIDAR_ENABLE"})
         EXPECTED.difference_update({name for name in EXPECTED if name.startswith("DET_")})
@@ -303,7 +306,9 @@ def main():
             while len(values) < len(EXPECTED):
                 message = receive(link, "PARAM_VALUE")
                 assert message.get_srcComponent() == CAMERA
-                assert message.param_count == len(EXPECTED) and message.param_type == M.MAV_PARAM_TYPE_INT32
+                angle = message.param_id.startswith("CAL_") and not message.param_id.endswith(("_ID", "_FOCAL"))
+                assert message.param_count == len(EXPECTED)
+                assert message.param_type == (M.MAV_PARAM_TYPE_REAL32 if angle else M.MAV_PARAM_TYPE_INT32)
                 assert re.fullmatch(r"[A-Z][A-Z0-9_]{0,15}", message.param_id)
                 values[message.param_id] = message
             assert set(values) == EXPECTED
@@ -319,10 +324,22 @@ def main():
                 msg = receive(link,'PARAM_EXT_VALUE',lambda m: m.param_id=='CAL_W_ID')
                 assert int.from_bytes(msg._param_value_raw[:4],'little')==cal_id
                 if cal_id:
-                    link.mav.param_ext_set_send(42,CAMERA,b'CAL_W_PAN',(1).to_bytes(4,'little'),
-                                                M.MAV_PARAM_EXT_TYPE_INT32)
+                    if args.backend == "mt11":
+                        assert values["CAL_G_PITCH"].param_value == 0
+                        assert write(link, "CAL_G_PITCH", -5.25) == -5.25
+                        assert write(link, "CAL_G_PITCH", -500) == -5.25
+                        assert "mount_pitch = -5.25" in config.read_text()
+                        assert write(link, "CAL_G_PITCH", 0) == 0
+                        assert read(link, "CAL_W_ID").param_value == float(2**31)  # rounded to float
+                    link.mav.param_ext_set_send(42, CAMERA, b'CAL_W_PAN', struct.pack('<f', 12.75),
+                                                M.MAV_PARAM_EXT_TYPE_REAL32)
                     msg = receive(link,'PARAM_EXT_VALUE',lambda m: m.param_id=='CAL_W_ID')
                     assert int.from_bytes(msg._param_value_raw[:4],'little')==0
+                    assert read(link, "CAL_W_PAN").param_value == 12.75
+                    assert write(link, "CAL_W_PAN", 30) == 30
+                    assert write(link, "CAL_W_PAN", 30.001) == 30
+                    assert write(link, "CAL_W_PAN", -30) == -30
+                    assert write(link, "CAL_W_PAN", -30.001) == -30
                     assert write(link, "CAL_W_PAN", 0)==0
             for name, value in values.items():
                 assert read(link, "", index=value.param_index).param_id == name

@@ -414,6 +414,12 @@ bool ca_config_param_is_bool(size_t index)
     return field && field->kind == APC_Config::Kind::Bool;
 }
 
+bool ca_config_param_is_degrees(size_t index)
+{
+    const auto *field = param_field(index);
+    return field && field->kind == APC_Config::Kind::Degrees;
+}
+
 size_t ca_config_param_options(size_t index, const struct ca_config_option **options,
                                 int *minimum, int *maximum)
 {
@@ -424,7 +430,7 @@ size_t ca_config_param_options(size_t index, const struct ca_config_option **opt
     return field ? field->option_count : 0;
 }
 
-int ca_config_param_get(const struct ca_config *config, size_t index)
+double ca_config_param_get(const struct ca_config *config, size_t index)
 {
     const APC_Config::Field *field = param_field(index);
     if (field == NULL) return 0;
@@ -441,7 +447,7 @@ int ca_config_param_get(const struct ca_config *config, size_t index)
     }
     int value;
     memcpy(&value, source, sizeof(value));
-    return value;
+    return field->kind == APC_Config::Kind::Degrees ? value / 100.0 : value;
 }
 
 static const APC_Config::Field *calibration_id_field(const APC_Config::Field &field)
@@ -560,6 +566,30 @@ done: {
     }
 }
 
+// Use the same range checks and canonical INI representation for live and saved writes.
+static const char *parameter_text(const APC_Config::Field &field, double value, char (&number)[32])
+{
+    if (!isfinite(value)) return nullptr;
+    if (field.kind == APC_Config::Kind::Degrees) {
+        // Reject out-of-range values before rounding to the recording precision.
+        if (value < field.minimum || value > field.maximum) return nullptr;
+        snprintf(number, sizeof(number), "%.2f", std::round(value * 100) / 100);
+        return number;
+    }
+    if (value < INT32_MIN || value > INT32_MAX || value != trunc(value)) return nullptr;
+    const int selected = (int)value;
+    if (field.kind == APC_Config::Kind::Enum) {
+        for (size_t i = 0; i < field.option_count; i++) {
+            if (field.options[i].value == selected) return field.options[i].name;
+        }
+        return nullptr;
+    }
+    if (field.kind == APC_Config::Kind::Bool)
+        return selected == 0 ? "false" : selected == 1 ? "true" : nullptr;
+    snprintf(number, sizeof(number), "%d", selected);
+    return number;
+}
+
 int ca_config_param_save(struct ca_config *config, const char *path,
                           size_t index, double value)
 {
@@ -567,34 +597,20 @@ int ca_config_param_save(struct ca_config *config, const char *path,
 #ifdef CAMERA_APP_ZT30_DEV
     if (field && !APC_ZT30_Config::editable(*field)) { errno = ENOTSUP; return -1; }
 #endif
-    char number[32];
-    const char *text = number;
-    char error[160];
+    char number[32], error[160];
+    const char *text = field ? parameter_text(*field, value, number) : nullptr;
+    if (!text) { errno = EINVAL; return -1; }
     struct ca_config updated;
-    if (field == NULL || !isfinite(value) || value < INT32_MIN ||
-        value > INT32_MAX || value != trunc(value)) {
-        errno = EINVAL;
-        return -1;
-    }
-    int selected = (int)value;
-    snprintf(number, sizeof(number), "%d", selected);
-    if (field->kind == APC_Config::Kind::Enum) {
-        text = NULL;
-        for (size_t i = 0; i < field->option_count; i++) {
-            if (field->options[i].value == selected) text = field->options[i].name;
-        }
-    } else if (field->kind == APC_Config::Kind::Bool) {
-        text = selected == 0 ? "false" : selected == 1 ? "true" : NULL;
-    }
     ca_config_defaults(&updated);
     if (ca_config_load(&updated, path, error, sizeof(error)) < 0 && errno != ENOENT) {
         return -1;
     }
-    const auto *clear_id = selected != ca_config_param_get(&updated, index) ? calibration_id_field(*field) : nullptr;
-    if (text == NULL || !APC_Config::assign(updated, *field, text) || !APC_Config::support_valid(&updated.support)) {
+    const double previous = ca_config_param_get(&updated, index);
+    if (!APC_Config::assign(updated, *field, text) || !APC_Config::support_valid(&updated.support)) {
         errno = EINVAL;
         return -1;
     }
+    const auto *clear_id = previous != ca_config_param_get(&updated, index) ? calibration_id_field(*field) : nullptr;
     if (clear_id) APC_Config::assign(updated, *clear_id, "0");
     if (save_field(path, field, text, clear_id) < 0) return -1;
     *config = updated;
@@ -638,30 +654,16 @@ int ca_config_param_assign(struct ca_config *config, size_t index, double value)
 #ifdef CAMERA_APP_ZT30_DEV
     if (field && !APC_ZT30_Config::editable(*field)) { errno = ENOTSUP; return -1; }
 #endif
-    if (!field || !isfinite(value) || value < INT32_MIN || value > INT32_MAX || value != trunc(value)) {
-        errno = EINVAL;
-        return -1;
-    }
-    int selected = (int)value;
     char number[32];
-    snprintf(number, sizeof(number), "%d", selected);
-    const char *text = number;
-    if (field->kind == APC_Config::Kind::Enum) {
-        text = NULL;
-        for (size_t i = 0; i < field->option_count; i++) {
-            if (field->options[i].value == selected) text = field->options[i].name;
-        }
-    } else if (field->kind == APC_Config::Kind::Bool) {
-        text = selected == 0 ? "false" : selected == 1 ? "true" : NULL;
-    }
+    const char *text = field ? parameter_text(*field, value, number) : nullptr;
     struct ca_config updated = *config;
-    if (selected != ca_config_param_get(config, index)) {
-        const auto *id = calibration_id_field(*field);
-        if (id) APC_Config::assign(updated, *id, "0");
-    }
     if (!text || !APC_Config::assign(updated, *field, text) || !APC_Config::support_valid(&updated.support)) {
         errno = EINVAL;
         return -1;
+    }
+    if (ca_config_param_get(&updated, index) != ca_config_param_get(config, index)) {
+        const auto *id = calibration_id_field(*field);
+        if (id) APC_Config::assign(updated, *id, "0");
     }
     *config = updated;
     return 0;

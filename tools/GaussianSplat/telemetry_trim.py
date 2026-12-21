@@ -664,8 +664,8 @@ def estimate(fit, test, extra, args):
     if abs(focal['interior_scale'] / focal['edge_scale'] - 1) > 0.005:
         reasons.append('edge and interior focal scales differ by more than 0.5%')
     # the camera's CAL_* limits; the importers reject anything outside them
-    if any(abs(v) > 10 for v in values.values()):
-        reasons.append('trim outside +/-10 degrees')
+    if any(abs(v) > 30 for v in values.values()):
+        reasons.append('trim outside +/-30 degrees')
     if not 0.9 <= focal['edge_scale'] <= 1.1:
         reasons.append('focal scale outside 0.9-1.1')
     return dict(

@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,7 @@ public:
         String,
         Enum,
         Int,
+        Degrees, // Decimal degrees on input and output, integer centidegrees internally.
         Bool,
         Uint,
     };
@@ -272,12 +274,17 @@ private:
         {"detect", "log", Kind::Bool, offsetof(ca_config, detect.log), sizeof(bool), NULL, 0, 0, 0, "DET_LOG"},
 #endif
 
-#define CAL_FIELD(K, L, I, F, N, LO, HI) {"calibration", #L "_" #F, Kind::Int, offsetof(ca_config, calibration[I].F), sizeof(int), NULL, 0, LO, HI, "CAL_" #K "_" #N},
-#define CAL_LENS(K, L, I) CAL_FIELD(K,L,I,roll,ROLL,-1000,1000) CAL_FIELD(K,L,I,tilt,TILT,-1000,1000) \
-        CAL_FIELD(K,L,I,pan,PAN,-1000,1000) CAL_FIELD(K,L,I,focal,FOCAL,9000,11000) CAL_FIELD(K,L,I,id,ID,0,2147483647)
+#define CAL_FIELD(K, L, I, F, N, TYPE, LO, HI) {"calibration", #L "_" #F, Kind::TYPE, offsetof(ca_config, calibration[I].F), sizeof(int), NULL, 0, LO, HI, "CAL_" #K "_" #N},
+#define CAL_LENS(K, L, I) CAL_FIELD(K,L,I,roll,ROLL,Degrees,-30,30) CAL_FIELD(K,L,I,tilt,TILT,Degrees,-30,30) \
+        CAL_FIELD(K,L,I,pan,PAN,Degrees,-30,30) CAL_FIELD(K,L,I,focal,FOCAL,Int,9000,11000) CAL_FIELD(K,L,I,id,ID,Int,0,2147483647)
         APCAM_CAL_LENSES(CAL_LENS)
 #undef CAL_LENS
 #undef CAL_FIELD
+#if APCAM_TARGET == APCAM_TARGET_MT11
+        {"calibration", "mount_roll", Kind::Degrees, offsetof(ca_config, gimbal_mount.roll), sizeof(int), NULL, 0, -30, 30, "CAL_G_ROLL"},
+        {"calibration", "mount_pitch", Kind::Degrees, offsetof(ca_config, gimbal_mount.pitch), sizeof(int), NULL, 0, -30, 30, "CAL_G_PITCH"},
+        {"calibration", "mount_yaw", Kind::Degrees, offsetof(ca_config, gimbal_mount.yaw), sizeof(int), NULL, 0, -30, 30, "CAL_G_YAW"},
+#endif
         {"logging", "disarmed", Kind::Bool, offsetof(struct ca_config, log_disarmed),
          sizeof(((struct ca_config *)0)->log_disarmed), NULL, 0U, 0, 0, "LOG_DISARMED"},
 #if APCAM_HAVE_LIDAR
@@ -652,6 +659,16 @@ private:
                     return 0;
                 }
             }
+        }
+        if (field->kind == Kind::Degrees && field->size == sizeof(int)) {
+            char *end = nullptr;
+            errno = 0;
+            const double degrees = strtod(value, &end);
+            if (errno || end == value || *end || !std::isfinite(degrees) ||
+                degrees < field->minimum || degrees > field->maximum) return -1;
+            const int cd = std::lround(degrees * 100);
+            memcpy(destination, &cd, sizeof(cd));
+            return 0;
         }
         if (field->kind == Kind::Int && field->size == sizeof(int)) {
             char *end = NULL;

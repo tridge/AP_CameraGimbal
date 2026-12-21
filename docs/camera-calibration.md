@@ -1,9 +1,11 @@
-# Camera calibration: attitude trim and field of view
+# Camera calibration, gimbal mounting and field of view
 
 The pose a camera attaches to its images comes from the gimbal's own angle feedback and the
-nominal field of view of the lens. A small constant error in either, such as a mounting
-offset, moves every ground projection made from that camera. A calibration is a per-lens
-correction for both:
+nominal field of view of the lens. On the MT11, first account for the angle between the
+aircraft and the fixed gimbal base. A pitch error here can appear as opposite roll errors
+when looking left and right. A single lens trim cannot cancel both.
+
+Each lens also has two independent corrections.
 
 - a **trim**: a constant rotation between where the camera reports it is looking and where it
   really looks;
@@ -12,7 +14,48 @@ correction for both:
 The values are measured from a flight by structure from motion, written to a JSON file, loaded
 on the camera's web page and stored on the camera. The default is no correction.
 
-## What a calibration is, exactly
+## Angle units
+
+Enter mount and lens angles in **degrees** on the web page, in the INI file and over
+MAVLink (`REAL32`). Each angle must be between −30° and +30° inclusive. The camera checks
+the range before rounding to 0.01°. Focal scale and calibration IDs keep their existing units.
+
+If you used an earlier build, divide any centidegree angles in INI or MAVLink parameter
+files by 100 before loading them. For example, change `mount_pitch = -500` to
+`mount_pitch = -5`. The camera rejects −500, but a small old value such as 20 would
+be read as 20°. Calibration JSON files already use degrees and need no conversion.
+Recordings still use integer centidegrees in `optics.trim_cd` so lens checksums and
+tools that read existing flights remain compatible.
+
+## MT11 gimbal mount
+
+Measure the fixed base relative to the frame in which ArduPilot reports attitude, including
+any AHRS alignment. Use forward, right, down axes. Positive roll means right side down,
+positive pitch means nose up and positive yaw means nose right. Leave `MOUNT_ORIENT`
+at the setting appropriate to the installation.
+
+| MAVLink parameter | Key in `[calibration]` | Units and range |
+| --- | --- | --- |
+| `CAL_G_ROLL` | `mount_roll` | degrees, −30 to +30 |
+| `CAL_G_PITCH` | `mount_pitch` | degrees, −30 to +30 |
+| `CAL_G_YAW` | `mount_yaw` | degrees, −30 to +30 |
+
+All three default to zero and apply to the whole gimbal. With `MAV_GMB_STATE=1`, the camera
+sends the fixed base attitude to the controller in SIYI `0x22`. For mount angles in radians,
+`B = Rz(yaw) Ry(pitch) Rx(roll)` maps base axes to aircraft axes. The outgoing attitude is
+`R_NED_from_aircraft B` and the body rates are `Bᵀ ω_aircraft`. The camera leaves ArduPilot
+telemetry, position, NED velocity and packets from external SIYI clients unchanged.
+The effect on images comes through the controller's estimate. Never apply the same
+correction again to its output or as a lens trim. The frame's `optics` field describes
+lens corrections only.
+
+In **Parameters → Calibration**, load [the −5° pitch example](mt11-mount-minus5.json)
+and press **Save** to try a base pitched five degrees nose down. This sets roll and yaw
+to zero and pitch to −5°, leaving every lens untouched. Confirm the angle on the airframe
+and check the horizon looking both left and right before flight. **Clear Gimbal mount**
+followed by **Save** restores the zero defaults.
+
+## Lens trim and focal scale
 
 Trim is three angles, roll, tilt and pan, in the camera's own axes: forward along the view
 axis, right in the image, down in the image. They form a rotation vector applied on the right
@@ -71,6 +114,13 @@ them.
       }
     }
 
+MT11 files may include a top-level `"mount_deg": {"roll": 0, "pitch": -5, "yaw": 0}`.
+Supply all three angles in degrees within ±30°. The browser rounds to 0.01°.
+Use an empty `"lenses": {}` for a mount-only file. Omitting `mount_deg` preserves the current
+mount, so existing lens fits can be loaded independently. MT11 downloads include both
+the mount and the lenses. The file's `axes` string describes lens trim only.
+`telemetry_trim.py` estimates lens corrections and does not fit the base angles.
+
 Lenses are `wide`, `zoom` and `thermal`. A camera with one fixed RGB lens uses `wide`; the
 ZR10, whose one lens zooms, uses `zoom`. Each lens `id` is a checksum of the values the camera
 stores for that lens, so a lens whose numbers were edited by hand is refused. The file also
@@ -93,7 +143,7 @@ The values are ordinary parameters, one set per lens (`W` wide, `Z` zoom, `T` th
 
 | Parameter | Meaning |
 | --- | --- |
-| `CAL_x_ROLL`, `CAL_x_TILT`, `CAL_x_PAN` | trim in centidegrees, −1000 to 1000 |
+| `CAL_x_ROLL`, `CAL_x_TILT`, `CAL_x_PAN` | trim in degrees, −30 to +30 |
 | `CAL_x_FOCAL` | focal scale × 10000, 9000 to 11000; 10000 is no change |
 | `CAL_x_ID` | checksum of the calibration the values came from; 0 if none or edited by hand |
 
@@ -107,7 +157,7 @@ again to restore the exact ID.
 A calibration belongs to one camera on one airframe. Remounting the camera, or changing the
 gimbal, calls for a new one.
 
-## What the camera corrects
+## Where the camera applies lens corrections
 
 With a calibration stored, the pose and field of view the camera attaches to imagery are
 corrected for the lens that took the image:
@@ -156,7 +206,10 @@ Raspberry Pi and CADDX build), a trim can only correct mounting.
 - A file converted by a tool that replaces the pose from another source can keep an `applied`
   mark that no longer describes its pose.
 
-## Trying a calibration on an old recording
+## Trying a lens calibration on an old recording
+
+The viewer applies only lens corrections. It cannot rerun the controller's estimator with
+different mount angles on a recording.
 
 The video viewer (`tools/viewer`) loads a calibration file in Settings and applies it to its
 projections of a recording, so a calibration can be checked against the map before it goes on

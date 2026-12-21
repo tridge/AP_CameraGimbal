@@ -1,0 +1,19 @@
+{
+  "schema": "apcg.calibration.v1",
+  "id": 1689412952,
+  "semantics": "total",
+  "axes": "forward-right-down; R_true = R_reported * exp([roll,tilt,pan]); hfov spans full active image edges",
+  "created_utc": "2026-12-21T20:21:00Z",
+  "tool": {
+    "name": "mount-example",
+    "version": "1"
+  },
+  "camera_model": "MT11",
+  "camera_id": null,
+  "lenses": {},
+  "mount_deg": {
+    "roll": 0,
+    "pitch": -5,
+    "yaw": 0
+  }
+}

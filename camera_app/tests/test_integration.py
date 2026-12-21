@@ -115,7 +115,7 @@ class SiyiStream:
             self.buffer.extend(self.sock.recv(4096))
 
 
-def check_vehicle_state(master, client, mav_port):
+def check_vehicle_state(master, client, mav_port, config):
     """MAVLink vehicle state reaches the gimbal controller as SIYI 0x22 and 0x3e."""
     from test_mavlink_integration import mavutil
 
@@ -129,10 +129,10 @@ def check_vehicle_state(master, client, mav_port):
         connection.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_QUADROTOR,
                                       mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, 3)
 
-    def state_frames(boot_ms, timeout=0.5, **coords):
+    def state_frames(boot_ms, timeout=0.5, angles=(0.1, -0.2, 1.5), **coords):
         heartbeat(link)
         send_position(boot_ms, **coords)
-        link.mav.attitude_send(boot_ms, 0.1, -0.2, 1.5, 0.01, 0.02, 0.03)
+        link.mav.attitude_send(boot_ms, *angles, 0.01, 0.02, 0.03)
         return read_state(timeout)
 
     def read_state(timeout):
@@ -187,6 +187,37 @@ def check_vehicle_state(master, client, mav_port):
         assert link.recv_match(type="PARAM_VALUE", blocking=True, timeout=2).param_value == 1
         assert set(state_frames(5700)) == {0x22, 0x3E}
         check_interval(100000)
+
+        # A web save should take effect without restart. On a level aircraft a
+        # nose-down base should supply negative pitch, with no roll or yaw.
+        with open(config, "a", encoding="ascii") as ini:
+            ini.write("\n[calibration]\nmount_pitch = -5.0\n")
+        # PARAM_VALUE reads the file immediately. Wait for the live feed to change.
+        boot_ms = 5700
+        deadline = time.monotonic() + 2
+        while True:
+            boot_ms += 50
+            level = state_frames(boot_ms, angles=(0, 0, 0))
+            attitude = struct.unpack("<I6f", level[0x22])
+            if attitude[2] != 0:
+                break
+            assert time.monotonic() < deadline, "mount was not reloaded"
+        assert attitude[1] == attitude[3] == 0 and abs(attitude[2] - math.radians(-5)) < 1e-6, attitude
+
+        # Non-commuting rotations. Reference: scipy Rotation.from_euler('xyz', aircraft)
+        # * Rotation.from_euler('xyz', [1.23, -5, 2.75], degrees=True), inverse mount for rates.
+        for name, value in [(b"CAL_G_ROLL", 1.23), (b"CAL_G_YAW", 2.75)]:
+            link.mav.param_set_send(1, 100, name, value, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+            reply = link.recv_match(type="PARAM_VALUE", blocking=True, timeout=2)
+            assert reply.param_id == name.decode() and abs(reply.param_value - value) < 1e-6, reply
+        mounted = state_frames(boot_ms + 50)
+        attitude = struct.unpack("<I6f", mounted[0x22])
+        expected = (0.11368074, -0.29146275, 1.54057777, 0.01352106, 0.02011374, 0.02850646)
+        assert all(abs(a - b) < 1e-6 for a, b in zip(attitude[1:], expected)), attitude
+        assert mounted[0x3E][4:] == found[0x3E][4:]
+        # later times follow on from the reload wait
+        t0 = boot_ms + 50
+
         # Primary attitude with no fresh ATTITUDE: body rates of a steady turn at the yaw rate.
         time.sleep(0.4)
         read_frames(master, 20, timeout=0.1)
@@ -197,29 +228,30 @@ def check_vehicle_state(master, client, mav_port):
                 0, 0, boot_ms * 1000, [math.cos(roll / 2), math.sin(roll / 2), 0, 0],
                 0, 0, 0, 0, 0, 0.2, status, 0, measured)
 
-        primary(6500, 0, 0.2)
-        send_position(6500)
+        primary(t0 + 750, 0, 0.2)
+        send_position(t0 + 750)
         frames = read_state(0.2)
         assert set(frames) == {0x22}, frames
         attitude = struct.unpack("<I6f", frames[0x22])
-        expected = (roll, 0, 0, 0, 0.2 * math.sin(roll), 0.2 * math.cos(roll))
+        # Same mount, with a 0.2 rad/s rotation about earth down expressed in base axes.
+        expected = (0.52355552, -0.09956519, 0.00016065, 0.01988015, 0.09949729, 0.17235158)
         assert all(abs(a - b) < 1e-5 for a, b in zip(attitude[1:], expected)), attitude
 
         # Recovery needs a new position. A trimmed zero yaw rate beats the command.
         good = (mavutil.mavlink.ESTIMATOR_ATTITUDE | mavutil.mavlink.ESTIMATOR_VELOCITY_HORIZ
                 | mavutil.mavlink.ESTIMATOR_POS_HORIZ_ABS)
-        primary(6800, good)
+        primary(t0 + 1050, good)
         frames = read_state(0.2)
         assert set(frames) == {0x22}, frames
         assert struct.unpack("<I6f", frames[0x22])[4:] == (0, 0, 0)
-        send_position(7100)
-        primary(7100, good)
+        send_position(t0 + 1350)
+        primary(t0 + 1350, good)
         assert set(read_state(0.5)) == {0x22, 0x3E}
 
         # ATTITUDE and a new position can take over after a bad primary stream stops.
-        primary(7400, 0)
+        primary(t0 + 1650, 0)
         assert set(read_state(0.4)) == {0x22}
-        assert set(state_frames(8000, lon=0)) == {0x22, 0x3E}
+        assert set(state_frames(t0 + 2250, lon=0)) == {0x22, 0x3E}
 
         # The controller's replies to the app's own packets are not passed to a SIYI
         # client; one that feeds the state itself gets them.
@@ -241,7 +273,7 @@ def check_vehicle_state(master, client, mav_port):
         # A relay reply is not input from the external UART.
         fed = siyi(1, 71, 0x22, bytes(28))
         os.write(master, private(0x0a, 71, 0x2e, 0x34, 0x3f, fed))
-        assert set(state_frames(8500)) == {0x22, 0x3E}
+        assert set(state_frames(t0 + 2750)) == {0x22, 0x3E}
         # Take over while the app's 0x22 is still in flight.
         client.send(fed)
         deadline = time.monotonic() + 2
@@ -250,7 +282,7 @@ def check_vehicle_state(master, client, mav_port):
         assert reply_reaches_client(72)  # outstanding app ACK
         assert reply_reaches_client(73)  # client ACK
         read_frames(master, 20, timeout=0.1)
-        assert not state_frames(9000, timeout=0.3)  # the client owns the feed
+        assert not state_frames(t0 + 3250, timeout=0.3)  # the client owns the feed
     finally:
         link.close()
 
@@ -632,7 +664,7 @@ def main():
             tunneled = read_frames(master, 1)
             assert len(tunneled) == 1 and tunneled[0][12:-2] == unknown
             check_lidar_telemetry(master, client, mav_port, record)
-            check_vehicle_state(master, client, mav_port)
+            check_vehicle_state(master, client, mav_port, config)
             client.close()
         finally:
             blocker.close()

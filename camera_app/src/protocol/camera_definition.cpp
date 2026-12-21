@@ -125,11 +125,16 @@ static const struct ca_camera_parameter parameters[] = {
 #if APCAM_HAVE_SIYI
     CONFIG("MAV_GMB_STATE", "Vehicle state to gimbal"),
 #endif
-#define CAL_LENS(K, L, I) CONFIG("CAL_" #K "_ROLL", #L " roll (centidegrees)"), \
-    CONFIG("CAL_" #K "_TILT", #L " tilt (centidegrees)"), CONFIG("CAL_" #K "_PAN", #L " pan (centidegrees)"), \
+#define CAL_LENS(K, L, I) CONFIG("CAL_" #K "_ROLL", #L " roll (degrees)"), \
+    CONFIG("CAL_" #K "_TILT", #L " tilt (degrees)"), CONFIG("CAL_" #K "_PAN", #L " pan (degrees)"), \
     CONFIG("CAL_" #K "_FOCAL", #L " focal scale (x10000)"), CONFIG("CAL_" #K "_ID", #L " calibration ID"),
     APCAM_CAL_LENSES(CAL_LENS)
 #undef CAL_LENS
+#if APCAM_TARGET == APCAM_TARGET_MT11
+    CONFIG("CAL_G_ROLL", "Gimbal mount roll (degrees)"),
+    CONFIG("CAL_G_PITCH", "Gimbal mount pitch (degrees)"),
+    CONFIG("CAL_G_YAW", "Gimbal mount yaw (degrees)"),
+#endif
     CONFIG("TRACK_METHOD", "Location tracking control method"),
     CONFIG("LOG_DISARMED", "Log when disarmed"),
 #if APCAM_HAVE_LIDAR
@@ -191,6 +196,7 @@ bool ca_camera_param_info(size_t index, struct ca_camera_parameter *parameter)
         parameter->config_index = ca_config_param_find(name);
         if (parameter->config_index < 0) return false;
         if (ca_config_param_is_bool((size_t)parameter->config_index)) parameter->type = 1;
+        else if (ca_config_param_is_degrees((size_t)parameter->config_index)) parameter->type = 9;
         int minimum, maximum;
         parameter->option_count = ca_config_param_options((size_t)parameter->config_index,
             &parameter->options, &minimum, &maximum);
@@ -248,7 +254,8 @@ char *ca_camera_definition(size_t *length)
             fprintf(out, " min=\"%.9g\" max=\"%.10g\"", (double)p.minimum, (double)p.maximum);
             if (p.operation == CA_CAMERA_ZOOM || p.operation == CA_CAMERA_OPTICAL_ZOOM)
                 fputs(" step=\"0.1\"", out);
-            else if (p.type != 9) fputs(" step=\"1\"", out);
+            else if (p.type == 9) fputs(" step=\"0.01\"", out);
+            else fputs(" step=\"1\"", out);
         }
         fputs(">\n      <description>", out);
         xml_text(out, p.description);

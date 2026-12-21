@@ -197,7 +197,7 @@ class ApplyTrim(unittest.TestCase):
             apply_trim.apply(self.doc(), cal, 'thermal')
 
     def test_malformed_calibration(self):
-        for change in (dict(focal_scale=1.10004), dict(focal_scale=0.89999), dict(trim_deg=dict(roll=10.004, tilt=0, pan=0)),
+        for change in (dict(focal_scale=1.10004), dict(focal_scale=0.89999), dict(trim_deg=dict(roll=30.004, tilt=0, pan=0)),
                        dict(image=dict(width=320)),
                        dict(focal_scale=None), dict(focal_scale=float('inf')), dict(trim_deg=dict(roll=1)),
                        dict(trim_deg=dict(roll='x', tilt=0, pan=0))):

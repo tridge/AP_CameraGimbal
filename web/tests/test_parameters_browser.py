@@ -38,11 +38,17 @@ CHECKS = r"""
     let exported;
     URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
     HTMLAnchorElement.prototype.click = () => {};
-    field('cal_zoom_pan').value = -105;
+    const mount = () => ['roll','pitch','yaw'].map(k => +field('cal_mount_'+k).value).join(',');
+    assert(mount() === '0,-5,0','saved mount');
+    field('cal_mount_roll').value = 1.23;
+    field('cal_mount_yaw').value = -0.45;
+    field('cal_zoom_pan').value = -1.05;
     click('cal-download');
     const doc = JSON.parse(await exported.text());
     assert(doc.tool.name === 'camera-export' && doc.lenses.zoom.trim_deg.pan === -1.05 &&
       doc.lenses.zoom.id === 177067473, 'export values');
+    assert(doc.mount_deg.roll === 1.23 && doc.mount_deg.pitch === -5 && doc.mount_deg.yaw === -0.45,
+           'export mount in degrees');
     const load = async obj => {
       const file = new File(['test'],'calibration.json');
       file.text = async () => JSON.stringify(obj);
@@ -52,6 +58,8 @@ CHECKS = r"""
     };
     document.querySelector('.cal-clear[data-lens=zoom]').click();
     assert(field('cal_zoom_pan').value === '0' && field('cal_zoom_id').value === '0','clear');
+    click('cal-clear-mount');
+    assert(mount() === '0,0,0','clear mount');
     doc.lenses.zoom.evidence = {holdout:{ground_m:Object.fromEntries(['centre','corners'].map(k =>
       [k,{before:{median:6.25,p90:12.5},after:{median:3.25,p90:7.5}}]))}};
     await load(doc);
@@ -60,17 +68,34 @@ CHECKS = r"""
     await load({...doc,lenses:{...doc.lenses,zoom:{...doc.lenses.zoom,evidence:{holdout:{ground_m:{
       centre:doc.lenses.zoom.evidence.holdout.ground_m.centre,corners:{before:none,after:none}}}}}}});
     assert(document.getElementById('cal-report').textContent.includes('corners —'),'corners without ground hits');
-    assert(+field('cal_zoom_id').value === doc.lenses.zoom.id && +field('cal_zoom_pan').value === -105,'round trip');
-    field('cal_zoom_pan').value = 50;
+    assert(+field('cal_zoom_id').value === doc.lenses.zoom.id && +field('cal_zoom_pan').value === -1.05,'round trip');
+    assert(mount() === '1.23,-5,-0.45','combined round trip');
+    click('cal-clear-mount');
+    const {mount_deg, ...legacy} = doc;
+    await load(legacy);
+    assert(mount() === '0,0,0','lens-only file changed mount');
+    await load({...doc,lenses:{},mount_deg:{roll:-30,pitch:0,yaw:30}});
+    assert(mount() === '-30,0,30','mount limits');
+    await load(MOUNT_EXAMPLE);
+    assert(mount() === '0,-5,0' && +field('cal_zoom_id').value === doc.lenses.zoom.id,'mount example');
+    await load({...doc,lenses:{},mount_deg:{roll:-0.125,pitch:-5,yaw:0}});
+    assert(mount() === '-0.13,-5,0' && +field('cal_zoom_id').value === doc.lenses.zoom.id,
+           'mount-only load or rounding');
+    field('cal_zoom_pan').value = 15.25;
     field('cal_zoom_pan').dispatchEvent(new Event('input',{bubbles:true}));
     assert(+field('cal_zoom_id').value === 0,'manual ID');
-    for (const bad of [{...doc,camera_model:'wrong'}, {...doc,lenses:{...doc.lenses,thermal:{...doc.lenses.thermal,id:0}}},
+    for (const bad of [{...doc,mount_deg:{...mount_deg,pitch:-30.001}}, {...doc,mount_deg:null},
+                       {...doc,mount_deg:{roll:0,yaw:0}}, {...doc,mount_deg:{...mount_deg,roll:'1'}},
+                       {...doc,camera_model:'wrong'}, {...doc,lenses:{...doc.lenses,thermal:{...doc.lenses.thermal,id:0}}},
                        {...doc,lenses:{...doc.lenses,thermal:{...doc.lenses.thermal,nominal_hfov_deg:4}}}]) {
       await load(bad);
-      assert(+field('cal_zoom_pan').value === 50 && document.getElementById('cal-report').textContent.includes('Invalid'),
+      assert(mount() === '-0.13,-5,0' && +field('cal_zoom_pan').value === 15.25 &&
+             document.getElementById('cal-report').textContent.includes('Invalid'),
              'invalid file changed a lens');
     }
     document.querySelector('.cal-clear[data-lens=zoom]').click();
+    click('cal-clear-mount');
+    field('cal_mount_pitch').value = original.cal_mount_pitch;
     switchTo('detection');
     const gap = field('detect_gap'), degrees = document.getElementById('detect-gap-degrees');
     assert(degrees.textContent === '= ' + (Number(gap.value) * 0.25).toFixed(2) + ' °C', 'saved gap in degrees');
@@ -245,8 +270,10 @@ def check_parameters_browser(page, script):
         # Use the actual server-rendered form and translated validation script,
         # but remove unrelated network scripts and never submit to the camera.
         document = re.sub(r'<script\b[^>]*>.*?</script>', '', page.decode(), flags=re.S)
+        example = (Path(__file__).resolve().parents[2] / 'docs/mt11-mount-minus5.json').read_text()
+        checks = CHECKS.replace('MOUNT_EXAMPLE', example)
         document = document.replace('</body>', '<script>' + script.decode() +
-                                    '</script><script>' + CHECKS + '</script></body>')
+                                    '</script><script>' + checks + '</script></body>')
         fixture = root / 'form.html'
         fixture.write_text(document)
         run = subprocess.run([browser, '--headless', '--no-sandbox', '--disable-gpu',

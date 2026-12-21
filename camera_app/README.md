@@ -316,6 +316,12 @@ that opcode. MT11 assigns its own reply sequences, so a client taking over
 Native ZT30 rejects both opcodes from SIYI clients and ignores the external
 UART relay.
 
+On MT11 the [gimbal mount angles](../docs/camera-calibration.md#mt11-gimbal-mount)
+rotate the attitude and body rates in the camera's outgoing `0x22` into the fixed
+gimbal base frame. A base pitched 5° nose down relative to the reported aircraft
+attitude takes `CAL_G_PITCH=-5`. The Calibration tab accepts these angles alone or
+together with the per-lens trims.
+
 Vehicle boot timestamps are mapped into the camera's monotonic clock using the
 minimum-delay estimator from ArduPilot `AP_RTC/JitterCorrection`. Separate
 estimators for `AUTOPILOT_STATE_FOR_GIMBAL_DEVICE`, fallback `ATTITUDE`, and
@@ -710,7 +716,8 @@ The configured camera component exposes all numeric camera-app settings through
 `PARAM_REQUEST_LIST`, `PARAM_REQUEST_READ` (by name or index), and `PARAM_SET`.
 Requests may target that camera component or component 0 (all); the gimbal component
 uses the same configuration and does not publish a duplicate parameter table.
-Names are uppercase and at most 16 characters. Values use `MAV_PARAM_TYPE_INT32`
+Names are uppercase and at most 16 characters. The calibration angles use
+`MAV_PARAM_TYPE_REAL32` in degrees. Other numeric settings use `MAV_PARAM_TYPE_INT32`
 with C-cast encoding, advertised in `AUTOPILOT_VERSION.capabilities`. Use binary INT32 `PARAM_EXT`, the web UI or the INI for calibration IDs of 2²⁴ or more, which a float cannot carry exactly. Booleans use 0/1;
 enums use the numeric choices below. String settings, including
 `general.timezone` and SupportProxy names and credentials, are available only
@@ -748,7 +755,8 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `IMG_SHUTTER` | `image.shutter` | 0 auto; 1–8: 1/30, 1/50, 1/100, 1/250, 1/500, 1/750, 1/1000, 1/2000 s |
 | `IMG_METERING` | `image.metering` | 0 average, 1 center, 2 spot |
 | `IMG_WHITE_BAL` | `image.white_balance` | 0 auto, 1 daylight, 2 cloudy, 3 fluorescent, 4 incandescent |
-| `CAL_x_ROLL`, `CAL_x_TILT`, `CAL_x_PAN` | `calibration.<lens>_roll`, `_tilt`, `_pan` | −1000…1000 centidegrees, default 0 |
+| `CAL_G_ROLL`, `CAL_G_PITCH`, `CAL_G_YAW` | `calibration.mount_roll`, `mount_pitch`, `mount_yaw` | MT11 gimbal base relative to aircraft, −30° to +30° in 0.01° steps, default 0 |
+| `CAL_x_ROLL`, `CAL_x_TILT`, `CAL_x_PAN` | `calibration.<lens>_roll`, `_tilt`, `_pan` | −30° to +30° in 0.01° steps, default 0 |
 | `CAL_x_FOCAL` | `calibration.<lens>_focal` | 9000…11000, default 10000 (unit focal scale) |
 | `CAL_x_ID` | `calibration.<lens>_id` | 0…2147483647, default 0 (none or hand edited); MAVLink changes to trim or focal clear the ID, including parameter-file restores. The web form clears it with JavaScript. Submitting without JavaScript preserves the submitted ID |
 

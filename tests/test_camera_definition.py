@@ -22,9 +22,11 @@ class Definitions(unittest.TestCase):
                 root = ET.parse(ROOT / 'build/camera-definitions' / (target + '.xml')).getroot()
                 params = {p.get('name') for p in root.findall('parameters/parameter')}
                 lenses = 'WZT' if target in ('mt11', 'zt30') else 'Z' if target == 'zr10' else 'W'
-                self.assertEqual({p for p in params if p.startswith('CAL_')},
-                                 {f'CAL_{lens}_{field}' for lens in lenses
-                                  for field in ('ROLL','TILT','PAN','FOCAL','ID')})
+                expected = {f'CAL_{lens}_{field}' for lens in lenses
+                            for field in ('ROLL','TILT','PAN','FOCAL','ID')}
+                if target == 'mt11':
+                    expected.update({'CAL_G_ROLL', 'CAL_G_PITCH', 'CAL_G_YAW'})
+                self.assertEqual({p for p in params if p.startswith('CAL_')}, expected)
                 self.assertEqual('REC_RESOLUTION' in params, target != 'rpi_libcam_caddx')
 
     def test_single_stream_target_has_no_sub_stream_settings(self):
@@ -103,8 +105,12 @@ class Definitions(unittest.TestCase):
                 for name, p in params.items():
                     boolean = name in {'OSD_CROSS', 'OSD_RECORD', 'OSD_THERMAL_FOV',
                                        'LOG_DISARMED', 'MAV_POS_TARGET', 'MAV_GMB_STATE', 'DET_ENABLE', 'DET_LOG'}
+                    angle = name.startswith('CAL_') and not name.endswith(('_FOCAL', '_ID'))
                     self.assertEqual(p.get('type'), 'bool' if boolean else
-                                     'float' if name in ('CAM_ZOOM', 'CAM_OPT_ZOOM') else 'int32')
+                                     'float' if angle or name in ('CAM_ZOOM', 'CAM_OPT_ZOOM') else 'int32')
+                    if angle:
+                        self.assertEqual((p.get('min'), p.get('max'), p.get('step'), p.get('default')),
+                                         ('-30', '30', '0.01', '0'))
                     if boolean:
                         self.assertEqual((p.get('min'), p.get('max')), ('0', '1'))
                         self.assertIn(p.get('default'), ('0', '1'))
