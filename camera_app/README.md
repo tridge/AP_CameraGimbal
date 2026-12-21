@@ -279,11 +279,51 @@ location capability and test ArduPilot-calculated angle targeting instead.
 After a camera-app restart, its device information is announced again so a
 connected ArduPilot instance sees the updated capability.
 
+`mavlink.gimbal_state` passes the vehicle state to the SIYI gimbal controller
+as `0x22` (attitude and body rates) and `0x3E` (position and NED velocity).
+It defaults to `true` on all SIYI cameras. If a flight controller wired to
+the gimbal MCU already supplies vehicle state, set `MAV_GMB_STATE=0` to
+disable the camera's feed. The camera sends up to one pair per new vehicle
+attitude, at most 20 Hz.
+
+The camera prefers `AUTOPILOT_STATE_FOR_GIMBAL_DEVICE` and falls back to
+`ATTITUDE` after 250 ms. A nonzero `estimator_status` must include
+`ESTIMATOR_ATTITUDE` for the camera to forward the primary attitude.
+The camera requests `ATTITUDE` at 10 Hz for body rates.
+When the feed is disabled, the next three autopilot heartbeats trigger
+requests to restore the default interval on each link the app changed.
+If the link table fills, the camera requests the default interval once on
+the least recently requested UDP link before reusing its slot. The app
+forgets these links on restart. Body rates must have arrived in the last
+300 ms and must be less than 300 ms behind the attitude in mapped time.
+Otherwise the camera estimates them from a steady turn at the measured
+yaw rate, or uses zero if unknown.
+
+`0x3E` requires a `GLOBAL_POSITION_INT` sample less than 1.5 seconds old.
+While the primary stream is fresh, `estimator_status` must include both
+`ESTIMATOR_VELOCITY_HORIZ` and `ESTIMATOR_POS_HORIZ_ABS`. An unset or zero
+status also suppresses `0x3E`. Forwarding resumes with a position sampled
+after recovery or during fallback.
+Without fresh estimator flags the camera ignores coordinates of (0, 0).
+Both altitude fields use MSL because `GLOBAL_POSITION_INT` lacks geoid height.
+
+Except on native ZT30, a SIYI client or a flight controller on the external
+connector takes over the feed for two seconds after each `0x22` or `0x3E`.
+The camera suppresses replies to its own packets until a client takes over
+that opcode. MT11 assigns its own reply sequences, so a client taking over
+`0x22` may receive both the ACK for an in-flight camera packet and its own ACK.
+
+Native ZT30 rejects both opcodes from SIYI clients and ignores the external
+UART relay.
+
 Vehicle boot timestamps are mapped into the camera's monotonic clock using the
 minimum-delay estimator from ArduPilot `AP_RTC/JitterCorrection`. Separate
 estimators for `AUTOPILOT_STATE_FOR_GIMBAL_DEVICE`, fallback `ATTITUDE`, and
 `GLOBAL_POSITION_INT` remove variable transport delay and follow clock drift.
-They use a 500 ms maximum estimated lag and 100-sample convergence window.
+They use a 100-sample convergence window. Metadata and control cap the
+estimated lag at 500 ms. The gimbal feed uses uncapped sample times and
+includes `q_estimated_delay_us` in the primary attitude age for fallback
+and the one-second cutoff.
 Duplicate and reordered timestamps do not refresh state; 32-bit timestamp wraps
 are unwrapped, and a backwards clock after a stream outage is reacquired.
 Legacy streams with zero timestamps use arrival time until a timestamp is known.
@@ -684,6 +724,7 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `MAV_TCP_PORT` | `mavlink.tcp_port` | 0 disabled; 1–65535 port |
 | `MAV_UDP_PORT` | `mavlink.udp_port` | 0 disabled; 1–65535 port |
 | `MAV_POS_TARGET` | `mavlink.position_targeting` | 0 disabled, 1 enabled |
+| `MAV_GMB_STATE` | `mavlink.gimbal_state` | SIYI cameras: 0 disabled, 1 pass the vehicle state to the gimbal controller (default) |
 | `TRACK_METHOD` | `mavlink.tracking_method` | 0 angle, 1 rate (default) |
 | `LOG_DISARMED` | `logging.disarmed` | 0 log while armed, 1 also log while disarmed |
 | `LIDAR_ENABLE` | `lidar.enable` | MT11 laser rangefinder: 0 disabled, 1 enabled, 2 when armed (default). The laser is commanded at startup and when the setting or the wanted state changes. A later laser command from a SIYI client cancels any remaining retries. When Armed uses the same arming state as recording while armed. The camera must share the vehicle's system ID and receive heartbeats from component 1. The laser starts off and turns off again after five seconds without a matching heartbeat, so a system that gives the camera no MAVLink arming state needs 1. |
@@ -1509,8 +1550,11 @@ accepted/rejected/ignored controls, recording and vehicle telemetry.
 While BIN logging is active, `SIIN`/`SIOU` record incoming/outgoing SIYI packets
 and `XFIN`/`XFOU` record incoming/outgoing XFRobot packets, relative to the
 camera. This covers the public SDK service and the private camera-to-gimbal
-link on MT11, A8, ZR10 and Z1Mini. With `LOG_DISARMED=1`, logging starts before
-the backend opens so its startup commands are included.
+link on MT11, A8, ZR10, ZT30 and Z1Mini. With `LOG_DISARMED=1`, logging starts
+before the backend opens so its startup commands are included. SIYI cameras
+log the app's vehicle state about once per second (`0x22` and, when available,
+`0x3E`), plus every failed send. They also log at most one ACK per second
+per opcode for this feed.
 
 Incoming records contain complete, CRC-valid frames, including keepalives,
 unknown commands and commands rejected by control policy. Outgoing records
@@ -1525,7 +1569,7 @@ incomplete input is not included; use network capture for those wire bytes.
 | --- | --- |
 | `TimeUS`, `Id` | Local monotonic time in microseconds and packet ID shared by all chunks of one packet. |
 | `Lnk` | 1 public UDP, 2 public TCP, 3 public UART, 4 private MCU UART, 5 private MCU UDP (SITL). |
-| `Proto` | 1 public SIYI, 2 MT11 private, 3 A8/ZR10 private SIYI, 4 public XFRobot, 5 Z1Mini private XFRobot, 6 legacy SIYI network (CRC32). |
+| `Proto` | 1 public SIYI, 2 MT11 private, 3 A8/ZR10/ZT30 private SIYI, 4 public XFRobot, 5 Z1Mini private XFRobot, 6 legacy SIYI network (CRC32). |
 | `IP`, `Port` | Public network peer, in host byte order (`127.0.0.1` is `0x7f000001`); zero for UART and private links. |
 | `Src`, `Dst` | Private SIYI source/destination IDs; zero where the protocol has no such fields. These are not MAVLink system IDs. |
 | `Cmd`, `Seq` | Wire command and sequence, or 65535 when absent. |
