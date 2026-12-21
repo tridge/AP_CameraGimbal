@@ -122,6 +122,9 @@ static const struct ca_camera_parameter parameters[] = {
     CONFIG("OSD_THERMAL_FOV", "Thermal field of view in RGB (nominal alignment)"),
 #endif
     CONFIG("MAV_POS_TARGET", "Position targeting"),
+#if APCAM_HAVE_SIYI
+    CONFIG("MAV_GMB_STATE", "Vehicle state to gimbal"),
+#endif
 #define CAL_LENS(K, L, I) CONFIG("CAL_" #K "_ROLL", #L " roll (centidegrees)"), \
     CONFIG("CAL_" #K "_TILT", #L " tilt (centidegrees)"), CONFIG("CAL_" #K "_PAN", #L " pan (centidegrees)"), \
     CONFIG("CAL_" #K "_FOCAL", #L " focal scale (x10000)"), CONFIG("CAL_" #K "_ID", #L " calibration ID"),

@@ -140,7 +140,10 @@ struct ca_backend {
     uint64_t rate_error_ms;
     uint8_t tx_pending[A8_LINK_MAX_FRAME];
     size_t tx_offset,tx_length;
+    uint8_t tx_vehicle_opcode;
+    bool tx_log_packet;
 #endif
+    ca_siyi_vehicle_feed vehicle_feed;
     bool photo_capture_error_logged;
     bool unsupported_logged[256];
     uint8_t feedback_last;
@@ -218,6 +221,16 @@ static int configure_uart(int fd)
     return tcflush(fd, TCIOFLUSH);
 }
 
+static void vehicle_packet_sent(ca_backend *backend, uint8_t opcode, bool log_packet)
+{
+    if (opcode == 0x22U) {
+        backend->vehicle_feed.own_attitude = true;
+        if (log_packet) backend->vehicle_feed.pair_log_ms = monotonic_ms();
+    } else if (opcode == 0x3eU) {
+        backend->vehicle_feed.own_position = true;
+    }
+}
+
 #ifdef CAMERA_APP_ZT30_DEV
 static int flush_pending(ca_backend *backend)
 {
@@ -227,8 +240,10 @@ static int flush_pending(ca_backend *backend)
         backend->tx_length-backend->tx_offset,&sent);
     backend->tx_offset+=sent;
     if (!result) {
-        ca_binlog_packet(true,CA_PACKET_SIYI_MCU,CA_PACKET_MCU_UART,0,0,
-            backend->tx_pending,backend->tx_length,0);
+        vehicle_packet_sent(backend, backend->tx_vehicle_opcode, backend->tx_log_packet);
+        if (backend->tx_log_packet)
+            ca_binlog_packet(true,CA_PACKET_SIYI_MCU,CA_PACKET_MCU_UART,0,0,
+                backend->tx_pending,backend->tx_length,0);
         backend->tx_offset=backend->tx_length=0;
     }
     return result;
@@ -236,7 +251,8 @@ static int flush_pending(ca_backend *backend)
 #endif
 
 static int send_link(struct ca_backend *backend, uint8_t flags, uint8_t sub,
-                     const uint8_t *payload, size_t payload_length)
+                     const uint8_t *payload, size_t payload_length, bool log_packet = true,
+                     uint8_t vehicle_opcode = 0)
 {
     uint8_t frame[A8_LINK_MAX_FRAME];
     uint16_t crc;
@@ -276,14 +292,18 @@ static int send_link(struct ca_backend *backend, uint8_t flags, uint8_t sub,
     if (result<0 && sent) {
         memcpy(backend->tx_pending,frame,length);
         backend->tx_offset=sent;backend->tx_length=length;
+        backend->tx_vehicle_opcode = vehicle_opcode;
+        backend->tx_log_packet = log_packet;
     }
 #else
     const int result = backend->datagram_transport
                ? write_datagram(backend->uart_fd, frame, length)
                : write_all(backend->uart_fd, frame, length);
 #endif
-    ca_binlog_packet(true, CA_PACKET_SIYI_MCU, backend->datagram_transport ? CA_PACKET_MCU_UDP : CA_PACKET_MCU_UART,
-                     0, 0, frame, length, result < 0 ? -errno : 0);
+    if (!result) vehicle_packet_sent(backend, vehicle_opcode, log_packet);
+    if (log_packet || result < 0)
+        ca_binlog_packet(true, CA_PACKET_SIYI_MCU, backend->datagram_transport ? CA_PACKET_MCU_UDP : CA_PACKET_MCU_UART,
+                         0, 0, frame, length, result < 0 ? -errno : 0);
     return result;
 }
 
@@ -597,16 +617,21 @@ static void handle_tunnel_reply(struct ca_backend *backend,
                packet.payload[0] <= 2U) {
         backend->gimbal_mode = packet.payload[0];
     }
+    // replies to the app's own vehicle state feed stay here
+    if (backend->vehicle_feed.own_reply(packet.opcode, packet.control)) return;
     backend->emit(backend->emit_opaque, payload, length);
 }
 
 static void handle_frame(struct ca_backend *backend, const uint8_t *frame,
                          size_t payload_length)
 {
-    ca_binlog_packet(false, CA_PACKET_SIYI_MCU, backend->datagram_transport ? CA_PACKET_MCU_UDP : CA_PACKET_MCU_UART,
-                     0, 0, frame, A8_LINK_OVERHEAD + payload_length);
     const uint8_t *payload = frame + A8_LINK_HEADER;
     uint8_t sub = frame[10];
+    if (frame[7] != A8_LINK_GIMBAL || frame[8] != A8_LINK_CAMERA || frame[9] != A8_LINK_CMD ||
+        sub != A8_SUB_TUNNEL || backend->vehicle_feed.log_reply(payload, payload_length, monotonic_ms())) {
+        ca_binlog_packet(false, CA_PACKET_SIYI_MCU, backend->datagram_transport ? CA_PACKET_MCU_UDP : CA_PACKET_MCU_UART,
+                         0, 0, frame, A8_LINK_OVERHEAD + payload_length);
+    }
 
     if (frame[7] == A8_LINK_GIMBAL && frame[9] == 0x11 && backend->private_emit) {
         ca_private_frame parsed {};
@@ -629,9 +654,10 @@ static void handle_frame(struct ca_backend *backend, const uint8_t *frame,
 #ifdef CAMERA_APP_ZT30_DEV
         break; // external UART relay remains unqualified
 #endif
-        if (frame[8] == A8_LINK_CAMERA &&
-            (frame[1] == A8_LINK_FLAG_PLAIN || frame[1] == A8_LINK_FLAG_REQUEST) &&
-            backend->uart_emit) {
+        if (frame[8] != A8_LINK_CAMERA ||
+            (frame[1] != A8_LINK_FLAG_PLAIN && frame[1] != A8_LINK_FLAG_REQUEST)) break;
+        backend->vehicle_feed.external_data(payload, payload_length, monotonic_ms());
+        if (backend->uart_emit) {
             backend->uart_emit(backend->uart_opaque, payload, payload_length);
         }
         break;
@@ -1334,7 +1360,9 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
     }
     if (backend->reply_to_mcu) { errno=ENOTSUP;return -1; }
     /* everything else is the gimbal MCU's business */
-    return send_tunnel(backend, packet_data, length);
+    const int result = send_tunnel(backend, packet_data, length);
+    if (result == 0) backend->vehicle_feed.client_sent(packet, monotonic_ms());
+    return result;
 }
 
 void ca_backend_periodic(struct ca_backend *backend)
@@ -1411,6 +1439,42 @@ int ca_backend_request_gimbal_attitude(struct ca_backend *backend)
     backend->attitude_request_ms=now;
 #endif
     return send_public_command(backend, 0x0dU, NULL, 0U);
+}
+
+// Straight to the MCU tunnel: not a client command, on any target.
+static int send_vehicle_packet(struct ca_backend *backend, uint8_t opcode,
+                               const uint8_t *payload, uint16_t payload_length, bool log_packet)
+{
+    uint8_t packet[CA_SIYI_MIN_PACKET + CA_SIYI_POSITION_LENGTH];
+    const size_t length = ca_siyi_build(packet, sizeof(packet), 1, backend->public_sequence++,
+                                        opcode, payload, payload_length);
+    if (length == 0U) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    return send_link(backend, A8_LINK_FLAG_PLAIN, A8_SUB_TUNNEL, packet, length, log_packet, opcode);
+}
+
+int ca_backend_send_vehicle_state(struct ca_backend *backend, const struct ca_vehicle_state *state)
+{
+    uint8_t payload[CA_SIYI_POSITION_LENGTH];
+    if (backend == NULL || state == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    const uint64_t now = monotonic_ms();
+    if (backend->vehicle_feed.client_active(now)) return 0;
+#ifdef CAMERA_APP_ZT30_DEV
+    // The app sends 0x22/0x3e once the gimbal is known and reporting.
+    // Native ZT30 rejects both opcodes from SIYI clients.
+    if (!ca_backend_has_gimbal(backend)) return 0;
+#endif
+    const bool log_pair = backend->vehicle_feed.log_pair(now);
+    ca_siyi_pack_attitude(payload, state);
+    if (send_vehicle_packet(backend, 0x22U, payload, CA_SIYI_ATTITUDE_LENGTH, log_pair) < 0) return -1;
+    if (!state->have_position) return 0;
+    ca_siyi_pack_position(payload, state);
+    return send_vehicle_packet(backend, 0x3eU, payload, CA_SIYI_POSITION_LENGTH, log_pair);
 }
 
 bool ca_backend_gimbal_attitude(const struct ca_backend *backend,

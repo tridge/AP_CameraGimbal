@@ -24,20 +24,21 @@ void ca_metadata_set_position(int32_t, int32_t, float, float, float, uint64_t st
 { metadata_position_ms = stamp; }
 void ca_metadata_set_velocity(float, float, float, uint64_t) {}
 
-static void attitude(ca_mavlink_server &server, uint64_t remote_us, float yaw, float rate)
+static void attitude(ca_mavlink_server &server, uint64_t remote_us, float yaw, float rate,
+                     uint16_t estimates = 0, uint32_t delay_us = 0)
 {
     float q[4];
     euler_to_quaternion(0, 0, yaw, q);
     mavlink_message_t msg;
     mavlink_msg_autopilot_state_for_gimbal_device_pack(42, 1, &msg, 42, 154,
-        remote_us, q, 0, 0, 0, 0, 0, rate, 0, 0, rate);
+        remote_us, q, delay_us, 0, 0, 0, 0, rate, estimates, 0, rate);
     handle_autopilot_state_for_gimbal(&server, &msg);
 }
 
-static void position(ca_mavlink_server &server, uint32_t remote_ms, int32_t lat)
+static void position(ca_mavlink_server &server, uint32_t remote_ms, int32_t lat, int32_t lon = 1490000000)
 {
     mavlink_message_t msg;
-    mavlink_msg_global_position_int_pack(42, 1, &msg, remote_ms, lat, 1490000000,
+    mavlink_msg_global_position_int_pack(42, 1, &msg, remote_ms, lat, lon,
                                          600000, 100000, 1000, 0, 0, 0);
     handle_global_position_int(&server, &msg);
 }
@@ -150,11 +151,193 @@ static void fallback_tests()
     now_ms = 100000;
 }
 
+#if APCAM_HAVE_SIYI
+static ca_vehicle_state sent;
+int ca_backend_send_vehicle_state(ca_backend *, const ca_vehicle_state *state)
+{
+    sent = *state;
+    return 0;
+}
+
+static void vehicle_feed_tests()
+{
+    ca_mavlink_server server {};
+    server.system_id = server.autopilot_system_id = 42;
+    server.autopilot_component_id = 1;
+    server.gimbal_component_id = 154;
+    server.settings.gimbal_vehicle_state = true;
+    const uint16_t good = ESTIMATOR_ATTITUDE | ESTIMATOR_VELOCITY_HORIZ | ESTIMATOR_POS_HORIZ_ABS;
+    mavlink_message_t msg;
+
+    // A delayed invalid quaternion must leave the fallback queued in either order.
+    for (bool primary_first : {false, true}) {
+        ca_mavlink_server test = server;
+        mavlink_msg_attitude_pack(42, 1, &msg, 1000, 0, 0, .5f, 0, 0, .5f);
+        if (!primary_first) handle_attitude(&test, &msg);
+        attitude(test, 1000000, 1, 2, good & ~ESTIMATOR_ATTITUDE, 500000);
+        if (primary_first) handle_attitude(&test, &msg);
+        sent = {};
+        update_gimbal_vehicle_state(&test, now_ms);
+        assert(sent.time_ms == now_ms && sent.attitude_rad[2] == .5f);
+    }
+
+    // Healthy flags cannot validate an origin sampled before they were available.
+    {
+        ca_mavlink_server test = server;
+        position(test, 1000, 0, 0);
+        assert(!gimbal_position_valid(&test, now_ms));
+        now_ms += 100;
+        attitude(test, 1100000, 0, 1, good);
+        update_gimbal_vehicle_state(&test, now_ms);
+        assert(sent.time_ms == now_ms && !sent.have_position);
+        position(test, 1100, 0, 0);
+        now_ms += 100;
+        attitude(test, 1200000, 0, 1, good);
+        assert(gimbal_position_valid(&test, now_ms));
+        now_ms += 300;
+        position(test, 1500, 0, 0);
+        now_ms += 100;
+        attitude(test, 1600000, 0, 1, good);
+        assert(!gimbal_position_valid(&test, now_ms));
+    }
+
+    now_ms = 100000;
+    attitude(server, 1000000, 0, 1);
+    position(server, 1000, 10);
+
+    // A delayed primary sample must not replace the newer fallback or its rate.
+    now_ms += 560;
+    mavlink_msg_attitude_pack(42, 1, &msg, 1560, 0, 0, .5f, 0, 0, .5f);
+    handle_attitude(&server, &msg);
+    attitude(server, 1100000, 1, 2);
+    assert(server.vehicle_state_ms == now_ms && server.vehicle_attitude_rad[2] == .5f);
+    assert(server.vehicle_yaw_rate == .5f);
+
+    // A position sampled during failure arrives after recovery.
+    now_ms += 40;
+    attitude(server, 1600000, 1, 2, good);
+    position(server, 1300, 11);
+    assert(!gimbal_position_valid(&server, now_ms));
+    position(server, 1600, 12);
+    assert(gimbal_position_valid(&server, now_ms));
+
+    // The position sample itself must reach the fallback window.
+    now_ms += 100;
+    attitude(server, 1700000, 1, 2);
+    now_ms += 300;
+    position(server, 1950, 13);
+    assert(!gimbal_position_valid(&server, now_ms));
+    position(server, 1951, 14);
+    assert(gimbal_position_valid(&server, now_ms));
+
+    attitude(server, 2000000, 1, 2, good & ~ESTIMATOR_ATTITUDE);
+    assert(!server.vehicle_state_pending);
+    assert(gimbal_position_valid(&server, now_ms)); // recovery preserves the fallback fix
+    now_ms += 100;
+    attitude(server, 2100000, 1, 2, good);
+    position(server, 2100, 0, 0);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && sent.have_position);
+
+    // The cached origin needs fresh flags even when no new position arrives.
+    now_ms += 251;
+    mavlink_msg_attitude_pack(42, 1, &msg, 2351, 0, 0, 0, 1, 2, 3);
+    handle_attitude(&server, &msg);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && !sent.have_position && sent.rates_rad_s[0] == 1);
+
+    // Arrival keeps a paired gyro fresh even when the attitude lags by 600 ms.
+    now_ms += 700;
+    mavlink_msg_attitude_pack(42, 1, &msg, 2451, 0, 0, 0, 1, 2, 3);
+    handle_attitude(&server, &msg);
+    assert(now_ms - server.vehicle_state_ms == 600);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && sent.rates_rad_s[0] == 1 && sent.rates_rad_s[2] == 3);
+
+    // A primary sample 300 ms ahead of that gyro uses its own measured yaw rate.
+    now_ms += 100;
+    attitude(server, 2751000, 0, 2, good);
+    assert(now_ms - server.vehicle_state_ms == 400);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && sent.rates_rad_s[0] == 0 && sent.rates_rad_s[2] == 2);
+
+    // Two buffered fixes from the bad interval arrive well after recovery.
+    now_ms = 102200;
+    attitude(server, 3200000, 0, 2);
+    now_ms += 200;
+    attitude(server, 3400000, 0, 2, good);
+    now_ms += 700;
+    position(server, 3250, 15);
+    position(server, 3300, 16);
+    attitude(server, 4100000, 0, 2, good);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && !sent.have_position);
+
+    // A newer fix arrives before a lagging bad primary, then before recovery.
+    now_ms += 400;
+    position(server, 4500, 17);
+    attitude(server, 4200000, 0, 2);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && sent.have_position && sent.lat_e7 == 17);
+    now_ms += 100;
+    attitude(server, 4600000, 0, 2);
+    now_ms += 100;
+    position(server, 4700, 18);
+    attitude(server, 4700000, 0, 2, good);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && sent.have_position && sent.lat_e7 == 18);
+
+    // Neither attitude stream may forward a two-second backlog.
+    const uint64_t last_sent = sent.time_ms;
+    now_ms += 2100;
+    attitude(server, 4800000, 0, 2, good);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == last_sent);
+    mavlink_msg_attitude_pack(42, 1, &msg, 4900, 0, 0, 0, 1, 2, 3);
+    handle_attitude(&server, &msg);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == last_sent);
+    position(server, 4800, 19);  // stale even with a current attitude
+    attitude(server, 6800000, 0, 2, good);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && !sent.have_position && sent.rates_rad_s[0] == 0);
+
+    // The quaternion can be stale even when the message arrives on time.
+    now_ms += 1500;
+    attitude(server, 8300000, 1, 2, good, 1250000);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms - 1500);
+    mavlink_msg_attitude_pack(42, 1, &msg, 8300, 0, 0, .5f, 0, 0, 0);
+    handle_attitude(&server, &msg);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && sent.attitude_rad[2] == .5f);
+    now_ms += 1200;
+    attitude(server, 9200000, 1, 2, good, 700000);
+    assert(now_ms - server.vehicle_state_ms == 1000); // 300 ms transport + 700 ms estimator delay
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms - 1200);
+
+    // The lag cap makes this buffered primary appear 200 ms old instead of 1700.
+    now_ms += 1800;
+    attitude(server, 9300000, 1, 2, good);
+    attitude(server, 9600000, 1, 2, good);
+    assert(now_ms - server.primary_attitude_ms == 200 && now_ms - server.gimbal_primary_ms == 1700);
+    mavlink_msg_attitude_pack(42, 1, &msg, 11300, 0, 0, .5f, 0, 0, 0);
+    handle_attitude(&server, &msg);
+    update_gimbal_vehicle_state(&server, now_ms);
+    assert(sent.time_ms == now_ms && sent.attitude_rad[2] == .5f);
+    now_ms = 100000;
+}
+#endif
+
 int main()
 {
     clock_tests();
     history_burst_tests();
     fallback_tests();
+#if APCAM_HAVE_SIYI
+    vehicle_feed_tests();
+#endif
     ca_mavlink_server server {};
     server.autopilot_system_id = 42;
     server.autopilot_component_id = 1;

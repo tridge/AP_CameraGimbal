@@ -140,6 +140,68 @@ int main(void)
     assert(ca_siyi_opcode_known(0x22));
     assert(ca_siyi_opcode_known(0x17));
     assert(!ca_siyi_opcode_known(0x7f));
+    {
+        struct ca_vehicle_state state = {};
+        state.time_ms = 0x01020304U;
+        state.attitude_rad[1] = 1.0f;
+        state.lat_e7 = -352823360;
+        state.alt_msl_cm = 61234;
+        state.velocity_ned_m_s[2] = -1.5f;
+        uint8_t payload[CA_SIYI_POSITION_LENGTH];
+        ca_siyi_pack_attitude(payload, &state);
+        assert(!memcmp(payload, "\x04\x03\x02\x01\0\0\0\0\0\0\x80\x3f", 12));
+        ca_siyi_pack_position(payload, &state);
+        assert(!memcmp(payload + 4, "\xc0\x57\xf8\xea", 4));    // lat
+        assert(!memcmp(payload + 12, "\x32\xef\0\0\x32\xef\0\0", 8)); // both altitudes
+        assert(!memcmp(payload + 28, "\x24\xfa\xff\xff", 4)); // -1500 mm/s down
+        // found whole, split across calls and after junk; not with a bad CRC or as a bare pattern
+        uint8_t raw[CA_SIYI_MIN_PACKET + CA_SIYI_POSITION_LENGTH];
+        const size_t raw_length = ca_siyi_build(raw, sizeof(raw), 1, 7, 0x3e, payload, CA_SIYI_POSITION_LENGTH);
+        ca_siyi_vehicle_feed scan = {};
+        assert(scan.external_data(raw, raw_length, 1000));
+        scan = {};
+        assert(!scan.external_data((const uint8_t *)"\xfd\x55\x66", 3, 1000));
+        assert(!scan.external_data(raw, 9, 1000));
+        assert(scan.external_data(raw + 9, raw_length - 9, 1000));
+        scan = {};
+        raw[20] ^= 1U;
+        assert(!scan.external_data(raw, raw_length, 1000));
+        const uint8_t pattern[] = {0x55, 0x66, 0, 0, 0, 0, 0, 0x22, 0, 0, 0, 0};
+        assert(!scan.external_data(pattern, sizeof(pattern), 1000));
+        const size_t attitude_length = ca_siyi_build(raw, sizeof(raw), 1, 8, 0x22,
+                                                      payload, CA_SIYI_ATTITUDE_LENGTH);
+        assert(scan.external_data(raw, attitude_length, 1000));
+        assert(!scan.external_data(raw, 3, 1000));
+        assert(scan.external_data(raw + 3, attitude_length - 3, 1000));
+        assert(!scan.external_data(pattern, sizeof(pattern), 1000));
+
+        ca_siyi_vehicle_feed feed = {};
+        feed.own_attitude = feed.own_position = true;
+        assert(feed.own_reply(0x22, 2) && feed.own_reply(0x3e, 2) && !feed.own_reply(0x0d, 2));
+        assert(!feed.own_reply(0x22, 1) && !feed.own_reply(0x3e, 0));
+        uint8_t ack[CA_SIYI_MIN_PACKET + 1];
+        const uint8_t ok = 1;
+        ca_siyi_build(ack, sizeof(ack), 2, 9, 0x22, &ok, 1);
+        assert(feed.log_reply(ack, sizeof(ack), 1000));
+        assert(!feed.log_reply(ack, sizeof(ack), 1999));
+        assert(feed.log_reply(ack, sizeof(ack), 2000));
+        ca_siyi_build(ack, sizeof(ack), 2, 10, 0x3e, &ok, 1);
+        assert(feed.log_reply(ack, sizeof(ack), 2000));
+        assert(!feed.log_reply(ack, sizeof(ack), 2001));
+        ca_siyi_packet request = {};
+        size_t consumed;
+        assert(ca_siyi_parse_one(raw, attitude_length, &request, &consumed) == 1);
+        feed.client_sent(request, 1000);
+        assert(!feed.own_reply(0x22, 2) && feed.own_reply(0x3e, 2));
+        ca_siyi_build(ack, sizeof(ack), 2, 11, 0x22, &ok, 1);
+        assert(feed.log_reply(ack, sizeof(ack), 2001));
+        feed.own_attitude = true;
+        feed.external_data(raw, attitude_length, 2000);
+        assert(feed.own_reply(0x22, 2) && feed.own_reply(0x3e, 2));
+        assert(feed.client_active(3999));
+        feed.external_data(pattern, sizeof(pattern), 4000);
+        assert(!feed.client_active(4000));
+    }
     puts("PASS protocol framing and stream parser");
     // the gimbal's reported mounting direction survives an app restart
     char cache[] = "/tmp/camera-app-mounting-XXXXXX";

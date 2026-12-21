@@ -11,7 +11,8 @@
  * their transport delays differ, and some senders use different boot epochs.
  * This estimates variable delay, not the unknown minimum one-way latency. */
 struct ca_telemetry_clock {
-    int64_t offset_us, minimum_us;
+    int64_t offset_us, minimum_us, unclamped_offset_us;
+    uint64_t unclamped_ms;
     uint64_t last_raw, remote_ticks, received_us;
     unsigned count;
     bool initialised;
@@ -22,7 +23,7 @@ struct ca_telemetry_clock {
         reset = false;
         // Zero is also used by legacy senders with no usable timestamp.
         if (raw == 0 && !initialised) {
-            sample_ms = now_us / 1000;
+            sample_ms = unclamped_ms = now_us / 1000;
             return true;
         }
         if (raw > uint64_t(INT64_MAX) / tick_us) return false;
@@ -47,6 +48,9 @@ struct ca_telemetry_clock {
         const int64_t remote_us = int64_t(remote_ticks * tick_us);
         const int64_t diff = int64_t(now_us) - remote_us;
         if (!initialised || diff < offset_us) offset_us = diff;
+        // Keep the lag cap from advancing subsequent buffered samples too.
+        if (!initialised || diff < unclamped_offset_us) unclamped_offset_us = diff;
+        unclamped_ms = uint64_t(remote_us + unclamped_offset_us) / 1000;
         initialised = true;
         int64_t estimate = remote_us + offset_us;
         // The same 500 ms maximum lag and 100-sample drift window as AP_RTC.
@@ -56,7 +60,7 @@ struct ca_telemetry_clock {
         }
         if (count == 0 || diff < minimum_us) minimum_us = diff;
         if (++count == 100) {
-            offset_us = minimum_us;
+            offset_us = unclamped_offset_us = minimum_us;
             count = 0;
         }
         sample_ms = uint64_t(estimate > 0 ? estimate : 0) / 1000;
