@@ -66,7 +66,7 @@ def apply(doc, cal, lens_name):
         raise ValueError('calibration is for a different image size')
     try:
         # centidegrees and 1e-4, as a camera reports its applied calibration
-        cd = [quantise(lens['trim_deg'][k], 100, -10, 10) for k in ('roll', 'tilt', 'pan')]
+        cd = [quantise(lens['trim_deg'][k], 100, -30, 30) for k in ('roll', 'tilt', 'pan')]
         scale = quantise(lens['focal_scale'], 10000, 0.9, 1.1) / 10000
     except (KeyError, TypeError) as e:
         raise ValueError(f'calibration lacks {e}') from None
