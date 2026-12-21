@@ -954,11 +954,16 @@ static const struct parameter replacement_parameters[] = {
     {"detect_radius_m", "detect", "radius_m", S_DET_RADIUS_M, S_DET_RADIUS_M_HELP, PARAM_INTEGER, 1, 500, 1, NULL, 0},
     {"detect_log", "detect", "log", S_DET_LOG, S_DET_LOG_HELP, PARAM_ENUM, 0, 0, 0, replacement_boolean_options, 2},
 #endif
-#define CAL_FIELD(L,F,N,LO,HI) {"cal_" #L "_" #F, "calibration", #L "_" #F, S_CAL_##N, S_CAL_TAB, PARAM_INTEGER, LO, HI, 1, NULL, 0},
-#define CAL_LENS(K,L,I) CAL_FIELD(L,roll,ROLL,-1000,1000) CAL_FIELD(L,tilt,TILT,-1000,1000) \
-    CAL_FIELD(L,pan,PAN,-1000,1000) CAL_FIELD(L,focal,FOCAL,9000,11000) CAL_FIELD(L,id,ID,0,2147483647)
+#define CAL_FIELD(L,F,N,TYPE,LO,HI,STEP) {"cal_" #L "_" #F, "calibration", #L "_" #F, S_CAL_##N, S_CAL_TAB, TYPE, LO, HI, STEP, NULL, 0},
+#define CAL_LENS(K,L,I) CAL_FIELD(L,roll,ROLL,PARAM_FLOAT,-30,30,0.01) CAL_FIELD(L,tilt,TILT,PARAM_FLOAT,-30,30,0.01) \
+    CAL_FIELD(L,pan,PAN,PARAM_FLOAT,-30,30,0.01) CAL_FIELD(L,focal,FOCAL,PARAM_INTEGER,9000,11000,1) CAL_FIELD(L,id,ID,PARAM_INTEGER,0,2147483647,1)
     APCAM_CAL_LENSES(CAL_LENS)
 #undef CAL_LENS
+#if APCAM_HAVE_MOUNT_CALIBRATION
+    CAL_FIELD(mount,roll,ROLL,PARAM_FLOAT,-30,30,0.01)
+    CAL_FIELD(mount,pitch,PITCH,PARAM_FLOAT,-30,30,0.01)
+    CAL_FIELD(mount,yaw,YAW,PARAM_FLOAT,-30,30,0.01)
+#endif
 #undef CAL_FIELD
 #if APCAM_HAVE_UPLOAD
     {"upload_service", "upload", "service", S_P_UPLOAD_SERVICE, S_H_UPLOAD_SERVICE,
@@ -1110,6 +1115,9 @@ static const char *replacement_defaults[] = {
 #define CAL_LENS(K,L,I) "0", "0", "0", "10000", "0",
     APCAM_CAL_LENSES(CAL_LENS)
 #undef CAL_LENS
+#if APCAM_HAVE_MOUNT_CALIBRATION
+    "0", "0", "0",
+#endif
 #if APCAM_HAVE_UPLOAD
     "gdrive", "disabled", "", "both", "keep", "20", "0", "5",
 #endif
@@ -2527,7 +2535,8 @@ static void parameter_limits(const struct parameter *parameter, double &minimum,
     maximum = parameter->maximum;
     const APC_Config::Field *field = APC_Config::find(parameter->section, parameter->key);
     if (!field) return;
-    if (field->kind == APC_Config::Kind::Int || field->kind == APC_Config::Kind::Uint) {
+    if (field->kind == APC_Config::Kind::Int || field->kind == APC_Config::Kind::Uint ||
+        field->kind == APC_Config::Kind::Degrees) {
         minimum = field->minimum;
         maximum = field->maximum;
     } else if (field->kind == APC_Config::Kind::String || field->kind == APC_Config::Kind::Timezone) {
@@ -2581,7 +2590,12 @@ static bool collect_described_parameters(const APC_HTTPRequest *request,
                 break;
             case PARAM_FLOAT:
                 valid = parse_double_strict(value, minimum, maximum, &float_value);
-                if (valid) snprintf(normalized, sizeof(normalized), "%s", value);
+                if (valid && !strcmp(parameter->section, "calibration")) {
+                    // Firmware that stored integer angles can still read "0".
+                    const double rounded = round(float_value * 100) / 100;
+                    if (rounded == 0) strcpy(normalized, "0");
+                    else snprintf(normalized, sizeof(normalized), "%.2f", rounded);
+                } else if (valid) snprintf(normalized, sizeof(normalized), "%s", value);
                 break;
             case PARAM_IPV4:
                 valid = inet_pton(AF_INET, value, &ipv4) == 1;
@@ -5194,7 +5208,8 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
     page->append_html(parameter->form_name);
     page->append("\">");
     if (!strcmp(parameter->section,"calibration")) {
-        page->append_html(T(!strncmp(parameter->key,"wide_",5) ? S_CAL_WIDE :
+        page->append_html(T(!strncmp(parameter->key,"mount_",6) ? S_CAL_MOUNT :
+                            !strncmp(parameter->key,"wide_",5) ? S_CAL_WIDE :
                             !strncmp(parameter->key,"zoom_",5) ? S_CAL_ZOOM : S_CAL_THERMAL));
         page->append(" ");
     }
@@ -5265,6 +5280,13 @@ static void append_parameter_field(APC_StringBuffer *page, const char *config,
         } else {
             page->appendf("\" type=number min=\"%.8g\" max=\"%.10g\" step=\"%.8g\" value=\"",
                        minimum, maximum, parameter->step);
+        }
+        char rounded[32];
+        if (present && !submitted_value && parameter->kind == PARAM_FLOAT &&
+            !strcmp(parameter->section, "calibration")) {
+            // Older INI files can hold more decimals than the input's 0.01 step.
+            snprintf(rounded, sizeof(rounded), "%.2f", round(atof(display_value) * 100) / 100);
+            display_value = rounded;
         }
         if (present) page->append_html(display_value);
         page->append("\">");
@@ -5936,6 +5958,11 @@ static char *render_parameter_page(const char *message, bool message_is_error,
             }
 #endif
             if (tab == TAB_CALIBRATION) {
+#if APCAM_HAVE_MOUNT_CALIBRATION
+                page.append("<p class=help>");
+                page.append_html(T(S_CAL_MOUNT_HELP));
+                page.append("</p>");
+#endif
                 // translated strings are escaped: they sit in attributes and text
                 page.append("<div id=cal-controls data-model='"); page.append_html(APCAM_MODEL_NAME);
                 page.append("' data-error='"); page.append_html(T(S_CAL_ERROR));
@@ -5964,6 +5991,11 @@ static char *render_parameter_page(const char *message, bool message_is_error,
                     page.append_html(T(!strcmp(key,"wide") ? S_CAL_WIDE : !strcmp(key,"zoom") ? S_CAL_ZOOM : S_CAL_THERMAL));
                     page.append("</button> ");
                 }
+#if APCAM_HAVE_MOUNT_CALIBRATION
+                page.append("<button type=button id=cal-clear-mount>");
+                page.append_html(T(S_CAL_CLEAR)); page.append(" "); page.append_html(T(S_CAL_MOUNT));
+                page.append("</button> ");
+#endif
                 page.append("<label>"); page.append_html(T(S_CAL_LOAD));
                 page.append(" <input id=cal-file type=file accept='.json,application/json'></label> "
                             "<button type=button id=cal-download>");

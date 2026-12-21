@@ -495,6 +495,8 @@
   const report = document.getElementById('cal-report');
   const axes = 'forward-right-down; R_true = R_reported * exp([roll,tilt,pan]); hfov spans full active image edges';
   const names = ['roll', 'tilt', 'pan', 'focal', 'id'];
+  const mountAxes = ['roll', 'pitch', 'yaw'];
+  const clearMount = document.getElementById('cal-clear-mount');
   const supported = new Map([...controls.querySelectorAll('[data-lens]')].map(el => [el.dataset.lens, el.dataset]));
   const field = (lens, key) => document.getElementById('cal_' + lens + '_' + key);
   const valid = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
@@ -529,7 +531,8 @@
   function fill(lens, values) {
     filling = true;
     try {
-      names.forEach((key, i) => {
+      const keys = lens === 'mount' ? mountAxes : names;
+      keys.forEach((key, i) => {
         const input = field(lens, key);
         input.value = values[i];
         input.dispatchEvent(new Event('change', {bubbles:true}));
@@ -544,6 +547,10 @@
       field(lens,key).addEventListener('change',edited);
     }
   }
+  if (clearMount) {
+    for (const key of mountAxes)
+      field('mount',key).addEventListener('input', () => { report.textContent = ''; });
+  }
   function load(doc) {
     requireValue(typeof doc?.tool?.name === 'string' && typeof doc.tool.version === 'string' &&
       Number.isFinite(Date.parse(doc.created_utc)) && (doc.camera_id === null || typeof doc.camera_id === 'string'));
@@ -551,6 +558,13 @@
       doc.axes === axes && doc.semantics === 'total' && Number.isInteger(doc.id) && valid(doc.id,0,0xffffffff) &&
       doc.lenses && typeof doc.lenses === 'object' && !Array.isArray(doc.lenses));
     const pending = [], messages = [];
+    if ('mount_deg' in doc) {
+      requireValue(clearMount);
+      const angles = mountAxes.map(k => doc.mount_deg?.[k]);
+      requireValue(angles.every(v => valid(v,-30,30)));
+      pending.push(['mount', angles.map(v => quantize(v*100)/100)]);
+      messages.push(mountAxes.map((k,i) => k + ' ' + quantize(angles[i]*100)/100 + '°').join(', '));
+    }
     for (const [lens, entry] of Object.entries(doc.lenses)) {
       requireValue(['wide','zoom','thermal'].includes(lens) && ['ok','caution'].includes(entry?.status) &&
         Array.isArray(entry.reasons) && entry.reasons.every(v => typeof v === 'string'));
@@ -561,7 +575,7 @@
         typeof entry.model?.name === 'string' && Array.isArray(entry.model.params) &&
         entry.model.params.length && entry.model.params.every(Number.isFinite) && entry.evidence);
       const trim = names.slice(0,3).map(k => entry.trim_deg?.[k]);
-      requireValue(trim.every(v => valid(v,-10,10)) && valid(entry.focal_scale,0.9,1.1) &&
+      requireValue(trim.every(v => valid(v,-30,30)) && valid(entry.focal_scale,0.9,1.1) &&
         valid(entry.nominal_hfov_deg,0,179.999999) && Number.isFinite(entry.fitted_zoom) && entry.fitted_zoom >= 1 &&
         Number.isFinite(entry.digital_zoom) && entry.digital_zoom >= 1);
       const values = [...trim.map(v => quantize(v*100)), quantize(entry.focal_scale*10000)];
@@ -569,7 +583,7 @@
       if (supported.has(lens)) {
         const baseline = nominal(lens,entry.fitted_zoom,entry.digital_zoom);
         requireValue((baseline > 0 || entry.nominal_hfov_deg === 0) && Math.abs(baseline-entry.nominal_hfov_deg) <= 0.02);
-        pending.push([lens,[...values,entry.id]]);
+        pending.push([lens,[...values.slice(0,3).map(v => v/100),values[3],entry.id]]);
       }
       messages.push(lens + ' — ' + [entry.status,...entry.reasons].join('; '));
       const scores = entry.evidence?.holdout?.ground_m;
@@ -608,24 +622,35 @@
     fill(button.dataset.lens,[0,0,0,10000,0]);
     report.textContent = '';
   }));
+  clearMount?.addEventListener('click', () => {
+    ++selection;
+    fill('mount',[0,0,0]);
+    report.textContent = '';
+  });
+  function readValue(group, key) {
+    const el = field(group,key);
+    requireValue(el.checkValidity() && Number.isFinite(el.valueAsNumber));
+    return el.valueAsNumber;
+  }
   document.getElementById('cal-download').addEventListener('click', () => {
     try {
       const lenses = {};
       for (const [lens,d] of supported) {
-        const v = names.slice(0,4).map(k => {
-          const el = field(lens,k);
-          requireValue(el.checkValidity() && Number.isInteger(el.valueAsNumber));
-          return el.valueAsNumber;
-        });
+        // The lens ID still covers the integer trim_cd and focal_e4 in recordings.
+        const v = names.slice(0,3).map(k => quantize(readValue(lens,k)*100));
+        v.push(readValue(lens,'focal'));
         lenses[lens] = {id:lensId(lens,v),status:'caution',reasons:[controls.dataset.manual],
           trim_deg:{roll:v[0]/100,tilt:v[1]/100,pan:v[2]/100},focal_scale:v[3]/10000,
           nominal_hfov_deg:nominal(lens,1,1),fitted_zoom:1,digital_zoom:1,
           image:{width:+d.width,height:+d.height,rotation_deg:0}};
       }
-      const doc = {schema:'apcg.calibration.v1',id:crc32(JSON.stringify(canonical(lenses)).replace(/[^\x00-\x7f]/g, c =>
+      const mount_deg = clearMount ?
+        Object.fromEntries(mountAxes.map(k => [k, readValue('mount',k)])) : undefined;
+      const payload = mount_deg ? {lenses,mount_deg} : lenses;
+      const doc = {schema:'apcg.calibration.v1',id:crc32(JSON.stringify(canonical(payload)).replace(/[^\x00-\x7f]/g, c =>
           '\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))),semantics:'total',
         axes,created_utc:new Date().toISOString(),tool:{name:'camera-export',version:'1'},
-        camera_model:controls.dataset.model,camera_id:null,lenses};
+        camera_model:controls.dataset.model,camera_id:null,lenses,mount_deg};
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)+'\n'],{type:'application/json'}));
       link.download = doc.camera_model+'-calibration.json';
