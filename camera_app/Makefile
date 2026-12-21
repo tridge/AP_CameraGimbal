@@ -490,10 +490,11 @@ build/test_unigcs_time: tests/test_unigcs_time.cpp src/protocol/unigcs.cpp \
 		-Wl,--gc-sections -o $@ $< src/protocol/private_uart.cpp src/protocol/siyi.cpp src/config.cpp -lm
 
 tests/test_telemetry_time: tests/test_telemetry_time.cpp src/protocol/mavlink_server.cpp \
-                          include/camera_app/telemetry_time.h src/protocol/targeting.cpp src/protocol/mavlink.cpp $(MAVLINK_DEPS)
+                          include/camera_app/telemetry_time.h src/protocol/targeting.cpp src/protocol/mavlink.cpp \
+                          src/protocol/calibration.cpp $(MAVLINK_DEPS)
 	$(call progress,Linking $@)
 	$(HOST_CXX) $(CPPFLAGS) $(APP_CXXFLAGS) -ffunction-sections -fdata-sections \
-		-Wl,--gc-sections -o $@ $< src/protocol/targeting.cpp src/protocol/mavlink.cpp -lm
+		-Wl,--gc-sections -o $@ $< src/protocol/targeting.cpp src/protocol/mavlink.cpp src/protocol/calibration.cpp -lm
 
 .PHONY: timezone-test
 timezone-test: tests/test_timezone
