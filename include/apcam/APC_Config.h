@@ -394,6 +394,10 @@ private:
         {"mavlink", "position_targeting", Kind::Bool,
          offsetof(struct ca_config, position_targeting),
          sizeof(((struct ca_config *)0)->position_targeting), NULL, 0U, 0, 0, "MAV_POS_TARGET"},
+#if APCAM_HAVE_SIYI
+        {"mavlink", "gimbal_state", Kind::Bool, offsetof(struct ca_config, gimbal_vehicle_state),
+         sizeof(((struct ca_config *)0)->gimbal_vehicle_state), NULL, 0U, 0, 0, "MAV_GMB_STATE"},
+#endif
         {"mavlink", "tracking_method", Kind::Enum, offsetof(struct ca_config, tracking_method),
          sizeof(((struct ca_config *)0)->tracking_method), tracking_options,
          sizeof(tracking_options) / sizeof(tracking_options[0]), 0, 0, "TRACK_METHOD"},

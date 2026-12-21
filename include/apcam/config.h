@@ -313,6 +313,7 @@ struct ca_config {
     enum ca_metering_mode metering;
     enum ca_white_balance white_balance;
     bool position_targeting;
+    bool gimbal_vehicle_state;
     enum ca_tracking_method tracking_method;
     bool log_disarmed;
     enum ca_lidar_mode lidar;

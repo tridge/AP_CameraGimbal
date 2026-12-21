@@ -99,6 +99,7 @@ void ca_config_defaults(struct ca_config *config)
     config->metering = CA_METERING_AVERAGE;
     config->white_balance = CA_WB_AUTO;
     config->position_targeting = APCAM_DEFAULT_POSITION_TARGETING;
+    config->gimbal_vehicle_state = true;
     config->osd_recording = !APCAM_HAVE_OVERLAY_RECORDING_SELECT;
     config->tracking_method = CA_TRACK_RATE;
     for (auto &lens : config->calibration) lens.focal = 10000;
