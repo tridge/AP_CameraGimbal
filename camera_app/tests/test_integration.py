@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise concurrent UDP/TCP-to-private-UART camera protocol bridging."""
 
+import math
 import os
 import pty
 import select
@@ -112,6 +113,146 @@ class SiyiStream:
                 raise socket.timeout()
             self.sock.settimeout(remaining)
             self.buffer.extend(self.sock.recv(4096))
+
+
+def check_vehicle_state(master, client, mav_port):
+    """MAVLink vehicle state reaches the gimbal controller as SIYI 0x22 and 0x3e."""
+    from test_mavlink_integration import mavutil
+
+    link = mavutil.mavlink_connection(f"tcp:127.0.0.1:{mav_port}", source_system=1,
+                                      source_component=1)
+
+    def send_position(boot_ms, lat=-352823360, lon=1490066240):
+        link.mav.global_position_int_send(boot_ms, lat, lon, 612340, 100000, 1234, -567, 89, 0)
+
+    def heartbeat(connection):
+        connection.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_QUADROTOR,
+                                      mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, 3)
+
+    def state_frames(boot_ms, timeout=0.5, **coords):
+        heartbeat(link)
+        send_position(boot_ms, **coords)
+        link.mav.attitude_send(boot_ms, 0.1, -0.2, 1.5, 0.01, 0.02, 0.03)
+        return read_state(timeout)
+
+    def read_state(timeout):
+        found = {}
+        deadline = time.monotonic() + timeout
+        while len(found) < 2 and time.monotonic() < deadline:
+            for f in read_frames(master, 1, timeout=deadline - time.monotonic()):
+                if f[11] == 0x16 and f[19] in (0x22, 0x3E):
+                    found[f[19]] = f[20:-4]
+        return found
+
+    def check_interval(expected, connection=link):
+        deadline = time.monotonic() + (0.2 if expected is None else 2)
+        while time.monotonic() < deadline:
+            msg = connection.recv_match(type="COMMAND_LONG", blocking=True, timeout=0.2)
+            if (msg and msg.command == mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL
+                    and msg.param1 == mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE):
+                assert msg.param2 == expected, msg
+                return
+        assert expected is None, "missing ATTITUDE interval request"
+
+    try:
+        read_frames(master, 20, timeout=0.1)
+        assert set(state_frames(4000, timeout=0.2, lat=0, lon=0)) == {0x22}
+        found = state_frames(4300)
+        assert set(found) == {0x22, 0x3E}, found
+        attitude = struct.unpack("<I6f", found[0x22])
+        expected = (0.1, -0.2, 1.5, 0.01, 0.02, 0.03)
+        assert all(abs(a - b) < 1e-6 for a, b in zip(attitude[1:], expected)), attitude
+        position = struct.unpack("<I7i", found[0x3E])
+        assert position[0] == attitude[0]
+        assert position[1:] == (-352823360, 1490066240, 61234, 61234, 12340, -5670, 890), position
+        check_interval(100000)
+        link.mav.param_set_send(1, 100, b"MAV_GMB_STATE", 0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+        assert link.recv_match(type="PARAM_VALUE", blocking=True, timeout=2).param_value == 0
+        # A heartbeat on another connection must restore only the original link.
+        other = mavutil.mavlink_connection(f"tcp:127.0.0.1:{mav_port}", source_system=1,
+                                           source_component=1)
+        try:
+            heartbeat(other)
+            check_interval(0)
+            check_interval(None, other)
+        finally:
+            other.close()
+        assert not state_frames(4700, timeout=0.3)
+        check_interval(0)
+        heartbeat(link)
+        check_interval(0)
+        heartbeat(link)
+        check_interval(None)
+        link.mav.param_set_send(1, 100, b"MAV_GMB_STATE", 1, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+        assert link.recv_match(type="PARAM_VALUE", blocking=True, timeout=2).param_value == 1
+        assert set(state_frames(5700)) == {0x22, 0x3E}
+        check_interval(100000)
+        # Primary attitude with no fresh ATTITUDE: body rates of a steady turn at the yaw rate.
+        time.sleep(0.4)
+        read_frames(master, 20, timeout=0.1)
+        roll = 0.5
+
+        def primary(boot_ms, status, measured=0):
+            link.mav.autopilot_state_for_gimbal_device_send(
+                0, 0, boot_ms * 1000, [math.cos(roll / 2), math.sin(roll / 2), 0, 0],
+                0, 0, 0, 0, 0, 0.2, status, 0, measured)
+
+        primary(6500, 0, 0.2)
+        send_position(6500)
+        frames = read_state(0.2)
+        assert set(frames) == {0x22}, frames
+        attitude = struct.unpack("<I6f", frames[0x22])
+        expected = (roll, 0, 0, 0, 0.2 * math.sin(roll), 0.2 * math.cos(roll))
+        assert all(abs(a - b) < 1e-5 for a, b in zip(attitude[1:], expected)), attitude
+
+        # Recovery needs a new position. A trimmed zero yaw rate beats the command.
+        good = (mavutil.mavlink.ESTIMATOR_ATTITUDE | mavutil.mavlink.ESTIMATOR_VELOCITY_HORIZ
+                | mavutil.mavlink.ESTIMATOR_POS_HORIZ_ABS)
+        primary(6800, good)
+        frames = read_state(0.2)
+        assert set(frames) == {0x22}, frames
+        assert struct.unpack("<I6f", frames[0x22])[4:] == (0, 0, 0)
+        send_position(7100)
+        primary(7100, good)
+        assert set(read_state(0.5)) == {0x22, 0x3E}
+
+        # ATTITUDE and a new position can take over after a bad primary stream stops.
+        primary(7400, 0)
+        assert set(read_state(0.4)) == {0x22}
+        assert set(state_frames(8000, lon=0)) == {0x22, 0x3E}
+
+        # The controller's replies to the app's own packets are not passed to a SIYI
+        # client; one that feeds the state itself gets them.
+        def reply_reaches_client(sequence, control=2):
+            packet = siyi(control, sequence, 0x22, b"\x01")
+            os.write(master, private(0x0a, sequence, 0x2e, 0x34, 0x16, packet))
+            client.settimeout(0.3)
+            try:
+                while client.recv(2048) != packet:
+                    pass
+                return True
+            except socket.timeout:
+                return False
+            finally:
+                client.settimeout(1)
+
+        assert reply_reaches_client(69, control=1)  # same opcode, no ACK bit
+        assert not reply_reaches_client(70)
+        # A relay reply is not input from the external UART.
+        fed = siyi(1, 71, 0x22, bytes(28))
+        os.write(master, private(0x0a, 71, 0x2e, 0x34, 0x3f, fed))
+        assert set(state_frames(8500)) == {0x22, 0x3E}
+        # Take over while the app's 0x22 is still in flight.
+        client.send(fed)
+        deadline = time.monotonic() + 2
+        while not any(f[12:-2] == fed for f in read_frames(master, 1, timeout=0.2)):
+            assert time.monotonic() < deadline, "client vehicle state not passed on"
+        assert reply_reaches_client(72)  # outstanding app ACK
+        assert reply_reaches_client(73)  # client ACK
+        read_frames(master, 20, timeout=0.1)
+        assert not state_frames(9000, timeout=0.3)  # the client owns the feed
+    finally:
+        link.close()
 
 
 def check_lidar_telemetry(master, client, mav_port, record):
@@ -491,6 +632,7 @@ def main():
             tunneled = read_frames(master, 1)
             assert len(tunneled) == 1 and tunneled[0][12:-2] == unknown
             check_lidar_telemetry(master, client, mav_port, record)
+            check_vehicle_state(master, client, mav_port)
             client.close()
         finally:
             blocker.close()

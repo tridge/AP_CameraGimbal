@@ -1,5 +1,6 @@
 #include "camera_app/siyi.h"
 
+#include <math.h>
 #include <string.h>
 
 static uint16_t get_u16_le(const uint8_t *data)
@@ -90,6 +91,102 @@ bool ca_siyi_rewrite_payload_byte(uint8_t *packet, size_t length,
     }
     packet[8U + payload_offset] = value;
     put_u16_le(packet + length - 2U, ca_crc16(packet, length - 2U));
+    return true;
+}
+
+static void put_u32_le(uint8_t *data, uint32_t value)
+{
+    put_u16_le(data, (uint16_t)value);
+    put_u16_le(data + 2, (uint16_t)(value >> 16));
+}
+
+// 0x22: time_boot_ms, then roll, pitch, yaw and body rates as floats
+void ca_siyi_pack_attitude(uint8_t *payload, const struct ca_vehicle_state *state)
+{
+    put_u32_le(payload, state->time_ms);
+    memcpy(payload + 4, state->attitude_rad, 12);
+    memcpy(payload + 16, state->rates_rad_s, 12);
+}
+
+// 0x3e: time_boot_ms, lat, lon (1e7), alt MSL and ellipsoid (cm), NED velocity (mm/s)
+void ca_siyi_pack_position(uint8_t *payload, const struct ca_vehicle_state *state)
+{
+    put_u32_le(payload, state->time_ms);
+    put_u32_le(payload + 4, (uint32_t)state->lat_e7);
+    put_u32_le(payload + 8, (uint32_t)state->lon_e7);
+    // no geoid height in GLOBAL_POSITION_INT: the MSL altitude is sent for both
+    put_u32_le(payload + 12, (uint32_t)state->alt_msl_cm);
+    put_u32_le(payload + 16, (uint32_t)state->alt_msl_cm);
+    for (unsigned i = 0; i < 3U; i++) {
+        put_u32_le(payload + 20 + i * 4U, (uint32_t)lrintf(state->velocity_ned_m_s[i] * 1000.0f));
+    }
+}
+
+bool ca_siyi_vehicle_feed::external_data(const uint8_t *data, size_t length, uint64_t now)
+{
+    uint8_t work[256];
+    bool found = false;
+    while (length != 0U) {
+        // the kept tail lets a packet split across calls be seen whole
+        size_t used = tail_length;
+        memcpy(work, tail, used);
+        const size_t piece = length < sizeof(work) - used ? length : sizeof(work) - used;
+        memcpy(work + used, data, piece);
+        used += piece;
+        data += piece;
+        length -= piece;
+        size_t matched_end = 0;
+        for (size_t i = 0; i + CA_SIYI_MIN_PACKET <= used; i++) {
+            if (work[i] != 0x55U || work[i + 1U] != 0x66U) continue;
+            const size_t payload = get_u16_le(work + i + 3U);
+            if ((work[i + 7U] != 0x22U || payload != CA_SIYI_ATTITUDE_LENGTH) &&
+                (work[i + 7U] != 0x3eU || payload != CA_SIYI_POSITION_LENGTH)) continue;
+            struct ca_siyi_packet packet;
+            size_t consumed;
+            if (i + CA_SIYI_MIN_PACKET + payload <= used &&
+                ca_siyi_parse_one(work + i, CA_SIYI_MIN_PACKET + payload, &packet, &consumed) == 1) {
+                // UART traffic pauses the feed without taking over tunnel replies.
+                client_ms = now;
+                found = true;
+                matched_end = i + consumed;
+                i = matched_end - 1U;
+            }
+        }
+        const size_t remaining = used - matched_end;
+        tail_length = (uint8_t)(remaining < sizeof(tail) ? remaining : sizeof(tail));
+        memcpy(tail, work + used - tail_length, tail_length);
+    }
+    return found;
+}
+
+void ca_siyi_vehicle_feed::client_sent(const ca_siyi_packet &packet, uint64_t now)
+{
+    if (packet.opcode == 0x22U && packet.payload_length == CA_SIYI_ATTITUDE_LENGTH)
+        own_attitude = false;
+    else if (packet.opcode == 0x3eU && packet.payload_length == CA_SIYI_POSITION_LENGTH)
+        own_position = false;
+    else
+        return;
+    client_ms = now;
+}
+
+bool ca_siyi_vehicle_feed::own_reply(uint8_t opcode, uint8_t control) const
+{
+    // MT11 assigns its own reply sequences. Give the latest sender of each
+    // opcode priority even if the previous sender never got a reply.
+    return (control & 2U) && ((opcode == 0x22U && own_attitude) || (opcode == 0x3eU && own_position));
+}
+
+bool ca_siyi_vehicle_feed::log_reply(const uint8_t *data, size_t length, uint64_t now)
+{
+    // Sample only valid ACKs to our own feed, independently for each opcode.
+    if (length < CA_SIYI_MIN_PACKET || !own_reply(data[7], data[2])) return true;
+    ca_siyi_packet packet;
+    size_t consumed;
+    if (ca_siyi_parse_one(data, length, &packet, &consumed) != 1 || consumed != length) return true;
+    uint64_t &last = packet.opcode == 0x22U ? attitude_reply_log_ms : position_reply_log_ms;
+    if (last && now - last < 1000U) return false;
+    last = now;
     return true;
 }
 

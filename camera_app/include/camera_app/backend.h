@@ -120,6 +120,9 @@ bool ca_backend_take_lidar_override(struct ca_backend *backend);
 int ca_backend_request_lidar(struct ca_backend *backend);
 bool ca_backend_lidar(const struct ca_backend *backend, struct ca_lidar_range *range);
 int ca_backend_request_gimbal_attitude(struct ca_backend *backend);
+/* SIYI targets: send the vehicle's attitude (0x22) and, if known, its position and velocity (0x3e). */
+struct ca_vehicle_state;
+int ca_backend_send_vehicle_state(struct ca_backend *backend, const struct ca_vehicle_state *state);
 bool ca_backend_gimbal_attitude(const struct ca_backend *backend,
                                 struct ca_gimbal_attitude *attitude);
 int ca_backend_set_gimbal_angles(struct ca_backend *backend, float pitch_rad,

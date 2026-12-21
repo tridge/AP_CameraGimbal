@@ -73,6 +73,8 @@
 #define CA_MAVLINK_UART_OUTPUT (MAVLINK_MAX_PACKET_LEN * 16U)
 #define VEHICLE_ATTITUDE_TIMEOUT_MS ca_yaw_history::hold_ms
 #define VEHICLE_HEARTBEAT_TIMEOUT_MS 5000U
+#define VEHICLE_STATE_FRESH_MS 1000U // attitude passed to the gimbal
+#define VEHICLE_GYRO_FRESH_MS 300U   // body rates from ATTITUDE
 #define VEHICLE_POSITION_TIMEOUT_MS 1500U
 #define VEHICLE_PREDICTION_MS ca_yaw_history::prediction_ms
 #define TARGET_LOCATION_INTERVAL_MS 100U
@@ -194,6 +196,22 @@ struct ca_mavlink_server {
     int32_t vehicle_lon_e7;
     float vehicle_alt_amsl_m;
     float vehicle_vn_m_s, vehicle_ve_m_s, vehicle_vd_m_s;
+#if APCAM_HAVE_SIYI
+    float vehicle_attitude_rad[3];
+    float vehicle_yaw_rate;
+    float vehicle_gyro[3];        // body rates from ATTITUDE
+    uint64_t vehicle_gyro_ms, vehicle_gyro_sample_ms; // arrival and mapped sample times
+    uint64_t gimbal_primary_ms;   // uncapped quaternion time, including estimator delay
+    uint64_t vehicle_state_ms;    // mapped time of the attitude to send
+    uint64_t gimbal_estimate_good_since_ms;
+    uint64_t gimbal_position_min_ms;
+    struct attitude_interval {
+        struct route route;
+        unsigned restores;
+    } attitude_intervals[2 * CA_MAVLINK_CLIENTS + 3]; // TCP, UDP, UART, MCU and proxy
+    bool vehicle_state_pending;   // an attitude not yet sent to the gimbal
+    uint64_t vehicle_state_sent_ms;
+#endif
     int32_t target_lat_e7;
     int32_t target_lon_e7;
     float target_alt_amsl_m;
@@ -1474,9 +1492,70 @@ static bool current_vehicle_position(const struct ca_mavlink_server *server,
     return true;
 }
 
+static int request_interval(struct ca_mavlink_server *server, const struct route *route,
+                            uint32_t id, uint32_t interval_us)
+{
+    mavlink_message_t message;
+    mavlink_command_long_t command = {};
+    command.param1 = (float)id;
+    command.param2 = (float)interval_us;
+    command.command = MAV_CMD_SET_MESSAGE_INTERVAL;
+    command.target_system = server->autopilot_system_id;
+    command.target_component = server->autopilot_component_id;
+#if APCAM_GIMBAL_OPTIONAL
+    (void)mavlink_msg_command_long_encode_status(
+        server->system_id, route->kind == ROUTE_MCU || !have_gimbal(server)
+            ? server->camera_component_id : server->gimbal_component_id,
+        &server->encode_status, &message, &command);
+#else
+    (void)mavlink_msg_command_long_encode_status(
+        server->system_id, route->kind == ROUTE_MCU ? server->camera_component_id : server->gimbal_component_id,
+        &server->encode_status, &message, &command);
+#endif
+    return send_message(server, route, &message);
+}
+
+#if APCAM_HAVE_SIYI && !defined(CAMERA_APP_ZT30_RAM)
+static void request_attitude(struct ca_mavlink_server *server, const struct route *route)
+{
+    // Most recent first. Only UDP endpoints can disappear without a close.
+    ca_mavlink_server::attitude_interval *entry = nullptr;
+    ca_mavlink_server::attitude_interval *oldest_udp = nullptr;
+    for (auto &item : server->attitude_intervals) {
+        if (!item.restores) {
+            entry = &item;
+        } else if (item.route.kind == route->kind && item.route.client == route->client &&
+                   item.route.address.sin_addr.s_addr == route->address.sin_addr.s_addr &&
+                   item.route.address.sin_port == route->address.sin_port) {
+            entry = &item;
+            break;
+        } else if (item.route.kind == ROUTE_UDP) {
+            oldest_udp = &item;
+        }
+    }
+    if (!entry) {
+        if (!oldest_udp) return;
+        entry = oldest_udp;
+        (void)request_interval(server, &entry->route, MAVLINK_MSG_ID_ATTITUDE, 0);
+    }
+    if (request_interval(server, route, MAVLINK_MSG_ID_ATTITUDE, 100000U) != 0) return;
+    *entry = {*route, 3U};
+    std::rotate(server->attitude_intervals, entry, entry + 1);
+}
+#endif
+
 static void request_telemetry_intervals(struct ca_mavlink_server *server,
                                         const struct route *route)
 {
+#if APCAM_HAVE_SIYI
+    if (!server->settings.gimbal_vehicle_state) {
+        // Retry on successive heartbeats. COMMAND_LONG delivery is not guaranteed.
+        for (auto &item : server->attitude_intervals) {
+            if (item.restores && request_interval(server, &item.route, MAVLINK_MSG_ID_ATTITUDE, 0) == 0)
+                item.restores--;
+        }
+    }
+#endif
     uint64_t now = monotonic_ms();
     if (server->last_telemetry_request_ms != 0U &&
         now - server->last_telemetry_request_ms <
@@ -1498,25 +1577,11 @@ static void request_telemetry_intervals(struct ca_mavlink_server *server,
         {MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 1000000U},
     };
     server->last_telemetry_request_ms = now;
-    for (unsigned i = 0; i < sizeof(messages) / sizeof(messages[0]); i++) {
-        mavlink_message_t message;
-        mavlink_command_long_t command = {};
-        command.param1 = (float)messages[i].id;
-        command.param2 = (float)messages[i].interval_us;
-        command.command = MAV_CMD_SET_MESSAGE_INTERVAL;
-        command.target_system = server->autopilot_system_id;
-        command.target_component = server->autopilot_component_id;
-#if APCAM_GIMBAL_OPTIONAL
-        (void)mavlink_msg_command_long_encode_status(
-            server->system_id, route->kind == ROUTE_MCU || !have_gimbal(server)
-                ? server->camera_component_id : server->gimbal_component_id,
-            &server->encode_status, &message, &command);
-#else
-        (void)mavlink_msg_command_long_encode_status(
-            server->system_id, route->kind == ROUTE_MCU ? server->camera_component_id : server->gimbal_component_id,
-            &server->encode_status, &message, &command);
+#if APCAM_HAVE_SIYI && !defined(CAMERA_APP_ZT30_RAM)
+    if (server->settings.gimbal_vehicle_state) request_attitude(server, route);
 #endif
-        (void)send_message(server, route, &message);
+    for (const auto &message : messages) {
+        (void)request_interval(server, route, message.id, message.interval_us);
     }
 }
 
@@ -2135,6 +2200,22 @@ static void save_vehicle_attitude(struct ca_mavlink_server *server,
     ca_metadata_set_vehicle_attitude_motion(roll, pitch, yaw, yaw_rate, sample_ms);
 }
 
+#if APCAM_HAVE_SIYI
+static void queue_gimbal_attitude(struct ca_mavlink_server *server,
+                                  float roll, float pitch, float yaw, float yaw_rate,
+                                  uint64_t sample_ms)
+{
+    // The primary and fallback clocks only reject reordering within each stream.
+    if (!sample_ms || sample_ms < server->vehicle_state_ms) return;
+    server->vehicle_attitude_rad[0] = roll;
+    server->vehicle_attitude_rad[1] = pitch;
+    server->vehicle_attitude_rad[2] = yaw;
+    server->vehicle_yaw_rate = isfinite(yaw_rate) ? yaw_rate : 0.0f;
+    server->vehicle_state_ms = sample_ms;
+    server->vehicle_state_pending = true;
+}
+#endif
+
 static void handle_autopilot_state_for_gimbal(
     struct ca_mavlink_server *server,
     const mavlink_message_t *message)
@@ -2168,16 +2249,47 @@ static void handle_autopilot_state_for_gimbal(
     float yaw_rate = message->len >= 57U ? state.angular_velocity_z : NAN;
     if (!isfinite(yaw_rate)) yaw_rate = state.feed_forward_angular_velocity_z;
     if (!isfinite(yaw_rate)) yaw_rate = 0.0f;
+#if APCAM_HAVE_SIYI
+    const uint64_t previous_ms = server->attitude_clock.unclamped_ms;
+#endif
     uint64_t sample_ms;
     bool reset;
     if (!server->attitude_clock.sample(state.time_boot_us, 1, monotonic_ms() * 1000,
                                        sample_ms, reset)) return;
     save_vehicle_attitude(server, roll, pitch, yaw, yaw_rate, sample_ms, true, reset);
+#if APCAM_HAVE_SIYI
+    const uint64_t message_ms = server->attitude_clock.unclamped_ms;
+    const uint32_t delay_ms = state.q_estimated_delay_us / 1000U;
+    server->gimbal_primary_ms = message_ms > delay_ms ? message_ms - delay_ms : 0;
+    // Some senders leave the entire status field unset.
+    if (!state.estimator_status || (state.estimator_status & ESTIMATOR_ATTITUDE)) {
+        // MAVLink 2 trims a measured zero. Never use commanded motion as a gyro sample.
+        queue_gimbal_attitude(server, roll, pitch, yaw, state.angular_velocity_z, server->gimbal_primary_ms);
+    } else if (server->gimbal_primary_ms >= server->vehicle_state_ms) {
+        server->vehicle_state_pending = false;
+    }
+    const uint16_t estimates = ESTIMATOR_VELOCITY_HORIZ | ESTIMATOR_POS_HORIZ_ABS;
+    if ((state.estimator_status & estimates) != estimates) {
+        server->gimbal_estimate_good_since_ms = 0;
+        server->gimbal_position_min_ms = message_ms + VEHICLE_PREDICTION_MS + 1U;
+    } else {
+        if (!server->gimbal_estimate_good_since_ms || message_ms > previous_ms + VEHICLE_PREDICTION_MS) {
+            server->gimbal_estimate_good_since_ms = message_ms;
+        }
+        // Recovery can allow earlier fixes, but must preserve fixes from fallback.
+        server->gimbal_position_min_ms = std::min(server->gimbal_position_min_ms, message_ms);
+    }
+#endif
     ca_metadata_set_velocity(state.vx, state.vy, state.vz, sample_ms);
     CA_BINLOG(CA_LOG_ATT, ca_log_att, .boot_ms=(uint32_t)(state.time_boot_us/1000),
         .source=1, .roll=roll*57.295779513f,.pitch=pitch*57.295779513f,
         .yaw=yaw*57.295779513f,.rollrate=NAN,.pitchrate=NAN,.yawrate=yaw_rate*57.295779513f,
         .source_system=message->sysid,.source_component=message->compid);
+}
+
+static bool primary_attitude_fresh(uint64_t sample_ms, uint64_t now)
+{
+    return sample_ms && now - sample_ms <= VEHICLE_PREDICTION_MS;
 }
 
 static void handle_attitude(struct ca_mavlink_server *server,
@@ -2205,13 +2317,27 @@ static void handle_attitude(struct ca_mavlink_server *server,
     const uint64_t now = monotonic_ms();
     if (!server->fallback_clock.sample(attitude.time_boot_ms, 1000, now * 1000,
                                        sample_ms, reset)) return;
-    if (server->primary_attitude_ms &&
-        now - server->primary_attitude_ms <= VEHICLE_PREDICTION_MS) return;
+#if APCAM_HAVE_SIYI
+    if (isfinite(attitude.rollspeed) && isfinite(attitude.pitchspeed) && isfinite(attitude.yawspeed)) {
+        server->vehicle_gyro[0] = attitude.rollspeed;
+        server->vehicle_gyro[1] = attitude.pitchspeed;
+        server->vehicle_gyro[2] = attitude.yawspeed;
+        server->vehicle_gyro_ms = now;
+        server->vehicle_gyro_sample_ms = server->fallback_clock.unclamped_ms;
+    }
+#endif
     /* ATTITUDE rates are body rates; convert to Euler yaw rate. */
     float cp = cosf(attitude.pitch);
     float yaw_rate = fabsf(cp) > 0.01f ?
         (attitude.pitchspeed * sinf(attitude.roll) +
          attitude.yawspeed * cosf(attitude.roll)) / cp : NAN;
+#if APCAM_HAVE_SIYI
+    if (!primary_attitude_fresh(server->gimbal_primary_ms, now)) {
+        queue_gimbal_attitude(server, attitude.roll, attitude.pitch, attitude.yaw, yaw_rate,
+                              server->fallback_clock.unclamped_ms);
+    }
+#endif
+    if (primary_attitude_fresh(server->primary_attitude_ms, now)) return;
     if (!isfinite(yaw_rate)) {
         // Vertical pitch makes Euler yaw rate undefined, not the measured
         // attitude. Preserve metadata without feeding an invalid rate to ROI.
@@ -2541,7 +2667,7 @@ static bool live_config_parameter(size_t index)
                     !strcmp(name,"RAW_STREAM_FPS") || !strcmp(name,"RAW_RECORD_FPS") ||
                     !strcmp(name,"LOG_DISARMED") || !strcmp(name,"REC_AUTOSTART") ||
                     !strncmp(name,"CAL_",4) || !strncmp(name,"SURV_",5) || !strcmp(name,"OSD_CROSS") || !strcmp(name,"OSD_RECORD") ||
-                    !strcmp(name,"MAV_POS_TARGET") || !strcmp(name,"TRACK_METHOD") || !strcmp(name,"THERMAL_PALETTE") || !strcmp(name,"THERMAL_HFOV_CD") || !strcmp(name,"OSD_THERMAL_FOV") ||
+                    !strcmp(name,"MAV_POS_TARGET") || !strcmp(name,"MAV_GMB_STATE") || !strcmp(name,"TRACK_METHOD") || !strcmp(name,"THERMAL_PALETTE") || !strcmp(name,"THERMAL_HFOV_CD") || !strcmp(name,"OSD_THERMAL_FOV") ||
                     !strncmp(name,"DET_",4));
 #else
     const char *name = ca_config_param_name(index);
@@ -2619,6 +2745,10 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
     if(memcmp(&next->survey,&previous.survey,sizeof(next->survey)) || !next->position_targeting || pipeline)
         survey_pause(server,"survey paused: configuration changed");
     ca_calibration_reload(*next);
+#if APCAM_HAVE_SIYI
+    if (next->gimbal_vehicle_state != previous.gimbal_vehicle_state)
+        server->last_telemetry_request_ms = 0;
+#endif
     server->settings = *next;
     server->photo_scope = next->photo_scope;
     if (next->position_targeting != previous.position_targeting) send_gimbal_information(server, NULL);
@@ -3407,6 +3537,14 @@ static void close_client(struct ca_mavlink_server *server, unsigned slot)
         if (server->ext_lists[i].route.kind == ROUTE_TCP &&
             server->ext_lists[i].route.client == slot) server->ext_lists[i].active = false;
     }
+#if APCAM_HAVE_SIYI
+    for (auto &item : server->attitude_intervals) {
+        if (item.restores && item.route.kind == ROUTE_TCP && item.route.client == slot) {
+            item.restores = 0;
+            server->last_telemetry_request_ms = 0;
+        }
+    }
+#endif
     if (server->have_flight_controller_route && server->flight_controller_route.kind == ROUTE_TCP &&
         server->flight_controller_route.client == slot) server->have_flight_controller_route = false;
     (void)ca_poll_change(server->pollset, CA_POLL_DEL,
@@ -3740,6 +3878,55 @@ static void update_zoom(struct ca_mavlink_server *server, uint64_t now)
     }
 }
 
+#if APCAM_HAVE_SIYI
+static bool gimbal_position_valid(const struct ca_mavlink_server *server, uint64_t now)
+{
+    // A newer fix may arrive before the primary sample that sets the minimum.
+    const uint64_t fix_ms = server->position_clock.unclamped_ms;
+    return server->have_vehicle_position && fix_ms >= server->gimbal_position_min_ms &&
+        now < fix_ms + VEHICLE_POSITION_TIMEOUT_MS &&
+        (server->vehicle_lat_e7 != 0 || server->vehicle_lon_e7 != 0 ||
+         (server->gimbal_estimate_good_since_ms && fix_ms >= server->gimbal_estimate_good_since_ms &&
+          primary_attitude_fresh(server->attitude_clock.unclamped_ms, now)));
+}
+
+// Pass each new vehicle attitude, with the position and velocity when fresh, to
+// the gimbal controller for its own attitude estimate. At most 20 Hz.
+static void update_gimbal_vehicle_state(struct ca_mavlink_server *server, uint64_t now)
+{
+    if (!server->vehicle_state_pending || now - server->vehicle_state_sent_ms < 50U) return;
+    server->vehicle_state_pending = false;
+    // an attitude held up by a stalled loop is dropped, not sent late
+    if (!server->settings.gimbal_vehicle_state ||
+        now >= server->vehicle_state_ms + VEHICLE_STATE_FRESH_MS) return;
+    server->vehicle_state_sent_ms = now;
+    struct ca_vehicle_state state = {};
+    state.time_ms = (uint32_t)now;
+    memcpy(state.attitude_rad, server->vehicle_attitude_rad, sizeof(state.attitude_rad));
+    // Judge gyro freshness by arrival and pair samples by mapped time.
+    if (server->vehicle_gyro_ms != 0U && now - server->vehicle_gyro_ms < VEHICLE_GYRO_FRESH_MS &&
+        server->vehicle_state_ms < server->vehicle_gyro_sample_ms + VEHICLE_GYRO_FRESH_MS) {
+        memcpy(state.rates_rad_s, server->vehicle_gyro, sizeof(state.rates_rad_s));
+    } else {
+        // only the earth-frame yaw rate is known: the body rates of a steady turn at that rate
+        const float roll = state.attitude_rad[0], pitch = state.attitude_rad[1];
+        state.rates_rad_s[0] = -server->vehicle_yaw_rate * sinf(pitch);
+        state.rates_rad_s[1] = server->vehicle_yaw_rate * sinf(roll) * cosf(pitch);
+        state.rates_rad_s[2] = server->vehicle_yaw_rate * cosf(roll) * cosf(pitch);
+    }
+    if (gimbal_position_valid(server, now)) {
+        state.have_position = true;
+        state.lat_e7 = server->vehicle_lat_e7;
+        state.lon_e7 = server->vehicle_lon_e7;
+        state.alt_msl_cm = (int32_t)lrintf(server->vehicle_alt_amsl_m * 100.0f);
+        state.velocity_ned_m_s[0] = server->vehicle_vn_m_s;
+        state.velocity_ned_m_s[1] = server->vehicle_ve_m_s;
+        state.velocity_ned_m_s[2] = server->vehicle_vd_m_s;
+    }
+    (void)ca_backend_send_vehicle_state(server->backend, &state);
+}
+#endif
+
 #if APCAM_HAVE_LIDAR
 static void update_lidar(struct ca_mavlink_server *server, uint64_t now)
 {
@@ -3877,6 +4064,9 @@ void ca_mavlink_server_periodic(struct ca_mavlink_server *server)
     }
 #if APCAM_HAVE_LIDAR
     update_lidar(server, monotonic_ms());
+#endif
+#if APCAM_HAVE_SIYI
+    update_gimbal_vehicle_state(server, monotonic_ms());
 #endif
     ca_metadata_record_sample(now);
     update_survey(server, now);

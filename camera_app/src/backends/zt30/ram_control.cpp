@@ -28,6 +28,7 @@ int ca_backend_handle_private(ca_backend*,const ca_private_frame*) { return unsu
 int ca_backend_write_external_uart(ca_backend*,const uint8_t*,size_t) { return unsupported(); }
 void ca_backend_periodic(ca_backend*) {}
 int ca_backend_request_gimbal_attitude(ca_backend*) { return unsupported(); }
+int ca_backend_send_vehicle_state(ca_backend*,const ca_vehicle_state*) { return unsupported(); }
 bool ca_backend_gimbal_attitude(const ca_backend*,ca_gimbal_attitude*) { return false; }
 int ca_backend_set_gimbal_angles(ca_backend*,float,float) { return unsupported(); }
 int ca_backend_set_gimbal_rates(ca_backend*,float,float) { return unsupported(); }

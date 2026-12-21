@@ -45,10 +45,10 @@ def siyi(control, sequence, opcode, payload=b""):
     return frame + struct.pack("<H", crc16(frame))
 
 
-def a8_frame(flags, sequence, subcommand, payload=b""):
+def a8_frame(flags, sequence, subcommand, payload=b"", destination=0x2C):
     header = bytearray([
         0xAA, flags, 0x02, len(payload), 0,
-        sequence & 0xFF, sequence >> 8, 0x2E, 0x2C, 0x6B, subcommand,
+        sequence & 0xFF, sequence >> 8, 0x2E, destination, 0x6B, subcommand,
     ])
     header[4] = crc8(header[:4])
     frame = bytes(header) + payload
@@ -146,6 +146,35 @@ def check_mount_commands(master, mavlink, client, inverted):
     assert actual_rate == (-20, 10), actual_rate
 
 
+def check_vehicle_state(master, port):
+    """The shared A8/ZR10/ZT30 backend passes the vehicle attitude to the MCU as 0x22."""
+    autopilot = mavutil.mavlink_connection(
+        f"tcp:127.0.0.1:{port}", source_system=1, source_component=1)
+    try:
+        # Neither a relay reply nor traffic for another destination owns the feed.
+        fed = siyi(1, 70, 0x22, bytes(28))
+        deadline = time.monotonic() + 5
+        boot_ms = 1000
+        while time.monotonic() < deadline:
+            os.write(master, a8_frame(0x0A, 70, 0x3F, fed) +
+                     a8_frame(0x08, 71, 0x3F, fed, destination=0x34))
+            autopilot.mav.heartbeat_send(
+                mavutil.mavlink.MAV_TYPE_FIXED_WING,
+                mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0,
+                mavutil.mavlink.MAV_STATE_ACTIVE)
+            autopilot.mav.attitude_send(boot_ms, 0.1, -0.2, 1.5, 0.01, 0.02, 0.03)
+            boot_ms += 100
+            for frame in read_a8_frames(master, 4, 0.2):
+                if frame[10] == 0x16 and frame[18] == 0x22:
+                    values = struct.unpack("<I6f", frame[19:-4])
+                    expected = (0.1, -0.2, 1.5, 0.01, 0.02, 0.03)
+                    assert all(abs(a - b) < 1e-6 for a, b in zip(values[1:], expected)), values
+                    return
+        raise AssertionError("no vehicle attitude sent to the MCU")
+    finally:
+        autopilot.close()
+
+
 def test_upright_yaw(binary):
     """Check both A8 yaw protocols in an explicitly upright mounting."""
     master, slave = pty.openpty()
@@ -212,6 +241,7 @@ def test_upright_yaw(binary):
             assert abs(yaw - 12.2) < 0.1
             assert abs(math.degrees(status.angular_velocity_z) - 0.3) < 0.1
             check_mount_commands(master, mavlink, client, inverted=False)
+            check_vehicle_state(master, mavlink_port)
             mavlink.close()
             client.close()
         finally:
