@@ -96,6 +96,10 @@ struct ca_backend {
     ca_siyi_vehicle_feed vehicle_feed;
     bool app_lidar_enabled; // reported in LIDR
     bool lidar_enabled; // includes SIYI client commands
+    uint64_t encoder_ms; // last joint encoder frame
+    uint8_t encoder_polls; // SIYI client reads awaiting a reply
+    bool encoder_client_stream; // a SIYI client asked for the stream
+    bool encoder_ack_pending; // reply to the app's own stream request
 };
 
 static void emit_feedback(struct ca_backend *backend, uint8_t feedback);
@@ -472,6 +476,26 @@ static void handle_private(void *opaque, const struct ca_private_frame *frame)
                 backend->attitude.timestamp_ms = monotonic_ms();
                 ca_binlog_feedback(&backend->attitude);
                 backend->have_attitude = true;
+            }
+            if (packet.opcode == 0x26U && packet.payload_length >= 6U) {
+                // raw joint angles, decidegrees, yaw pitch roll
+                float joint[3];
+                for (size_t i = 0; i < 3U; i++) {
+                    joint[i] = (int16_t)((uint16_t)packet.payload[i * 2U] |
+                        ((uint16_t)packet.payload[i * 2U + 1U] << 8U)) / 10.0f;
+                }
+                ca_binlog_encoders(joint[0], joint[1], joint[2]);
+                backend->encoder_ms = monotonic_ms();
+                // the app's stream only reaches clients that asked for encoders
+                if (backend->encoder_polls != 0U) {
+                    backend->encoder_polls--;
+                } else if (!backend->encoder_client_stream) {
+                    return;
+                }
+            }
+            if (packet.opcode == 0x25U && backend->encoder_ack_pending) {
+                backend->encoder_ack_pending = false;
+                return;
             }
             if (packet.opcode == 0x15U && packet.payload_length >= 2U) {
                 // decimetres; 0 when there is no return
@@ -948,6 +972,12 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
     ca_angle_target_invalidate_siyi(&backend->angle_target, packet.opcode, packet.payload, packet.payload_length);
     int result = send_private(backend, 0x08, MT11_TUNNEL, packet_data, (uint16_t)length);
     if (result == 0) backend->vehicle_feed.client_sent(packet, monotonic_ms());
+    if (result == 0 && packet.opcode == 0x26U && backend->encoder_polls < UINT8_MAX) backend->encoder_polls++;
+    if (result == 0 && packet.opcode == 0x25U && packet.payload_length == 2U && packet.payload[0] == 3U) {
+        // a client stream replaces the app's; stopping it lets the app's restart
+        backend->encoder_client_stream = packet.payload[1] != 0U;
+        backend->encoder_ack_pending = false;
+    }
     if (result == 0 && packet.opcode == 0x32U && packet.payload_length == 1U && packet.payload[0] <= 1U) {
         set_lidar_state(backend, packet.payload[0] != 0U);
         backend->lidar_override = true;
@@ -1020,6 +1050,17 @@ static int send_public_command(struct ca_backend *backend, uint8_t opcode,
 
 int ca_backend_request_gimbal_attitude(struct ca_backend *backend)
 {
+    if (backend == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    // keep the 50Hz joint encoder stream running, logged as GENC
+    const uint64_t now = monotonic_ms();
+    if (now - backend->encoder_ms >= 1000U) {
+        const uint8_t stream[] = {3U, 6U};
+        backend->encoder_ms = now;
+        if (send_public_command(backend, 0x25U, stream, sizeof(stream)) == 0) backend->encoder_ack_pending = true;
+    }
     return send_public_command(backend, 0x0dU, NULL, 0U);
 }
 
