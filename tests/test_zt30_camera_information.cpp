@@ -10,6 +10,7 @@ static float thermal_hfov;
 static unsigned tracking_stops;
 void ca_media_tracking_stop(ca_media*,ca_tracking_owner) { ++tracking_stops; }
 int ca_backend_set_gimbal_rates(ca_backend*,float,float) { return 0; }
+int ca_backend_set_private_rates(ca_backend*,float,float) { return 0; }
 void ca_media_survey_cancel(ca_media*) {}
 bool ca_media_recording(const ca_media*) { return false; }
 void ca_binlog_message(const char*) {}

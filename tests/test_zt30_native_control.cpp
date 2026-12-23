@@ -52,9 +52,9 @@ static ca_siyi_packet sdk(const std::vector<uint8_t>& wire) {
     assert(ca_siyi_parse_one(wire.data()+11,wire.size()-13,&p,&consumed)==1);
     assert(consumed==wire.size()-13);return p;
 }
-static void reply(ca_backend *b,int fd,uint8_t sub,const uint8_t *data,size_t n) {
+static void reply(ca_backend *b,int fd,uint8_t sub,const uint8_t *data,size_t n,uint8_t link=0x6b) {
     std::vector<uint8_t> v(n+13);v[0]=0xaa;v[1]=0x0a;v[2]=2;v[3]=n;v[4]=ca_crc8_maxim(v.data(),4);
-    v[5]=43;v[7]=0x2e;v[8]=0x2c;v[9]=0x6b;v[10]=sub;memcpy(v.data()+11,data,n);
+    v[5]=43;v[7]=0x2e;v[8]=0x2c;v[9]=link;v[10]=sub;memcpy(v.data()+11,data,n);
     uint16_t crc=ca_crc16(v.data(),v.size()-2);v[v.size()-2]=crc;v.back()=crc>>8;
     assert(send(fd,v.data(),v.size(),0)==ssize_t(v.size()));assert(ca_backend_handle_fd(b)==0);
 }
@@ -319,13 +319,52 @@ int main() {
     usleep(180000);ca_backend_periodic(b);
     {auto v=take(fds[1]);auto p=sdk(v);assert(p.opcode==7 && !p.payload[0] && !p.payload[1]);}
     {auto v=take(fds[1]);assert(sdk(v).opcode==0x0d);}assert(!b->rate_stop_ms && empty(fds[1]));
+    // Private tracking keeps the calibrated limits and requires valid feedback.
+    attitude(b,fds[1]);
+    assert(ca_backend_set_private_rates(b,-10,10)==0);
+    {
+        auto v=take(fds[1]);
+        assert(v[1]==9 && v[7]==0x2c && v[8]==0x2e && v[9]==0x11 && v[10]==0x9a);
+        assert(v[11]==45 && (int8_t)v[12]==-45);
+    }
+    // Native ZT30 rejects even a well-formed preset without stopping tracking.
+    assert(ca_backend_handle_private(b,&private_cmd)<0 && empty(fds[1]) && b->private_rate.deadline_ms);
+    const uint8_t no_preset=0;
+    private_cmd.command=0x9b;private_cmd.payload=&no_preset;
+    for (uint16_t length : {0,1}) {
+        private_cmd.payload_length=length;
+        assert(ca_backend_handle_private(b,&private_cmd)<0 && empty(fds[1]) && b->private_rate.deadline_ms);
+    }
+    // A failed release blocks public motion until the retry can get through.
+    while(send(fds[0],junkwire.data(),junkwire.size(),0)>0) {}
+    assert(ca_backend_set_gimbal_rates(b,0,.1f)<0 && b->private_rate.stopping);
+    assert(ca_backend_rate_stop_pending(b));
+    while(recv(fds[1],discard,sizeof(discard),0)>0) {}
+    usleep(180000);
+    ca_backend_periodic(b);
+    for (unsigned i=0;i<2;i++) {
+        auto v=take(fds[1]);
+        assert(v[9]==0x11 && v[10]==0x9a && !v[11] && !v[12]);
+    }
+    assert(!ca_backend_rate_stop_pending(b) && sdk(take(fds[1])).opcode==0x0d);
     attitude(b,fds[1]);b->private_emit=private_emit;
     const uint8_t private_rates[2]={128,100};private_cmd.command=0x9a;private_cmd.payload=private_rates;
     private_cmd.payload_length=2;private_cmd.control=9;private_cmd.sequence=97;private_cmd.source=0x2c;
     assert(ca_backend_handle_private(b,&private_cmd)==0 && private_replies==1);
+    reply(b,fds[1],0x9a,&one,1,0x11);
+    assert(private_replies==1);
+    assert(ca_backend_forwarded_rate_active(b));
     {auto v=take(fds[1]);auto p=sdk(v);assert((int8_t)p.payload[0]==-45 && p.payload[1]==45);}
+    // Losing the UniGCS client stops its own demand at once, but no other.
+    ca_backend_release_forwarded_rate(b);
+    assert(!ca_backend_forwarded_rate_active(b));
+    {auto v=take(fds[1]);auto p=sdk(v);assert(p.opcode==7 && !p.payload[0] && !p.payload[1]);}
+    assert(ca_backend_set_gimbal_rates(b,0,.1f)==0);take(fds[1]);
+    assert(!ca_backend_forwarded_rate_active(b));
+    ca_backend_release_forwarded_rate(b);assert(empty(fds[1]) && b->rate_stop_ms);
     assert(dev_rates(b,0,0)==0);take(fds[1]);
     b->attitude.timestamp_ms=monotonic_ms()-1001;assert(!ca_backend_has_gimbal(b));
+    assert(ca_backend_set_private_rates(b,0,.1f)<0 && empty(fds[1]));
     assert(ca_backend_set_gimbal_rates(b,0,.1f)<0 && empty(fds[1]));
     assert(ca_backend_set_gimbal_rates(b,0,0)==0);take(fds[1]);
     b->orientation=CA_MOUNT_UPRIGHT;b->mounting_direction_known=false;uint8_t two=2;reply(b,fds[1],0x17,&two,1);attitude(b,fds[1],1800);
