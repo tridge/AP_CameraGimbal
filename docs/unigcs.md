@@ -316,7 +316,7 @@ UniGCS link `11`, destination `2E` (or commands in the older A8 network format):
 
 | Command | Payload | Behaviour |
 | --- | --- | --- |
-| `9A` | Signed yaw and pitch bytes, each -100 to 100 | Same rate control as public SDK `07`; zero stops motion |
+| `9A` | Signed yaw and pitch bytes, each -100 to 100 | Private rate control; zero stops motion. UniGCS repeats the demand while a pan is held. Without a refresh, the demand expires after 1 s in SITL and on MT11, A8 and ZR10, or 150 ms on native ZT30 |
 | `9B` | `01` | Centre yaw and pitch |
 | `9B` | `02` | Centre yaw and look down |
 | `9B` | `03` | Centre yaw, preserving pitch |
@@ -327,6 +327,9 @@ requested. Invalid preset IDs return `00`; malformed lengths are ignored.
 Control `08` applies the command without an acknowledgement. Motion shares
 the simulator's public SDK state and motor response. Presets target a physical
 downward pitch of -90 degrees, clamped to the simulated gimbal's limits.
+
+On the MT11 camera an optical zoom can delay the 1 s stop until the lens move
+ends, up to about 2 s.
 
 The UniGCS capture on 2026-09-25 contains all four `9B` values. The stock
 MCU image (`5c78d9cc854ba9ff6f49697c761367cc8d447976f451fe727ed408d306c5b038`)

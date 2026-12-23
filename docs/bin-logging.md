@@ -37,7 +37,7 @@ are not logged.
 | GIMU | MT11 gimbal IMU snapshot, including temperature and heater state (1 Hz) |
 | GEXT | MT11 external attitude availability reported by the gimbal MCU (1 Hz) |
 | PIDP / PIDY | Target/actual angle, reported rate, feed-forward, error, P/I/D, output, loop interval and feedback age |
-| GCMD | Backend angle/rate requests and quantised wire commands (Mode 1/2); Z1-Mini has no equivalent wire rate and logs NaN there |
+| GCMD | Backend angle/rate requests and quantised wire commands (Mode 1 angle, 2 rate, 4 private rate); Z1-Mini has no equivalent wire rate and logs NaN there |
 | VEND | Received SIYI command opcode, full payload length, and first 31 payload bytes in hexadecimal |
 | CMD | Incoming MAVLink commands (Result 255) and their acknowledgements |
 | MODE | Vehicle flight mode, armed state, geographic ROI active (Mode 1), tracking method, yaw lock and recording state |
