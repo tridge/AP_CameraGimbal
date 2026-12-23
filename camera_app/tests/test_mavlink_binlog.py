@@ -218,6 +218,11 @@ def main():
                 assert {m.Active for m in records['VID']} == {0, 1}
                 assert not records.get('CMD'), 'old ambiguous CMD records are still emitted'
                 assert records['LIDR'] and all(m.En == 1 and 10 < m.Range < 15 for m in records['LIDR'])
+                # the sim's joints follow its attitude; its loop limits the stream to about 20 Hz
+                encoders = records['GENC']
+                span = (encoders[-1].TimeUS - encoders[0].TimeUS) * 1e-6
+                assert len(encoders) > 10 * span > 10, (len(encoders), span)
+                assert all(abs(m.Roll) < 1 and -91 < m.Pitch < 31 for m in encoders)
                 lidar = [m.Message for m in records['MSG'] if m.Message.startswith('Lidar')]
                 assert lidar == ['Lidar on', 'Lidar off', 'Lidar on', 'Lidar off'], lidar
                 print('PASS decoded MAVC/GMBC/MAVP/MAVH, sender/target IDs, exact parameters, raw values, accepted/rejected/ignored requests, recording and FC telemetry')
