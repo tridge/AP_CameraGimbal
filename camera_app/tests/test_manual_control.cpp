@@ -4,11 +4,42 @@
 #undef clock_gettime
 #include <assert.h>
 #include <stdio.h>
+#include <string>
+#include <sys/resource.h>
 
 static uint64_t clock_ms = 1000;
 static float pitch_rate, yaw_rate;
 static unsigned suspends;
 static bool survey_mode;
+#if HAVE_SIYI_GYRO
+static ca_siyi_gyro gyro{};
+static bool armed, drive_enabled = true, fail_restore, fail_poll, drop_poll;
+static unsigned starts, enables, write_delay_ms;
+static uint8_t stored_result; // completion code held by the MCU
+uint64_t ca_binlog_time_us() { return clock_ms * 1000; }
+void ca_binlog_emit(uint8_t, const void *, size_t) { assert(false); }
+bool ca_mavlink_server_armed(const ca_mavlink_server *) { return armed; }
+ca_siyi_gyro &ca_backend_gyro(ca_backend *) { return gyro; }
+int ca_backend_gyro_command(ca_backend *, uint8_t cmd, uint8_t action)
+{
+    clock_ms += write_delay_ms;
+    if (cmd == CA_GIMBAL_DRIVE) {
+        if (action && fail_restore) return -1;
+        if (action && ++enables == 1) return 0; // first successful write lost on the wire
+        drive_enabled = action;
+    } else if (cmd == CA_GYRO_CALIBRATION && action == 1) {
+        assert(!drive_enabled);
+        starts++;
+    } else if (cmd == CA_GYRO_CALIBRATION && action == 0) {
+        if (fail_poll) return -1;
+        if (drop_poll) return 0;
+        const uint8_t reply[] = {0, stored_result != 0, stored_result};
+        gyro.receive(cmd, reply, sizeof(reply), clock_ms);
+        stored_result = 0;
+    }
+    return 0;
+}
+#endif
 bool ca_mavlink_server_survey_owns_gimbal(const ca_mavlink_server *) { return survey_mode; }
 int manual_test_clock(clockid_t id, struct timespec *t) noexcept
 {
@@ -73,6 +104,10 @@ static struct apcam_manual_packet exchange(struct ca_manual_control *c, int fd,
 }
 int main(void)
 {
+    char ready_dir[] = "/tmp/manual-control-XXXXXX";
+    assert(mkdtemp(ready_dir));
+    const std::string ready = std::string(ready_dir) + "/ready", motors_off = ready + ".motors-off";
+    assert(setenv("CAMERA_APP_READY_PATH", ready.c_str(), 1) == 0);
     struct ca_manual_control c = {.fd = -1};
     assert(ca_manual_control_open(&c, NULL, NULL) == 0);
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -146,8 +181,138 @@ int main(void)
     assert(ca_manual_control_open(&c, NULL, NULL) == 0);
     p.action = APCAM_MANUAL_RENEW;
     assert(exchange(&c, fd, p).result == -EACCES && !c.active);
+#if HAVE_SIYI_GYRO
+    p.action = APCAM_GYRO_CALIBRATE;
+    armed = true;
+    assert(exchange(&c, fd, p).result == -EPERM && !c.active);
+    armed = false;
+    const auto first = exchange(&c, fd, p);
+    assert(first.result == APCAM_GYRO_RUNNING && c.active);
+    apcam_manual_packet status{.magic = APCAM_MANUAL_MAGIC, .action = APCAM_GYRO_STATUS};
+    const auto running = exchange(&c, fd, status);
+    assert(!memcmp(first.token, running.token, sizeof(first.token)));
+    assert(exchange(&c, fd, p).result == -EBUSY);
+    gyro.checked_motion = gyro.moving = true;
+    ca_manual_control_update(&c);
+    assert(!c.active && drive_enabled && !starts && c.gyro_result == APCAM_GYRO_MOVING);
+    gyro.moving = false;
+    // A failed discard leaves the previous success on the MCU.
+    stored_result = 1;
+    fail_poll = true;
+    assert(exchange(&c, fd, p).result == APCAM_GYRO_RUNNING);
+    gyro.checked_motion = true;
+    ca_manual_control_update(&c);
+    fail_poll = false;
+    assert(!c.active && drive_enabled && !starts && !enables && stored_result == 1);
+    assert(exchange(&c, fd, status).result == APCAM_GYRO_FAILED);
+    assert(access(motors_off.c_str(), F_OK) < 0);
+    // A successful write can still be lost with an old success on the MCU.
+    drop_poll = true;
+    gyro.poll_received = true;
+    assert(exchange(&c, fd, p).result == APCAM_GYRO_RUNNING);
+    gyro.checked_motion = true;
+    ca_manual_control_update(&c);
+    drop_poll = false;
+    const uint8_t invalid[] = {0, 2, 1};
+    gyro.receive(CA_GYRO_CALIBRATION, invalid, sizeof(invalid), clock_ms);
+    assert(exchange(&c, fd, status).result == APCAM_GYRO_RUNNING);
+    assert(drive_enabled && access(motors_off.c_str(), F_OK) < 0);
+    clock_ms += 1500;
+    assert(exchange(&c, fd, status).result == APCAM_GYRO_TIMEOUT);
+    assert(!c.active && drive_enabled && !starts && !enables && stored_result == 1);
+    for (int i = 0; i < 3; i++) {
+        write_delay_ms = i == 1 ? 900 : 0;
+        enables = 0;
+        stored_result = i == 1 ? 0 : 1;
+        const auto next = exchange(&c, fd, p);
+        assert(next.result == APCAM_GYRO_RUNNING);
+        assert(memcmp(first.token, next.token, sizeof(first.token)));
+        gyro.checked_motion = true;
+        ca_manual_control_update(&c);
+        assert(drive_enabled && !stored_result);
+        ca_manual_control_update(&c);
+        assert(!drive_enabled && starts == unsigned(i) && !access(motors_off.c_str(), F_OK));
+        clock_ms += 1499;
+        ca_manual_control_update(&c);
+        assert(starts == unsigned(i));
+        clock_ms++;
+        ca_manual_control_update(&c);
+        assert(starts == unsigned(i + 1));
+        // Nor must a late reply.
+        gyro.result = 1;
+        ca_manual_control_update(&c);
+        assert(c.gyro_phase == ca_manual_control::Start);
+        clock_ms += 250;
+        ca_manual_control_update(&c);
+        assert(c.active && !drive_enabled);
+        if (i == 0) clock_ms += 10000;
+        else gyro.result = i == 1 ? 5 : 1;
+        fail_restore = i != 2;
+        ca_manual_control_update(&c);
+        assert(c.active && !drive_enabled);
+        if (i == 0) {
+            clock_ms += 2000;
+            assert(exchange(&c, fd, status).result == APCAM_GYRO_RESTORE_FAILED);
+            assert(exchange(&c, fd, p).result == -EBUSY && c.active);
+        }
+        fail_restore = false;
+        if (i == 2) clock_ms += 2000; // delayed loop between successful writes
+        for (unsigned j = enables + 1; j <= 3; j++) {
+            clock_ms += i == 0 ? 1000 : 100;
+            ca_manual_control_update(&c);
+            assert(enables == j && drive_enabled == (j > 1) && c.active == (j < 3));
+        }
+        assert(access(motors_off.c_str(), F_OK) < 0);
+        const auto done = exchange(&c, fd, status);
+        assert(!memcmp(next.token, done.token, sizeof(next.token)));
+        assert(done.result == (i == 0 ? APCAM_GYRO_RESTORE_FAILED : i == 1 ? APCAM_GYRO_MOVING : APCAM_GYRO_SAVED));
+    }
+    // A process that dies with the motors released leaves its marker behind.
+    gyro.checked_motion = false;
+    assert(exchange(&c, fd, p).result == APCAM_GYRO_RUNNING);
+    gyro.checked_motion = true;
+    ca_manual_control_update(&c);
+    ca_manual_control_update(&c);
+    assert(!drive_enabled && !access(motors_off.c_str(), F_OK));
+    close(c.fd);
+    // Recovery must not depend on the web control socket.
+    struct rlimit files, none;
+    assert(getrlimit(RLIMIT_NOFILE, &files) == 0);
+    none = files;
+    none.rlim_cur = 0;
+    c = (struct ca_manual_control){.fd = -1};
+    enables = 0;
+    assert(setrlimit(RLIMIT_NOFILE, &none) == 0);
+    assert(ca_manual_control_open(&c, NULL, NULL) < 0 && c.fd < 0 && c.active);
+    assert(setrlimit(RLIMIT_NOFILE, &files) == 0);
+    clock_ms += 100;
+    ca_manual_control_update(&c);
+    assert(enables == 2 && drive_enabled);
+    // Closing cannot confirm the enable, so the marker stays for the next start.
+    ca_manual_control_close(&c);
+    assert(!access(motors_off.c_str(), F_OK));
+    c = (struct ca_manual_control){.fd = -1};
+    enables = 0;
+    assert(ca_manual_control_open(&c, NULL, NULL) == 0 && c.active);
+    assert(exchange(&c, fd, p).result == -EBUSY);
+    for (unsigned j = 2; j <= 3; j++) {
+        clock_ms += 100;
+        ca_manual_control_update(&c);
+        assert(enables == j && drive_enabled && c.active == (j < 3));
+    }
+    assert(access(motors_off.c_str(), F_OK) < 0);
+    // Without a marker the motors must stay on.
+    assert(setenv("CAMERA_APP_READY_PATH", "/nonexistent/ready", 1) == 0);
+    gyro.checked_motion = false;
+    assert(exchange(&c, fd, p).result == APCAM_GYRO_RUNNING);
+    gyro.checked_motion = true;
+    ca_manual_control_update(&c);
+    ca_manual_control_update(&c);
+    assert(drive_enabled && !c.active && c.gyro_result == APCAM_GYRO_FAILED);
+#endif
     ca_manual_control_close(&c);
     close(fd);
+    assert(rmdir(ready_dir) == 0);
     puts("Manual control: ownership, renewal, bounded motion, expiry, release and restart passed");
     return 0;
 }

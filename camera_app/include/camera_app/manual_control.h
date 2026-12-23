@@ -11,6 +11,10 @@ struct ca_manual_control {
     uint32_t motion_sequence;
     uint8_t token[16];
     uint64_t expires_ms, stop_ms;
+    enum GyroPhase { Idle, Check, Discard, Settle, Start, Sample, Restore } gyro_phase;
+    apcam_gyro_result gyro_result;
+    uint64_t gyro_next_ms, gyro_deadline_ms, temp_request_ms;
+    uint8_t gyro_run[16], enable_writes;
     struct ca_media *media;
     struct ca_backend *backend;
     struct ca_mavlink_server *mavlink;

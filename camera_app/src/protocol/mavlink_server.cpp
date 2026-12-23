@@ -220,6 +220,7 @@ struct ca_mavlink_server {
     float target_alt_amsl_m;
     bool have_vehicle_armed;
     bool vehicle_armed;
+    bool autopilot_armed;
     bool have_vehicle_attitude;
     bool have_vehicle_position;
     bool gimbal_information_announced;
@@ -2444,6 +2445,13 @@ static void handle_global_position_int(
     }
 }
 
+bool ca_mavlink_server_armed(const ca_mavlink_server *server)
+{
+    // A lost heartbeat keeps the last known state: never assume disarmed.
+    return server && ((server->have_vehicle_armed && server->vehicle_armed) ||
+                      server->autopilot_armed);
+}
+
 void ca_mavlink_server_suspend_gimbal(struct ca_mavlink_server *server)
 {
     /* Preserve the ROI for release, but discard its controller history. */
@@ -3421,6 +3429,13 @@ static void process_message(struct ca_mavlink_server *server,
         ca_log("MAVLink system ID=%u flight controller=%u/%u",
                server->system_id, message->sysid, message->compid);
         broadcast_heartbeats(server);
+    }
+    // The configured system ID can differ from the detected flight controller.
+    if (message->msgid == MAVLINK_MSG_ID_HEARTBEAT && message->len >= 7U &&
+        server->autopilot_system_id != 0U && message->sysid == server->autopilot_system_id &&
+        message->compid == server->autopilot_component_id) {
+        server->autopilot_armed = (mavlink_msg_heartbeat_get_base_mode(message) &
+                                   MAV_MODE_FLAG_SAFETY_ARMED) != 0U;
     }
     if (server->system_id == 0U) return;
     if (message->msgid == MAVLINK_MSG_ID_HEARTBEAT && message->len >= 7U &&

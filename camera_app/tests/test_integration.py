@@ -38,9 +38,9 @@ def siyi(control, sequence, opcode, payload=b""):
     return packet + struct.pack("<H", crc16(packet))
 
 
-def private(control, sequence, source, destination, command, payload=b""):
+def private(control, sequence, source, destination, command, payload=b"", *, link=0x6B):
     header = bytearray(struct.pack("<BBBHBHBBBB", 0xAA, control, 3, len(payload), 0,
-                                   sequence, source, destination, 0x6B, command))
+                                   sequence, source, destination, link, command))
     header[5] = crc8(header[:5])
     frame = bytes(header) + payload
     return frame + struct.pack("<H", crc16(frame))
