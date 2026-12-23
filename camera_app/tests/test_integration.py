@@ -46,7 +46,7 @@ def private(control, sequence, source, destination, command, payload=b""):
     return frame + struct.pack("<H", crc16(frame))
 
 
-def read_frames(master, count, timeout=2.0):
+def read_frames(master, count, timeout=2.0, encoders=False):
     data = bytearray()
     frames = []
     deadline = time.monotonic() + timeout
@@ -62,8 +62,11 @@ def read_frames(master, count, timeout=2.0):
             total = 14 + struct.unpack_from("<H", data, 3)[0]
             if len(data) < total:
                 break
-            frames.append(bytes(data[:total]))
+            frame = bytes(data[:total])
             del data[:total]
+            # the app's repeated joint encoder stream requests are only wanted at startup
+            if encoders or not (frame[11] == 0x16 and frame[19:22] == b"\x25\x03\x06"):
+                frames.append(frame)
     return frames
 
 
@@ -378,7 +381,11 @@ def main():
             assert control & termios.CSIZE == termios.CS8
             assert not control & termios.PARENB
             assert not control & termios.CSTOPB
-            startup = read_frames(master, 8)
+            startup = read_frames(master, 9, encoders=True)
+            # the joint encoder stream is requested at 50 Hz
+            encoders = [frame for frame in startup if frame[11] == 0x16 and frame[19] == 0x25]
+            assert [bytes(frame[20:22]) for frame in encoders] == [b"\x03\x06"]
+            startup = [frame for frame in startup if frame not in encoders]
             # LIDAR_ENABLE defaults to when armed: the laser is turned off, three times in case a frame is lost
             laser = [frame for frame in startup if frame[11] == 0x16 and frame[19] == 0x32]
             assert [frame[20] for frame in laser] == [0, 0, 0]
@@ -475,6 +482,71 @@ def main():
             os.write(master, frame)
             assert not stream1.buffer and not stream2.buffer
             assert not select.select([tcp1, tcp2], [], [], 0.1)[0]
+
+            # Joint encoder frames of the app's stream only reach clients with
+            # a pending read or their own stream request; the reply to the
+            # app's stream request reaches none.
+            angles = struct.pack("<3h", 12, -345, 6)
+            sample = siyi(2, 144, 0x26, angles)
+            joints = private(0x0A, 56, 0x2E, 0x34, 0x16, sample)
+            os.write(master, joints + private(0x0A, 57, 0x2E, 0x34, 0x16, siyi(2, 145, 0x25, b"\x03")))
+            assert not select.select([tcp1, tcp2], [], [], 0.1)[0]
+            poll = siyi(1, 51, 0x26)
+            tcp2.sendall(poll)
+            assert read_frames(master, 1)[0][12:-2] == poll
+            os.write(master, joints + joints)
+            assert stream2.recv() == siyi(2, 51, 0x26, angles)
+            assert not stream1.buffer and not stream2.buffer
+            assert not select.select([tcp1, tcp2], [], [], 0.1)[0]
+            # overlapping reads from one client are all answered
+            poll2 = siyi(1, 52, 0x26)
+            tcp2.sendall(poll + poll2)
+            polls = read_frames(master, 2)
+            assert [frame[12:-2] for frame in polls] == [poll, poll2]
+            os.write(master, joints)
+            assert [stream2.recv(), stream2.recv()] == [siyi(2, 51, 0x26, angles), siyi(2, 52, 0x26, angles)]
+            # a stream request is answered by the app, not sent to the gimbal
+            tcp1.sendall(siyi(1, 52, 0x25, bytes([3, 5])))
+            reply = stream1.recv()
+            assert reply[7] == 0x25 and reply[8:-2] == b"\x03", reply.hex()
+            tcp2.sendall(poll)
+            assert read_frames(master, 1)[0][12:-2] == poll
+            os.write(master, joints + joints)
+            assert stream1.recv() == sample and stream1.recv() == sample
+            assert stream2.recv() == siyi(2, 51, 0x26, angles)
+            assert not select.select([tcp2], [], [], 0.1)[0]
+            tcp1.sendall(siyi(1, 53, 0x25, bytes([3, 0])))
+            assert stream1.recv()[7] == 0x25
+            os.write(master, joints)
+            assert not stream1.buffer and not stream2.buffer
+            assert not select.select([tcp1, tcp2], [], [], 0.1)[0]
+            # fast client reads do not hide a stopped stream; a check runs every 2s
+            requests = 0
+            deadline = time.monotonic() + 4.2
+            while time.monotonic() < deadline:
+                tcp2.sendall(poll)
+                frames = read_frames(master, 1, encoders=True)
+                if not any(frame[12:-2] == poll for frame in frames):
+                    frames += read_frames(master, 1, encoders=True)
+                assert any(frame[12:-2] == poll for frame in frames)
+                requests += sum(frame[19:22] == b"\x25\x03\x06" for frame in frames)
+                os.write(master, joints)
+                assert stream2.recv() == siyi(2, 51, 0x26, angles)
+                time.sleep(0.02)
+            assert requests, "stopped encoder stream not requested again"
+            # a client which resets before its reply is sent does not crash the app
+            for request in (siyi(1, 54, 0x25, bytes([3, 0])), siyi(1, 55, 0x16)):
+                lost = socket.create_connection(("127.0.0.1", port), timeout=1)
+                lost.sendall(siyi(1, 56, 0x16))
+                assert SiyiStream(lost).recv()[7] == 0x16
+                process.send_signal(signal.SIGSTOP)
+                os.waitpid(process.pid, os.WUNTRACED)
+                lost.sendall(request)
+                lost.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                lost.close()
+                process.send_signal(signal.SIGCONT)
+                tcp1.sendall(siyi(1, 57, 0x16))
+                assert stream1.recv()[7] == 0x16
             tcp1.close()
             tcp2.close()
 
