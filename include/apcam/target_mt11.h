@@ -85,6 +85,8 @@
  * pulses below these rates; ordinary SDK/MAVLink rate commands are unchanged. */
 #define APCAM_TRACKING_MIN_PITCH_RATE 6.0f
 #define APCAM_TRACKING_MIN_YAW_RATE 6.0f
+/* The private rate path moves at one count. Only pulse below that speed. */
+#define APCAM_PRIVATE_RATE_MIN_RATE 1.0f
 /* Isolated upright bench sweeps, 2026-09-15: both axes hold still at
  * +/-1..5; above the threshold motion is approximately 1 deg/s per command
  * unit. Pitch measured through +/-100, yaw has more noise and asymmetry.

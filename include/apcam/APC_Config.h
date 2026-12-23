@@ -186,6 +186,9 @@ private:
 
     inline static constexpr ca_config_option tracking_options[] = {
         {"angle", CA_TRACK_ANGLE}, {"rate", CA_TRACK_RATE},
+#if APCAM_HAVE_PRIVATE_RATE
+        {"private_rate", CA_TRACK_PRIVATE_RATE},
+#endif
     };
 
     inline static constexpr ca_config_option survey_patterns[] = {
