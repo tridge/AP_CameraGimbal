@@ -9,8 +9,11 @@ and telemetry subscription commands still need decoding and tests.
 MT11 forwards private v3 gimbal frames unchanged to its MCU. A8 translates
 pan/tilt and preset requests to its native MCU commands, as described below.
 For other gimbal requests, A8/ZR10 convert the v3 network frames to their v2 MCU framing and convert replies back to v3,
-preserving source/destination IDs, sequence, link, command and payload. Their
-MCU payload limit is 255 bytes; longer requests are rejected. Camera replies
+preserving source/destination IDs, sequence, link, command and payload.
+For a client using ID 2C, the camera forwards `11/78` and `11/79` using
+source 34 on the MCU link to keep replies separate from local diagnostics.
+It restores destination 2C on the network reply.
+The MCU payload limit is 255 bytes; longer requests are rejected. Camera replies
 use network address 34 for the v3 endpoint queried by UniGCS, independently
 of the A8/ZR10 MCU transport's 2C address. Product IDs are MT11: 89, A8: 72,
 ZR10: 6B (hexadecimal; the ZR10 identity still needs vendor confirmation).

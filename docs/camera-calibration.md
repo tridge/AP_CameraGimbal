@@ -14,6 +14,37 @@ Each lens also has two independent corrections.
 The values are measured from a flight by structure from motion, written to a JSON file, loaded
 on the camera's web page and stored on the camera. The default is no correction.
 
+## Gimbal gyro calibration
+
+On SIYI MT11, A8, ZR10 and ZT30, **Status → Gyro temperature** reads the
+gimbal IMU in °C, including when BIN logging is off. A missing or stale reply
+shows as unavailable. The command sequence comes from the MT11 firmware.
+Support on the other SIYI models is assumed.
+
+1. Disarm, stop other gimbal controllers and let the temperature stabilize.
+   Support the camera on a stationary surface. Allow the gimbal to go limp
+   and leave room for it to move again when the motors restart.
+2. Choose **Parameters → Calibration → Calibrate Gyro** and confirm. This
+   action is independent of lens and mount settings. It can replace gyro
+   offsets stored in the gimbal MCU. Keep the camera completely still.
+3. Wait for **Gyro calibration saved** and check that stabilization has
+   resumed. A timeout leaves the result unknown. The motor enable command
+   has no acknowledgement, so check motor operation even after success.
+
+The camera app first checks for motion with private `11/78` action 2. It
+polls action 0 to discard any earlier result. If the MCU does not reply
+within 1.5 seconds, calibration stops with the motors still enabled.
+Otherwise the app requests motor release with `11/7A` and waits 1.5 seconds
+for the gimbal to settle. It starts calibration once with `11/78` action 1
+and polls action 0. After release, the app requests motor enable three times
+on completion, failure or timeout even if the browser closes.
+If writes keep failing for two seconds it reports a fault and continues trying
+once per second. A camera app restarted with the motors released enables them.
+The page checks the run ID before showing a result.
+It rejects a start when the last known vehicle state is armed or manual
+control or a survey has the gimbal. A standalone bench setup can calibrate
+without a flight controller.
+
 ## Angle units
 
 Enter mount and lens angles in **degrees** on the web page, in the INI file and over
