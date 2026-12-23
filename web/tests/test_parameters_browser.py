@@ -34,6 +34,37 @@ CHECKS = r"""
     }
     switchTo('calibration');
     const click = id => document.getElementById(id).click();
+    const gyro = document.getElementById('gyro-calibrate');
+    assert(gyro.type === 'button' && !gyro.closest('.parameter-panel').hidden, 'gyro action in calibration tab');
+    const savedFetch = window.fetch;
+    const savedConfirm = window.confirm;
+    const gyroRequests = [];
+    window.fetch = async (url, options) => {
+      if (!url.startsWith('/gyro/')) return new Response('', {status: 503});
+      gyroRequests[gyroRequests.length] = [url, options];
+      return new Response(gyroRequests.length % 2 ? 'Running' : 'Saved',
+                          {status: gyroRequests.length % 2 ? 202 : 200,
+                           headers: {'X-Gyro-Run': gyroRequests.length === 4 ? 'next' : 'first'}});
+    };
+    window.confirm = () => false;
+    gyro.click();
+    assert(!gyroRequests.length && !gyro.disabled, 'cancel must not start gyro calibration');
+    window.confirm = () => true;
+    gyro.click();
+    gyro.click();
+    assert(gyro.disabled && gyroRequests.length === 1 && gyroRequests[0][0] === '/gyro/calibrate' &&
+      gyroRequests[0][1].method === 'POST' && gyroRequests[0][1].body.get('csrf') === field('csrf').value,
+      'single CSRF-protected gyro action');
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert(!gyro.disabled && gyroRequests.length === 2 && gyroRequests[1][0] === '/gyro/status' &&
+      document.getElementById('gyro-result').textContent === 'Saved', 'gyro result');
+    // Another user starts a new run between the POST and the next status.
+    gyro.click();
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert(!gyro.disabled && gyroRequests.length === 4 &&
+      document.getElementById('gyro-result').textContent === gyro.dataset.failed, 'ignore another calibration result');
+    window.fetch = savedFetch;
+    window.confirm = savedConfirm;
     const input = document.getElementById('cal-file');
     let exported;
     URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
