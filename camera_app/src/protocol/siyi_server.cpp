@@ -92,6 +92,8 @@ struct ca_siyi_server {
     struct route range_stream[CA_SIYI_PENDING];
     unsigned next_range_slot;
 #endif
+    struct route encoder_stream[CA_SIYI_PENDING];
+    unsigned next_encoder_slot;
     struct route last_udp;
     bool have_last_udp;
     struct pending_route pending[CA_SIYI_PENDING];
@@ -331,10 +333,10 @@ static int send_route_unlogged(struct ca_siyi_server *server, const struct route
 }
 
 static int send_route(struct ca_siyi_server *server, const struct route *route,
-                      const uint8_t *packet, size_t length)
+                      const uint8_t *packet, size_t length, bool log = true)
 {
     const int result=send_route_unlogged(server, route, packet, length);
-    log_packet(server, route, packet, length, true, result < 0 ? -errno : 0);
+    if (log) log_packet(server, route, packet, length, true, result < 0 ? -errno : 0);
     return result;
 }
 
@@ -347,7 +349,6 @@ static void purge_pending(struct ca_siyi_server *server, uint64_t now)
     }
 }
 
-#if APCAM_HAVE_LIDAR
 static bool same_route(const struct route &a, const struct route &b)
 {
     if (a.kind != b.kind) return false;
@@ -357,22 +358,36 @@ static bool same_route(const struct route &a, const struct route &b)
     return a.kind == ROUTE_UART;
 }
 
-static void set_range_stream(ca_siyi_server *server, const struct route &route, bool enable)
+// add or remove a client of a data stream
+static void set_stream(ca_siyi_server *server, struct route *streams, unsigned &next,
+                       const struct route &route, bool enable)
 {
-    unsigned slot = server->next_range_slot;
+    unsigned slot = next;
     for (unsigned i = 0; i < CA_SIYI_PENDING; i++) {
-        if (same_route(server->range_stream[i], route)) {
-            if (!enable) server->range_stream[i] = {};
+        if (same_route(streams[i], route)) {
+            if (!enable) streams[i] = {};
             return;
         }
-        if (!route_valid(server, &server->range_stream[i])) slot = i;
+        if (!route_valid(server, &streams[i])) slot = i;
     }
     if (enable) {
-        server->range_stream[slot] = route;
-        server->next_range_slot = (slot + 1U) % CA_SIYI_PENDING;
+        streams[slot] = route;
+        next = (slot + 1U) % CA_SIYI_PENDING;
     }
 }
+
+// the app runs the encoder stream and shares it with clients
+static constexpr bool shared_encoders = APCAM_TARGET == APCAM_TARGET_MT11;
+
+// range and joint encoder data only goes to clients that asked for it
+static struct route *stream_clients(ca_siyi_server *server, const ca_siyi_packet &packet)
+{
+#if APCAM_HAVE_LIDAR
+    if (packet.opcode == 0x15U && packet.payload_length >= 2U) return server->range_stream;
 #endif
+    if (shared_encoders && packet.opcode == 0x26U && packet.payload_length >= 6U) return server->encoder_stream;
+    return nullptr;
+}
 
 static void add_pending(struct ca_siyi_server *server, const ca_siyi_packet &packet,
                         const struct route *route)
@@ -458,9 +473,9 @@ static void broadcast_unmatched(struct ca_siyi_server *server,
 }
 
 static void send_reply(struct ca_siyi_server *server, const struct route &route,
-                       const uint8_t *packet, size_t length)
+                       const uint8_t *packet, size_t length, bool log = true)
 {
-    if (send_route(server, &route, packet, length) < 0) {
+    if (send_route(server, &route, packet, length, log) < 0) {
         ca_log("SIYI routed reply failed: %s", strerror(errno));
         if (route.kind == ROUTE_TCP &&
             route.slot < CA_SIYI_TCP_CLIENTS) {
@@ -485,26 +500,28 @@ void ca_siyi_server_emit(void *opaque, const uint8_t *packet, size_t length)
     } else if (ca_siyi_parse_one(packet, length, &parsed, &consumed) == 1 &&
                consumed == length) {
         pending_route *pending = take_pending(server, parsed.opcode);
-#if APCAM_HAVE_LIDAR
-        if (parsed.opcode == 0x15U && parsed.payload_length >= 2U) {
+        const struct route *streams = stream_clients(server, parsed);
+        if (streams != nullptr) {
             bool replied[CA_SIYI_PENDING] = {};
             while (pending) {
                 uint8_t reply[CA_SIYI_MAX_PACKET];
                 size_t bytes = ca_siyi_build(reply, sizeof(reply), parsed.control, pending->sequence,
                                              parsed.opcode, parsed.payload, parsed.payload_length);
                 for (unsigned i = 0; i < CA_SIYI_PENDING; i++) {
-                    if (same_route(server->range_stream[i], pending->route)) replied[i] = true;
+                    if (same_route(streams[i], pending->route)) replied[i] = true;
                 }
                 send_reply(server, pending->route, reply, bytes);
                 pending = take_pending(server, parsed.opcode);
             }
             for (unsigned slot = 0; slot < CA_SIYI_PENDING; slot++) {
-                const auto &subscriber = server->range_stream[slot];
+                const auto &subscriber = streams[slot];
+                // encoder stream samples are logged as GENC instead
                 if (!replied[slot] && route_valid(server, &subscriber))
-                    send_reply(server, subscriber, packet, length);
+                    send_reply(server, subscriber, packet, length, parsed.opcode != 0x26U);
             }
             return;
         }
+#if APCAM_HAVE_LIDAR
         if (!pending && (parsed.opcode == 0x15U || parsed.opcode == 0x32U)) return;
 #endif
         if (pending) {
@@ -556,9 +573,12 @@ static int dispatch_packet(struct ca_siyi_server *server,
     server->active_valid = false;
 #if APCAM_HAVE_LIDAR
     if (result == 0 && parsed.opcode == 0x25U && parsed.payload_length == 2U && parsed.payload[0] == 2U) {
-        set_range_stream(server, *route, parsed.payload[1] != 0U);
+        set_stream(server, server->range_stream, server->next_range_slot, *route, parsed.payload[1] != 0U);
     }
 #endif
+    if (shared_encoders && result == 0 && parsed.opcode == 0x25U && parsed.payload_length == 2U && parsed.payload[0] == 3U) {
+        set_stream(server, server->encoder_stream, server->next_encoder_slot, *route, parsed.payload[1] != 0U);
+    }
     if (!emitted && result == 0) add_pending(server, parsed, route);
     return result;
 }

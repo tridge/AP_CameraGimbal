@@ -96,6 +96,9 @@ struct ca_backend {
     ca_siyi_vehicle_feed vehicle_feed;
     bool app_lidar_enabled; // reported in LIDR
     bool lidar_enabled; // includes SIYI client commands
+    uint64_t encoder_ms; // last check of the joint encoder stream
+    uint16_t encoder_frames; // frames since that check
+    uint16_t encoder_reads; // client reads since that check
 };
 
 static void emit_feedback(struct ca_backend *backend, uint8_t feedback);
@@ -400,13 +403,26 @@ static int select_image_lens(struct ca_backend *backend, bool wide)
     return backend->lens_set(backend->lens_opaque, wide);
 }
 
+// a valid joint encoder packet, as decoded to GENC
+static bool encoder_frame(const struct ca_private_frame *frame)
+{
+    struct ca_siyi_packet packet;
+    size_t consumed;
+
+    return frame->payload_length >= 8U && frame->payload[7] == 0x26U &&
+           ca_siyi_parse_one(frame->payload, frame->payload_length, &packet, &consumed) == 1 &&
+           consumed == frame->payload_length && packet.payload_length >= 6U;
+}
+
 static void handle_private(void *opaque, const struct ca_private_frame *frame)
 {
     struct ca_backend *backend = (struct ca_backend*)(opaque);
     const bool from_mcu = frame->source == MT11_MCU && frame->destination == MT11_SOURCE &&
                           frame->link == MT11_LINK;
-    if (!from_mcu || frame->command != MT11_TUNNEL ||
-        backend->vehicle_feed.log_reply(frame->payload, frame->payload_length, monotonic_ms())) {
+    // joint encoder frames are logged as GENC instead
+    const bool encoders = from_mcu && frame->command == MT11_TUNNEL && encoder_frame(frame);
+    if (!encoders && (!from_mcu || frame->command != MT11_TUNNEL ||
+        backend->vehicle_feed.log_reply(frame->payload, frame->payload_length, monotonic_ms()))) {
         ca_binlog_packet(false, CA_PACKET_MT11, backend->datagram_transport ? CA_PACKET_MCU_UDP : CA_PACKET_MCU_UART,
                          0, 0, frame->raw, frame->raw_length);
     }
@@ -473,6 +489,18 @@ static void handle_private(void *opaque, const struct ca_private_frame *frame)
                 ca_binlog_feedback(&backend->attitude);
                 backend->have_attitude = true;
             }
+            if (packet.opcode == 0x26U && packet.payload_length >= 6U) {
+                // raw joint angles, decidegrees, yaw pitch roll
+                float joint[3];
+                for (size_t i = 0; i < 3U; i++) {
+                    joint[i] = (int16_t)((uint16_t)packet.payload[i * 2U] |
+                        ((uint16_t)packet.payload[i * 2U + 1U] << 8U)) / 10.0f;
+                }
+                ca_binlog_encoders(joint[0], joint[1], joint[2]);
+                if (backend->encoder_frames < UINT16_MAX) backend->encoder_frames++;
+            }
+            // only the app requests the encoder stream, so the reply is its own
+            if (packet.opcode == 0x25U && packet.payload_length >= 1U && packet.payload[0] == 3U) return;
             if (packet.opcode == 0x15U && packet.payload_length >= 2U) {
                 // decimetres; 0 when there is no return
                 backend->lidar.range_m = ((uint16_t)packet.payload[0] | ((uint16_t)packet.payload[1] << 8U)) / 10.0f;
@@ -944,10 +972,16 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
         const char *feature = unsupported_linux_feature(&packet);
         if (feature != NULL) log_unsupported(backend, packet.opcode, feature);
     }
+    if (packet.opcode == 0x25U && packet.payload_length == 2U && packet.payload[0] == 3U) {
+        // the app keeps the encoder stream at 50Hz; the SIYI server shares it
+        emit_local(backend, packet.opcode, packet.payload, 1U);
+        return 0;
+    }
     ca_binlog_vendor(packet.opcode, packet.payload, packet.payload_length);
     ca_angle_target_invalidate_siyi(&backend->angle_target, packet.opcode, packet.payload, packet.payload_length);
     int result = send_private(backend, 0x08, MT11_TUNNEL, packet_data, (uint16_t)length);
     if (result == 0) backend->vehicle_feed.client_sent(packet, monotonic_ms());
+    if (result == 0 && packet.opcode == 0x26U && backend->encoder_reads < UINT16_MAX) backend->encoder_reads++;
     if (result == 0 && packet.opcode == 0x32U && packet.payload_length == 1U && packet.payload[0] <= 1U) {
         set_lidar_state(backend, packet.payload[0] != 0U);
         backend->lidar_override = true;
@@ -985,18 +1019,6 @@ int ca_backend_handle_private(ca_backend *backend, const ca_private_frame *frame
     return result;
 }
 
-void ca_backend_periodic(struct ca_backend *backend)
-{
-    uint64_t now;
-
-    if (backend == NULL || !backend->thermal_continuous) return;
-    now = monotonic_ms();
-    if (backend->thermal_last_emit_ms == 0U ||
-        now - backend->thermal_last_emit_ms >= THERMAL_RANGE_INTERVAL_MS) {
-        (void)emit_thermal_range(backend);
-    }
-}
-
 static int send_public_command(struct ca_backend *backend, uint8_t opcode,
                                const uint8_t *payload, uint16_t payload_length,
                                bool log_packet = true)
@@ -1016,6 +1038,34 @@ static int send_public_command(struct ca_backend *backend, uint8_t opcode,
     }
     ca_angle_target_invalidate_siyi(&backend->angle_target, opcode, payload, payload_length);
     return send_private(backend, 0x08, MT11_TUNNEL, packet, (uint16_t)length, log_packet);
+}
+
+// keep the 50Hz joint encoder stream running, logged as GENC
+static void request_encoder_stream(struct ca_backend *backend, uint64_t now)
+{
+    if (now - backend->encoder_ms < 2000U) return;
+    // half the stream rate, not counting replies to client reads
+    const bool running = backend->encoder_frames >= backend->encoder_reads + 50U;
+    backend->encoder_ms = now;
+    backend->encoder_frames = 0U;
+    backend->encoder_reads = 0U;
+    if (running) return;
+    const uint8_t stream[] = {3U, 6U};
+    (void)send_public_command(backend, 0x25U, stream, sizeof(stream));
+}
+
+void ca_backend_periodic(struct ca_backend *backend)
+{
+    uint64_t now;
+
+    if (backend == NULL) return;
+    now = monotonic_ms();
+    request_encoder_stream(backend, now);
+    if (!backend->thermal_continuous) return;
+    if (backend->thermal_last_emit_ms == 0U ||
+        now - backend->thermal_last_emit_ms >= THERMAL_RANGE_INTERVAL_MS) {
+        (void)emit_thermal_range(backend);
+    }
 }
 
 int ca_backend_request_gimbal_attitude(struct ca_backend *backend)
