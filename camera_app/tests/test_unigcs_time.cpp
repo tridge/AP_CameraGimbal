@@ -13,9 +13,9 @@ static time_t realtime;
 static uint64_t monotonic=10000;
 static unsigned set_calls;
 static bool fail_set;
-static unsigned failure_logs, forwarded;
+static unsigned failure_logs, forwarded, suspends, tracking_stops;
 static char success_log[256];
-void ca_mavlink_server_suspend_gimbal(ca_mavlink_server *) {}
+void ca_mavlink_server_suspend_gimbal(ca_mavlink_server *) { ++suspends; }
 bool ca_mavlink_server_survey_owns_gimbal(const ca_mavlink_server *) { return false; }
 
 int test_clock_gettime(clockid_t clock,timespec *value)
@@ -64,11 +64,12 @@ float ca_media_zoom(const ca_media *) { abort(); }
 int ca_media_capture_photo(ca_media *,ca_photo_scope) { abort(); }
 // Polled by every update and disconnect; no tracking backend here.
 bool ca_media_tracking_available(ca_media *) { return false; }
-void ca_media_tracking_stop(ca_media *,ca_tracking_owner) {}
+void ca_media_tracking_stop(ca_media *,ca_tracking_owner) { ++tracking_stops; }
 ca_tracking_status ca_media_tracking_status(ca_media *) { return {}; }
 bool ca_media_side_by_side(const ca_media *) { return false; }
 int ca_media_set_side_by_side(ca_media *,bool) { abort(); }
 int ca_backend_set_zoom(ca_backend *,float) { abort(); }
+void ca_backend_release_forwarded_rate(ca_backend *) {}
 int ca_backend_handle_private(ca_backend *,const ca_private_frame *f)
 {
     assert(f->destination==0x2e && f->link==0x11);
@@ -128,6 +129,23 @@ static void test_exchange(bool old,time_t expected,time_t expected_leap)
     ca_private_parser hello_parser {};
     ca_private_network_parser_feed(&hello_parser,hello,hello_size,request,&s);
     assert(s.source==0xd0 && s.long_format==old && s.last_request==monotonic);
+    auto motion=[&](uint8_t cmd, std::initializer_list<uint8_t> payload) {
+        uint8_t wire[64];
+        const size_t size=old ? ca_long_build(wire,sizeof(wire),1,2,cmd,payload.begin(),payload.size()) :
+            ca_private_build(wire,sizeof(wire),9,2,0xd0,0x2e,0x11,cmd,payload.begin(),payload.size());
+        assert(size);
+        ca_private_network_parser_feed(&hello_parser,wire,size,request,&s);
+    };
+    suspends=tracking_stops=0;
+    motion(0x9a,{127,0});
+    motion(0x9a,{0,155});
+    motion(0x9a,{1});
+    assert(!s.gimbal_requested[0x9a]);
+    motion(0x9b,{0});
+    motion(0x9b,{1,0});
+    assert(!suspends && !tracking_stops);
+    motion(0x9a,{100,156});
+    assert(s.gimbal_requested[0x9a] && suspends==1 && tracking_stops==1);
     send_time(s,valid,8); assert(set_calls==0); // No unsolicited clock changes.
     request_time(&s); read_request(s,sockets[1],true);
     assert(s.time_pending);

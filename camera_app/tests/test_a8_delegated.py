@@ -54,7 +54,9 @@ with tempfile.TemporaryDirectory(prefix='a8-delegated-') as directory:
 
         try:
             wait_path(root/'ready', proc)
-            assert len(read_a8_frames(master, 4)) == 4
+            startup = read_a8_frames(master, 6)
+            assert len(startup) == 6
+            assert [f[10:-2] for f in startup[-2:]] == [bytes([6, 0, 0])] * 2
             os.write(master, a8_frame(0x0a, 1, 0x17, b'\x01') +
                      a8_frame(0x0a, 2, 0x15, b'\x01'))
             assert network(0x0a)[3:6] == b'\x00\x01\x01'

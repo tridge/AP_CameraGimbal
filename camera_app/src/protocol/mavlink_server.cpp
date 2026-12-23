@@ -1598,10 +1598,19 @@ static void request_telemetry_intervals(struct ca_mavlink_server *server,
     }
 }
 
+static int send_tracking_rate(ca_mavlink_server *server, float pitch, float yaw)
+{
+#if APCAM_HAVE_PRIVATE_RATE
+    if (server->settings.tracking_method == CA_TRACK_PRIVATE_RATE)
+        return ca_backend_set_private_rates(server->backend, pitch, yaw);
+#endif
+    return ca_backend_set_gimbal_rates(server->backend, pitch, yaw);
+}
+
 static void stop_tracking_rate(struct ca_mavlink_server *server)
 {
     if (server->tracking_rate_active)
-        (void)ca_backend_set_gimbal_rates(server->backend, 0, 0);
+        (void)send_tracking_rate(server, 0, 0);
     if (server->tracking_rate_active) ca_binlog_message("Tracking rate stopped");
     server->tracking_rate_active = false;
     server->last_tracking_rate_ms = 0;
@@ -1625,7 +1634,11 @@ static void update_target_location(struct ca_mavlink_server *server, uint64_t no
         return;
     }
     if (server->manual_control && *server->manual_control) return;
-    bool rate = survey_running(server) || server->settings.tracking_method == CA_TRACK_RATE;
+#if APCAM_HAVE_PRIVATE_RATE
+    // Retain the ROI until UniGCS releases its pan or the backend stops it.
+    if (ca_backend_forwarded_rate_active(server->backend)) return;
+#endif
+    const bool rate = survey_running(server) || server->settings.tracking_method != CA_TRACK_ANGLE;
     unsigned interval = rate ? 50U : TARGET_LOCATION_INTERVAL_MS;
     if (!server->target_location_active || !server->settings.position_targeting) {
         stop_tracking_rate(server);
@@ -1692,8 +1705,12 @@ static void update_target_location(struct ca_mavlink_server *server, uint64_t no
     const float minimum[2] = {APCAM_GIMBAL_PITCH_MIN * radians, APCAM_GIMBAL_YAW_MIN * radians};
     const float maximum[2] = {APCAM_GIMBAL_PITCH_MAX * radians, APCAM_GIMBAL_YAW_MAX * radians};
     float output[2], command[2];
-    const float minimum_rate[2] = {APCAM_TRACKING_MIN_PITCH_RATE * radians,
-                                  APCAM_TRACKING_MIN_YAW_RATE * radians};
+    float minimum_rate[2] = {APCAM_TRACKING_MIN_PITCH_RATE * radians,
+                             APCAM_TRACKING_MIN_YAW_RATE * radians};
+#if APCAM_HAVE_PRIVATE_RATE
+    if (APCAM_PRIVATE_RATE_MIN_RATE > 0 && server->settings.tracking_method == CA_TRACK_PRIVATE_RATE)
+        minimum_rate[0] = minimum_rate[1] = APCAM_PRIVATE_RATE_MIN_RATE * radians;
+#endif
     for (unsigned i = 0; i < 2; i++) {
         if (desired[i] < minimum[i] || desired[i] > maximum[i]) feed_forward[i] = 0;
         desired[i] = fminf(maximum[i], fmaxf(minimum[i], desired[i]));
@@ -1734,7 +1751,7 @@ static void update_target_location(struct ca_mavlink_server *server, uint64_t no
             .d=0, .output=output[i]/radians,
             .dt=dt, .age=(now-attitude.timestamp_ms)*.001f);
     }
-    if (ca_backend_set_gimbal_rates(server->backend, command[0], command[1]) == 0) {
+    if (send_tracking_rate(server, command[0], command[1]) == 0) {
         server->tracking_rate_active = true;
         server->last_tracking_rate_ms = now;
         memcpy(server->tracking_rate, output, sizeof(output));
@@ -2708,6 +2725,8 @@ static bool live_config_parameter(size_t index)
 #endif
 }
 
+static constexpr int CONFIG_WAIT_GIMBAL = -2;
+
 static int apply_runtime_config(struct ca_mavlink_server *server, const struct ca_config *next)
 {
     struct ca_config previous = server->settings;
@@ -2719,7 +2738,19 @@ static int apply_runtime_config(struct ca_mavlink_server *server, const struct c
         next->main_codec != previous.main_codec || next->sub_codec != previous.sub_codec;
     /* A media reopen can take seconds. Do not leave a moving rate command
      * running while the event loop cannot service tracking or feedback. */
-    if (pipeline && !was_recording) stop_tracking_rate(server);
+    if (pipeline && !was_recording) {
+        stop_tracking_rate(server);
+#if APCAM_HAVE_PRIVATE_RATE
+        if (server->backend) {
+            ca_backend_release_forwarded_rate(server->backend);
+            // A failed ROI or forwarded stop stays armed for periodic retry.
+            if (ca_backend_rate_stop_pending(server->backend)) {
+                errno = EBUSY;
+                return CONFIG_WAIT_GIMBAL;
+            }
+        }
+#endif
+    }
     if (ca_media_configure(server->media, next) < 0) return -1;
     bool record = was_recording;
     if (next->autorecord != previous.autorecord) {
@@ -2785,7 +2816,12 @@ static int apply_camera_config(struct ca_mavlink_server *server, size_t index, d
     const int id = ca_config_calibration_id_index(index);
     const bool had_id = id >= 0 && ca_config_param_get(&server->parameters, id) != 0;
     if (ca_config_param_assign(&next, index, value) < 0) return -1;
-    if (apply_runtime_config(server, &next) < 0) {
+    const int applied = apply_runtime_config(server, &next);
+    if (applied < 0) {
+        if (applied == CONFIG_WAIT_GIMBAL) {
+            parameter_status(server, "Gimbal stop pending, retry video format change");
+            return -1;
+        }
         if (errno == EBUSY && was_recording && video_format_parameter(index)) {
             /* Match web saves: leave the active recording intact and let
              * reload_config apply the saved format after recording stops. */
@@ -2936,10 +2972,13 @@ static void reload_config(struct ca_mavlink_server *server, uint64_t now)
     next.recording_resolution = desired.recording_resolution;
     next.main_codec = desired.main_codec;
     next.sub_codec = desired.sub_codec;
-    if (apply_runtime_config(server, &next) < 0) {
+    const int applied = apply_runtime_config(server, &next);
+    if (applied < 0) {
         if (errno == EBUSY) {
             server->config_pending = true;
-            config_status(server, hash, "pending", "Live settings applied; video format waits until recording stops. Restart-only changes still require restart.");
+            config_status(server, hash, "pending", applied == CONFIG_WAIT_GIMBAL ?
+                "Live settings applied. Video format will retry when the gimbal stops." :
+                "Live settings applied; video format waits until recording stops. Restart-only changes still require restart.");
         } else {
             snprintf(error, sizeof(error), "Live settings applied; video format failed: %s", strerror(errno));
             config_status(server, hash, "error", error);

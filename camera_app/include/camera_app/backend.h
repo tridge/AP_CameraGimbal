@@ -127,6 +127,10 @@ bool ca_backend_gimbal_attitude(const struct ca_backend *backend,
                                 struct ca_gimbal_attitude *attitude);
 int ca_backend_set_gimbal_angles(struct ca_backend *backend, float pitch_rad,
                                  float yaw_rad);
+bool ca_backend_forwarded_rate_active(const struct ca_backend *backend);
+void ca_backend_release_forwarded_rate(struct ca_backend *backend);
+bool ca_backend_rate_stop_pending(const struct ca_backend *backend);
+int ca_backend_set_private_rates(struct ca_backend *backend, float pitch_rad_s, float yaw_rad_s);
 int ca_backend_set_gimbal_rates(struct ca_backend *backend,
                                 float pitch_rate_rad_s,
                                 float yaw_rate_rad_s);

@@ -413,11 +413,15 @@ def main():
             assert control & termios.CSIZE == termios.CS8
             assert not control & termios.PARENB
             assert not control & termios.CSTOPB
-            startup = read_frames(master, 9, encoders=True)
+            startup = read_frames(master, 11, encoders=True)
             # the joint encoder stream is requested at 50 Hz
             encoders = [frame for frame in startup if frame[11] == 0x16 and frame[19] == 0x25]
             assert [bytes(frame[20:22]) for frame in encoders] == [b"\x03\x06"]
             startup = [frame for frame in startup if frame not in encoders]
+            # A restarted camera must cancel a private rate left on the MCU.
+            stops = [f for f in startup if f[10:12] == bytes([0x11, 0x9a])]
+            assert [f[12:-2] for f in stops] == [bytes(2), bytes(2)]
+            startup = [f for f in startup if f not in stops]
             # LIDAR_ENABLE defaults to when armed: the laser is turned off, three times in case a frame is lost
             laser = [frame for frame in startup if frame[11] == 0x16 and frame[19] == 0x32]
             assert [frame[20] for frame in laser] == [0, 0, 0]

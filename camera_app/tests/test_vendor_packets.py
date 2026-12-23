@@ -96,6 +96,8 @@ def mt11_diagnostics(binary):
         try:
             wait_path(ready, camera)
             requests = [f for f in read_frames(master, 500, timeout=2.3) if f[10] == 0x11]
+            assert [f[11:-2] for f in requests[:2]] == [bytes([0x9a, 0, 0])] * 2
+            requests = requests[2:]
             assert [f[11] for f in requests] in ([0x79, 0xb4]*2, [0x79, 0xb4]*3), requests
             for f in requests:
                 seq = struct.unpack_from('<H', f, 6)[0]

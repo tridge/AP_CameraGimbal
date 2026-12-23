@@ -9,8 +9,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 from test_a8_attitude import mavutil, a8_frame, crc16, read_a8_frames, reserve_port, siyi, terminate, wait_path
+from test_integration import private
 
 binary=str(pathlib.Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as d:
@@ -18,10 +20,13 @@ with tempfile.TemporaryDirectory() as d:
     master,slave=pty.openpty()
     port=reserve_port(socket.SOCK_DGRAM)
     mavport=reserve_port(socket.SOCK_STREAM)
+    private_port=reserve_port(socket.SOCK_STREAM)
     config=root/'camera.ini'
     config.write_text('[mount]\norientation=upright\n[mavlink]\nsystem_id=1\nposition_targeting=false\ntcp_port=0\nudp_port=0\n[stream.main]\nresolution=2560x1440\n')
     env=dict(os.environ,CAMERA_APP_READY_PATH=str(root/'ready'),CAMERA_APP_RECORD_ROOT=str(root/'record'),CAMERA_APP_CAPTURE_ROOT=str(root/'capture'))
     env['CAMERA_APP_MAVLINK_TCP_PORT']=str(mavport)
+    env['CAMERA_APP_UNIGCS_PORT']=str(private_port)
+    env['CAMERA_APP_DISCOVERY_PORT']='0'
     proc=subprocess.Popen([binary,'--backend','zr10','--uart',os.ttyname(slave),'--port',str(port),'--config',str(config)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
     client=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);client.settimeout(2);client.connect(('127.0.0.1',port))
     def find_query(opcode, command=0x16):
@@ -47,10 +52,21 @@ with tempfile.TemporaryDirectory() as d:
                 assert crc16(data[:-2])==int.from_bytes(data[-2:],'little')
                 return data
         raise AssertionError('missing public reply')
+    def wait_config(state):
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            status=(root/'ready.config').read_text()
+            if status.splitlines()[0].endswith(' '+state):
+                return status
+            time.sleep(.02)
+        raise AssertionError(status)
     try:
         wait_path(root/'ready',proc)
         assert 'backend=zr10' in (root/'ready').read_text()
-        startup=read_a8_frames(master,2,1.2)
+        startup=read_a8_frames(master,3,1.2)
+        stops = [f for f in startup if f[9:11] == bytes([0x11, 0x9a])]
+        assert [f[11:-2] for f in stops] == [bytes(2)] * 2
+        startup = [f for f in startup if f not in stops]
         assert startup and all(f[10]==0x16 and f[18] in (1,0x18,0x0d) for f in startup)
         client.send(siyi(1,10,0x0d));find_query(0x0d)
         payload=struct.pack('<6h',-13,0,0,0,-3,3)
@@ -113,6 +129,26 @@ with tempfile.TemporaryDirectory() as d:
                                                   0,msgid,stream,0,0,0,0,0)
                         message=mav.recv_match(type=name,blocking=True,timeout=3)
                         assert message and message.stream_id==stream and message.hfov==hfov, message
+            # Hold UART output so both release writes fail before a media reopen.
+            with socket.create_connection(('127.0.0.1',private_port),2) as gcs:
+                gcs.sendall(private(9,1,0xd0,0x2e,0x9a,b'\x14\0',link=0x11))
+                find_native(0x9a,b'\x14\0')
+                saved=config.read_text()
+                termios.tcflow(slave,termios.TCOOFF)
+                try:
+                    mav.mav.param_set_send(1,100,b'VIDEO_MAIN_CODEC',1,mavutil.mavlink.MAV_PARAM_TYPE_INT32)
+                    notice=mav.recv_match(type='STATUSTEXT',condition='STATUSTEXT.text.startswith("Gimbal stop")',
+                                          blocking=True,timeout=8)
+                    assert notice, 'missing reason for rejected format change'
+                    value=mav.recv_match(type='PARAM_VALUE',blocking=True,timeout=2)
+                    assert value and value.param_id=='VIDEO_MAIN_CODEC' and value.param_value==0, value
+                    assert config.read_text()==saved
+                    config.write_text(saved+'codec=h265\n')
+                    assert 'gimbal' in wait_config('pending')
+                finally:
+                    termios.tcflow(slave,termios.TCOON)
+                find_native(0x9a,bytes(2))
+                wait_config('applied')
         finally:
             mav.close()
         print('PASS ZR10: readiness/model, independent MCU replies, raw attitude, real zoom limit, local configuration, delegated request routing and bounded MAVLink zoom')

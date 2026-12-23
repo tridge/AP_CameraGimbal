@@ -8,6 +8,7 @@
 #include "camera_app/log.h"
 #include "camera_app/binlog.h"
 #include "camera_app/siyi.h"
+#include "camera_app/siyi_private_rate.h"
 #include "apcam/target.h"
 #include "binlog_version.h"
 #include <arpa/inet.h>
@@ -91,6 +92,9 @@ static void put32(uint8_t *p,uint32_t v) { for(unsigned i=0;i<4;i++) p[i]=v>>(8*
 
 static void disconnect(ca_unigcs *s)
 {
+#if APCAM_HAVE_PRIVATE_RATE
+    if (s->client >= 0 && s->backend) ca_backend_release_forwarded_rate(s->backend);
+#endif
     ca_media_tracking_stop(s->media,CA_TRACK_OWNER_SIYI);
     s->tracking_enabled=s->tracking_reported=false;
     s->tracking_pending=false;
@@ -522,8 +526,9 @@ static void request(void *opaque,const ca_private_frame *f)
     if(ca_mavlink_server_survey_owns_gimbal(s->mavlink) &&
        !(f->payload_length==0 && (f->command==0xa0 || f->command==0xb4 || f->command==0xc2)) &&
        f->command!=0xbb) return;
+    if(!ca_siyi_private_rate::valid_forward(f->command,f->payload,f->payload_length)) return;
     s->gimbal_requested[f->command]=true;
-    if(f->command==0x9a || f->command==0x9b) {
+    if(f->command==0x9a || ca_siyi_private_rate::valid_preset(f->command,f->payload,f->payload_length)) {
         ca_media_tracking_stop(s->media);
         ca_mavlink_server_suspend_gimbal(s->mavlink);
     }

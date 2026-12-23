@@ -202,7 +202,9 @@ def test_upright_yaw(binary):
         )
         try:
             wait_path(ready, process)
-            assert len(read_a8_frames(master, 4)) == 4
+            startup = read_a8_frames(master, 6)
+            assert len(startup) == 6
+            assert [f[10:-2] for f in startup[-2:]] == [bytes([6, 0, 0])] * 2
 
             client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             client.settimeout(2)
@@ -283,9 +285,9 @@ def main():
         )
         try:
             wait_path(ready, process)
-            startup = read_a8_frames(master, 4)
+            startup = read_a8_frames(master, 6)
             assert [(frame[1], frame[10]) for frame in startup] == [
-                (0x09, 0x14), (0x09, 0x15), (0x09, 0x17), (0x08, 0x0D),
+                (0x09, 0x14), (0x09, 0x15), (0x09, 0x17), (0x08, 0x0D), (0x09, 0x06), (0x09, 0x06),
             ]
 
             # The startup mounting reply can be lost. Auto mode must retry it.
