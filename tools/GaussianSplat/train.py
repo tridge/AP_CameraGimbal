@@ -79,12 +79,18 @@ def choose_images(images, frames, args, target):
     def elevation(im):
         d = im.projection_center() - target
         return math.degrees(math.atan2(d[2], math.hypot(d[0], d[1])))
+    low = [im for im in images if elevation(im) < args.min_elevation]
+    if low:
+        print('skipping %d frames less than %g degrees above the target (highest %.1f); see --min-elevation'
+              % (len(low), args.min_elevation, max(elevation(im) for im in low)))
     images = [im for im in images if elevation(im) >= args.min_elevation]
     # images seeded from telemetry but barely tied to the point cloud keep telemetry-quality poses
     weak = [im.name for im in images if im.num_points3D < args.min_obs]
     if weak:
         print('skipping %d frames with fewer than %d SfM observations' % (len(weak), args.min_obs))
     images = [im for im in images if im.num_points3D >= args.min_obs]
+    if not images:
+        fatal('no usable frames')
     # drop SfM mis-registrations: camera far from its telemetry position compared with the rest
     offset = np.array([np.linalg.norm(im.projection_center() - np.array(frames[im.name]['position']))
                        for im in images])
