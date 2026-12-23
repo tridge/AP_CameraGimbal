@@ -130,6 +130,7 @@ class Gimbal:
         self.pitch_rate = 0.0
         self.commanded_rates = (0.0, 0.0)
         self.target = None
+        self.private_rate_active = False
         self.mode = 0
         self.laser = None       # None: a range is given whatever the laser state
         self.zoom = 1.0
@@ -202,7 +203,8 @@ class Gimbal:
         command = clamp(command, -100, 100)
         if command == 0:
             return 0.0
-        curve = self.properties.get("sim_" + axis + "_rate_curve")
+        # MT11 private demands use the same scaling without the SDK deadband.
+        curve = None if self.private_rate_active else self.properties.get("sim_" + axis + "_rate_curve")
         if curve:
             if len(curve) < 4 or len(curve) % 2 or any(
                     curve[i] >= curve[i + 2] for i in range(0, len(curve) - 2, 2)):
@@ -259,6 +261,20 @@ class Gimbal:
         return struct.pack('<9iBB', *gyro, 0, int(100 * math.sin(angle)),
                            int(sign * 100 * math.cos(angle)), 100, 5500, 1, 3)
 
+    def set_rates(self, payload, private=False):
+        self.private_rate_active = private and any(payload)
+        self.update()
+        self.target = None
+        # Rate command 0x07 is positive right on both controllers even
+        # though MT11 attitude report 0x0d is positive left.
+        _, pitch_rate, yaw_rate = transform(
+            self.properties, "rate_command", self.mounting_direction == 2,
+            (0, self.vendor_rate_response("pitch", signed_byte(payload[1])),
+             self.vendor_rate_response("yaw", signed_byte(payload[0]))), rates=True, inverse=True)
+        self.commanded_rates = (pitch_rate, yaw_rate)
+        if not self.properties.get("sim_rate_time_constant", 0):
+            self.pitch_rate, self.yaw_rate = self.commanded_rates
+
     def handle_siyi(self, packet):
         _control, sequence, opcode, payload = parse_siyi(packet)
         reply = None
@@ -271,17 +287,8 @@ class Gimbal:
             # from the standard SIYI 7A hardware prefix.
             reply = {"mt11": b"7A-MT11-SITL", "a8": b"73-A8-SITL", "zr10": b"6B-ZR10-SITL", "zt30": b"7A-ZT30-SITL"}[self.backend]
         elif opcode == 0x07 and len(payload) == 2:
-            self.update()
-            self.target = None
-            # Rate command 0x07 is positive right on both controllers even
-            # though MT11 attitude report 0x0d is positive left.
-            _, pitch_rate, yaw_rate = transform(
-                self.properties, "rate_command", self.mounting_direction == 2,
-                (0, self.vendor_rate_response("pitch", signed_byte(payload[1])),
-                 self.vendor_rate_response("yaw", signed_byte(payload[0]))), rates=True, inverse=True)
-            self.commanded_rates = (pitch_rate, yaw_rate)
-            if not self.properties.get("sim_rate_time_constant", 0):
-                self.pitch_rate, self.yaw_rate = self.commanded_rates
+            if not self.private_rate_active:
+                self.set_rates(payload)
         elif opcode == 0x08 and len(payload) == 1:
             if payload[0] == 1:
                 self.target = (0.0, 0.0)
@@ -420,7 +427,7 @@ class Gimbal:
                 reply = payload
             elif command == 0x9A and len(payload) == 2:
                 if all(-100 <= value <= 100 for value in struct.unpack('<bb', payload)):
-                    self.handle_siyi(siyi_frame(0, _sequence, 0x07, payload))
+                    self.set_rates(payload, private=self.backend == "mt11")
                     reply = b"\x01"
             elif command == 0x9B and len(payload) == 1:
                 if 1 <= payload[0] <= 4:

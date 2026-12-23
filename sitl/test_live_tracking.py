@@ -19,7 +19,7 @@ import urllib.request
 from html.parser import HTMLParser
 from pymavlink.quaternion import Quaternion
 from test_gimbal_angle_hold import MCU
-from test_mavlink_parameters import connect, port, stop, wait_ready, receive, M
+from test_mavlink_parameters import connect, port, stop, wait_ready, receive, write, M
 from test_camera_definition import read
 from pymavlink import DFReader
 
@@ -101,6 +101,7 @@ def main():
                    CAMERA_APP_SITL_VIDEO2=str(build / 'thermal.h264'),
                    CAMERA_APP_SITL_PHOTO=str(build / 'photo.jpg'),
                    CAMERA_GIMBAL_SITL_RUNTIME=str(root),
+                   CAMERA_GIMBAL_SITL_WEBROOT=str(ROOT / 'web/webroot'),
                    CAMERA_GIMBAL_SITL_CAMERA_EXE=str(build / 'camera-app'),
                    CAMERA_GIMBAL_SITL_WEB_EXE=str(build / 'mt11-web-portable'))
         env.pop('CAMERA_APP_SITL_TERRAIN', None)
@@ -128,6 +129,7 @@ def main():
                     except OSError:
                         return False
                 wait_for(web_ready)
+                assert 'Private Rate' in page()
 
                 def save(**changes):
                     values = ParameterPage(page()).values
@@ -170,13 +172,15 @@ def main():
                 assert recording(), 'While Armed did not apply to an already armed vehicle'
 
                 lat, lon = -35.2785018, 148.9534632
+                # Position timestamps must increase across trajectory changes and pauses.
+                boot = time.monotonic()
                 def flight(elapsed):
                     phase = .25 * elapsed
                     link.mav.srcSystem, link.mav.srcComponent = 42, 1
                     q = Quaternion([0, 0, math.remainder(.18 * elapsed + 5 * math.pi / 6, 2 * math.pi)]).q
                     link.mav.autopilot_state_for_gimbal_device_send(42, 154,
                         round(time.monotonic() * 1e6), q, 0, 0, 0, 0, 0, .18, 0, M.MAV_LANDED_STATE_IN_AIR)
-                    link.mav.global_position_int_send(round(elapsed * 1000),
+                    link.mav.global_position_int_send(round((time.monotonic() - boot) * 1000),
                         round((lat + math.degrees(100 * math.cos(phase) / 6378137)) * 1e7),
                         round((lon + math.degrees(100 * math.sin(phase) / (6378137 * math.cos(math.radians(lat))))) * 1e7),
                         600000, 100000, round(-2500 * math.sin(phase)), round(2500 * math.cos(phase)), 0, 65535)
@@ -209,6 +213,32 @@ def main():
                 assert max(map(abs, errors)) < 3, (min(errors), max(errors))
                 print('PASS moving ROI using rates: peak yaw error %.3f degrees' % max(map(abs, errors)), flush=True)
 
+                # Keep the same ROI, recording and armed state across live changes.
+                with mcu.lock:
+                    assert not mcu.private_rates
+                assert 'All saved settings applied' in save(tracking_method='private_rate')
+                assert read(link, 'TRACK_METHOD') == 2 and recording()
+                assert ParameterPage(page()).values['tracking_method'] == 'private_rate'
+                for frame in range(35):
+                    flight(15 + frame * .05)
+                    if frame % 15 == 0:
+                        heartbeat()
+                    time.sleep(.05)
+                with mcu.lock:
+                    assert any(0 < payload[0] <= 5 for _, payload in mcu.private_rates), mcu.private_rates
+                    assert all(source == 0x34 for source, _ in mcu.private_rates)
+                    assert mcu.gimbal.private_rate_active
+                    mcu.drop_private_stop = True
+                assert write(link, 'TRACK_METHOD', 1) == 1
+                flight(16.8)
+                time.sleep(.2)
+                with mcu.lock:
+                    assert not mcu.drop_private_stop and not mcu.gimbal.private_rate_active
+                    assert mcu.private_rates[-2:] == [(0x34, bytes(2))] * 2
+                assert write(link, 'TRACK_METHOD', 2) == 2
+                assert camera.poll() is None and camera.pid == pid and recording()
+                print('PASS live Private Rate switching while armed, including lost first release', flush=True)
+
                 # The real MT11 wraps yaw feedback; exercise both directions
                 # through the seam with a rate scale error as measured on hardware.
                 for direction in (1, -1):
@@ -229,7 +259,7 @@ def main():
                         link.mav.autopilot_state_for_gimbal_device_send(42,154,
                             round(time.monotonic()*1e6),Quaternion([0,0,heading]).q,
                             0,0,0,0,0,-direction*math.radians(10),0,M.MAV_LANDED_STATE_IN_AIR)
-                        link.mav.global_position_int_send(round(elapsed*1000),
+                        link.mav.global_position_int_send(round((time.monotonic() - boot) * 1000),
                             round((lat+math.degrees(100/6378137))*1e7),round(lon*1e7),
                             600000,100000,0,0,0,65535)
                         link.mav.srcSystem,link.mav.srcComponent=255,190
@@ -260,23 +290,31 @@ def main():
                 print('PASS stale vehicle data and stale gimbal feedback stop rate commands', flush=True)
 
                 flight(17)
+                wait_for(lambda: mcu.gimbal.private_rate_active, timeout=1)
                 notice = save(tracking_method='angle', brightness='75', main_resolution='1280x720')
                 assert 'video format waits' in notice, notice
                 assert read(link, 'TRACK_METHOD') == 0 and read(link, 'IMG_BRIGHTNESS') == 75
-                assert read(link, 'VIDEO_MAIN_RES') == 1, 'recording format changed mid-recording'
+                # The parameter reports the saved format. Ask for the live stream separately.
+                def main_width():
+                    link.mav.command_long_send(42, 100, M.MAV_CMD_REQUEST_MESSAGE, 0,
+                                               M.MAVLINK_MSG_ID_VIDEO_STREAM_INFORMATION, 1, 0, 0, 0, 0, 0)
+                    return receive(link, 'VIDEO_STREAM_INFORMATION', lambda m: m.stream_id == 1).resolution_h
+                assert read(link, 'VIDEO_MAIN_RES') == 0 and main_width() == 1920
                 flight(17.5)
                 time.sleep(.3)
                 assert mcu.count() > before_angles, 'switch to Angle did not change control method'
                 assert recording()
+                with mcu.lock:
+                    assert not mcu.gimbal.private_rate_active
                 link.mav.command_long_send(42, 100, M.MAV_CMD_VIDEO_STOP_CAPTURE, 0, 0, 0, 0, 0, 0, 0, 0)
                 receive(link, 'COMMAND_ACK', lambda m: m.command == M.MAV_CMD_VIDEO_STOP_CAPTURE)
-                wait_for(lambda: read(link, 'VIDEO_MAIN_RES') == 0)
+                wait_for(lambda: main_width() == 1280)
                 assert 'All saved settings applied' in page()
                 assert camera.poll() is None and camera.pid == pid
                 print('PASS web changes apply while recording; format waits for stop, without app restart', flush=True)
 
                 notice = save(mavlink_tcp_port='14551')
-                assert 'Restart to apply' in notice, notice
+                assert 'restart to apply' in notice.lower(), notice
                 good = config.read_text()
                 assert 'brightness = 75' in good, good
                 config.write_text(good.replace('brightness = 75', 'brightness = 999'))

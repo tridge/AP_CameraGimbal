@@ -19,6 +19,11 @@ int main(void)
     ca_config settings{};
     ca_config_defaults(&settings);
     assert(settings.tracking_method == CA_TRACK_RATE);
+    const auto *tracking = APC_Config::find("mavlink", "tracking_method");
+    assert(tracking && tracking->option_count == (APCAM_HAVE_SIYI ? 3 : 2));
+    assert(APC_Config::assign(settings, *tracking, "private_rate") == bool(APCAM_HAVE_SIYI));
+    if (APCAM_HAVE_SIYI) assert(settings.tracking_method == CA_TRACK_PRIVATE_RATE);
+    assert(APC_Config::assign(settings, *tracking, "rate"));
     assert(settings.mavlink_tcp_port == 16001 && settings.mavlink_udp_port == 16001);
     assert(settings.video_telemetry_format == CA_VIDEO_TELEMETRY_MISB);
     assert(CA_VIDEO_TELEMETRY_APCG == 0 && CA_VIDEO_TELEMETRY_MISB == 1);

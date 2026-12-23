@@ -676,7 +676,12 @@ static const struct option lidar_options[] = {
     {"disabled", S_OPT_DISABLED}, {"enabled", S_OPT_ENABLED}, {"when_armed", S_OPT_WHILE_ARMED},
 };
 #endif
-static const struct option tracking_options[] = {{"angle", S_OPT_TRACK_ANGLE}, {"rate", S_OPT_TRACK_RATE}};
+static const struct option tracking_options[] = {
+    {"angle", S_OPT_TRACK_ANGLE}, {"rate", S_OPT_TRACK_RATE},
+#if APCAM_HAVE_PRIVATE_RATE
+    {"private_rate", S_OPT_TRACK_PRIVATE_RATE},
+#endif
+};
 
 static const struct option survey_patterns[] = {
     {"both", S_SURV_BOTH}, {"left_right", S_SURV_LEFT_RIGHT}, {"fore_aft", S_SURV_FORE_AFT},
@@ -759,7 +764,7 @@ static const struct parameter replacement_parameters[] = {
      PARAM_ENUM, 0, 0, 0, lidar_options, 3},
 #endif
     {"tracking_method", "mavlink", "tracking_method", S_P_TRACK_METHOD, S_H_TRACK_METHOD,
-     PARAM_ENUM, 0, 0, 0, tracking_options, 2},
+     PARAM_ENUM, 0, 0, 0, tracking_options, sizeof(tracking_options) / sizeof(tracking_options[0])},
 #ifdef CAMERA_APP_ZT30_DEV
     {"thermal_hfov_cd", "thermal", "hfov_cd", S_ZT30_THERMAL_HFOV, S_ZT30_THERMAL_HFOV_HELP,
      PARAM_INTEGER, 0, 17900, 1, NULL, 0},

@@ -18,6 +18,7 @@
 #include <math.h>
 #include "camera_app/udp_transport.h"
 #include "camera_app/backend.h"
+#include "camera_app/siyi_private_rate.h"
 #include "camera_app/gimbal_angle_target.h"
 #include "camera_app/gimbal_rate.h"
 
@@ -82,6 +83,7 @@
 #define A8_LINK_MAX_FRAME (A8_LINK_OVERHEAD + A8_LINK_MAX_PAYLOAD)
 
 struct ca_backend {
+    ca_siyi_private_rate private_rate;
     const bool *manual_control, *manual_command;
     int uart_fd;
     ca_siyi_gyro gyro;
@@ -314,6 +316,17 @@ ca_siyi_gyro &ca_backend_gyro(ca_backend *backend)
     return backend->gyro;
 }
 
+int ca_siyi_private_rate::write(ca_backend *backend, const uint8_t payload[2])
+{
+    backend->angle_target.valid = false;
+#if APCAM_TARGET == APCAM_TARGET_A8
+    // A8 ignores 11/9A on the UART. Use its native translation as in UniGCS.
+    return send_link(backend, A8_LINK_FLAG_REQUEST, 0x06, payload, 2);
+#else
+    return send_link(backend, A8_LINK_FLAG_REQUEST, 0x9a, payload, 2, true, 0, 0x11);
+#endif
+}
+
 int ca_backend_gyro_command(ca_backend *backend, uint8_t command, uint8_t action)
 {
     return send_link(backend, A8_LINK_FLAG_REQUEST, command, &action,
@@ -475,7 +488,7 @@ static const char *mounting_cache_path()
 static void remember_mounting_direction(struct ca_backend *backend, uint8_t direction)
 {
     // the save syncs to flash: not while a rate command awaits its timed stop
-    if (backend->rate_stop_ms) {
+    if (backend->rate_stop_ms || backend->private_rate.deadline_ms) {
         backend->mounting_cache_pending = direction;
         backend->mounting_cache_retry_ms = monotonic_ms();
         return;
@@ -504,6 +517,7 @@ static bool apply_mounting_direction(struct ca_backend *backend,
         backend->mounting_direction_known=false;
         backend->mounting_direction=inverted?2U:1U;
         if (backend->rate_stop_ms) backend->rate_stop_ms=monotonic_ms();
+        backend->private_rate.release(backend);
 #endif
 #ifdef CAMERA_APP_ZT30_DEV
         // retried every second while unknown: say it once
@@ -884,8 +898,10 @@ bool ca_backend_has_gimbal(const ca_backend *backend)
         fabsf(backend->attitude.pitch_rad)<=PI_F/2;
 }
 
-static int dev_rates(ca_backend *backend,int yaw,int pitch)
+static int dev_rates(ca_backend *backend,int yaw,int pitch,bool use_private=false)
 {
+    if (!use_private && backend->private_rate.release(backend) < 0) return -1;
+    if (use_private && backend->rate_stop_ms && dev_rates(backend,0,0)<0) return -1;
     // A stop must remain available after feedback loss or a mounting change.
     if ((yaw || pitch) && !ca_backend_has_gimbal(backend)) { errno=EAGAIN;return -1; }
     // Signed raw45 produces about60deg/s on both axes. Keep SDK/private
@@ -899,6 +915,7 @@ static int dev_rates(ca_backend *backend,int yaw,int pitch)
         backend->gimbal_mode=follow;
     }
     backend->angle_target.valid=false;
+    if (use_private) return backend->private_rate.command(backend, payload, monotonic_ms());
     if (yaw || pitch) { backend->rate_stop_ms=monotonic_ms()+150U;backend->rate_retry_ms=0; }
     const int result=send_public_command(backend,0x07,payload,sizeof(payload));
     if (!result && !yaw && !pitch) backend->rate_stop_ms=0;
@@ -930,6 +947,8 @@ int ca_backend_handle_private(ca_backend *backend, const ca_private_frame *reque
         errno = EINVAL;
         return -1;
     }
+    if ((request->command == 0x9a || request->command == 0x9b) &&
+        backend->private_rate.release(backend) < 0) return -1;
 #ifdef CAMERA_APP_ZT30_DEV
     {
     // Use the same bounded SDK motion path as web/MAVLink, not an unchecked
@@ -1055,6 +1074,8 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
     }
     if (ca_backend_manual_blocked(backend->manual_control,backend->manual_command,
                                   packet.opcode,packet.payload,packet.payload_length)) return 0;
+    if ((packet.opcode == 0x07 || packet.opcode == 0x08 || packet.opcode == 0x0e) &&
+        backend->private_rate.release(backend) < 0) return -1;
     ca_binlog_vendor(packet.opcode, packet.payload, packet.payload_length);
 #ifdef CAMERA_APP_ZT30_DEV
     // Camera-local and unknown opcodes must not reach the MCU accidentally.
@@ -1386,10 +1407,10 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
 
 void ca_backend_periodic(struct ca_backend *backend)
 {
-    uint64_t now;
-#ifdef CAMERA_APP_ZT30_DEV
     if (!backend) return;
-    now=monotonic_ms();
+    const uint64_t now = monotonic_ms();
+    backend->private_rate.periodic(backend, now);
+#ifdef CAMERA_APP_ZT30_DEV
     {
         auto &zoom=ca_zt30::optical_zoom();
         const int wanted=zoom.wanted(ca_zt30::zoom_feedback().get(now),now);
@@ -1425,25 +1446,24 @@ void ca_backend_periodic(struct ca_backend *backend)
 
 #if APCAM_TARGET == APCAM_TARGET_ZR10
     uint8_t focus[27];
-    if(backend && ca_zr10_take_focus && ca_zr10_take_focus(focus))
+    if(ca_zr10_take_focus && ca_zr10_take_focus(focus))
         (void)send_link(backend,A8_LINK_FLAG_PLAIN,0x02,focus,sizeof(focus));
-    if (backend && monotonic_ms() - backend->zoom_query_ms >= 1000U) {
-        backend->zoom_query_ms=monotonic_ms();
+    if (now - backend->zoom_query_ms >= 1000U) {
+        backend->zoom_query_ms=now;
         (void)send_public_command(backend, 0x18U, NULL, 0U);
     }
 #endif
 #ifdef CAMERA_APP_ZT30_DEV
-    if (backend && backend->mounting_cache_pending &&
-        !backend->rate_stop_ms &&
+    if (backend->mounting_cache_pending &&
+        !backend->rate_stop_ms && !backend->private_rate.deadline_ms &&
         monotonic_ms() - backend->mounting_cache_retry_ms >= 1000U)
         remember_mounting_direction(backend, backend->mounting_cache_pending);
 #endif
     // a cached direction is still asked for, to get one from this session
-    if (backend == NULL || backend->orientation != CA_MOUNT_AUTO ||
+    if (backend->orientation != CA_MOUNT_AUTO ||
         (backend->mounting_direction_known && !backend->mounting_direction_cached)) {
         return;
     }
-    now = monotonic_ms();
     if (now - backend->mounting_query_ms < A8_MOUNT_QUERY_INTERVAL_MS) return;
     backend->mounting_query_ms = now;
     (void)send_link(backend, A8_LINK_FLAG_REQUEST, A8_SUB_MOUNTING, NULL, 0U);
@@ -1525,6 +1545,7 @@ int ca_backend_set_gimbal_angles(struct ca_backend *backend, float pitch_rad,
     if (!ca_backend_has_gimbal(backend)) { errno=EAGAIN;return -1; }
     if (backend->rate_stop_ms && dev_rates(backend,0,0)<0) return -1;
 #endif
+    if (backend->private_rate.release(backend) < 0) return -1;
     float angles[3] = {0, pitch_rad * (180.0f / PI_F), yaw_rad * (180.0f / PI_F)};
     angles[1] = fminf(APCAM_GIMBAL_PITCH_MAX, fmaxf(APCAM_GIMBAL_PITCH_MIN, angles[1]));
     angles[2] = fminf(APCAM_GIMBAL_YAW_MAX, fmaxf(APCAM_GIMBAL_YAW_MIN, angles[2]));
@@ -1583,13 +1604,14 @@ static int8_t rate_byte(float radians_per_second, float full_scale)
     return (int8_t)(units + (units >= 0.0f ? 0.5f : -0.5f));
 }
 
-int ca_backend_set_gimbal_rates(struct ca_backend *backend,
-                                float pitch_rate_rad_s,
-                                float yaw_rate_rad_s)
+static int set_gimbal_rates(ca_backend *backend, float pitch_rate_rad_s,
+                            float yaw_rate_rad_s, bool use_private)
 {
-#ifdef CAMERA_APP_ZT30_DEV
-    if (!backend || !isfinite(pitch_rate_rad_s) || !isfinite(yaw_rate_rad_s)) { errno=EINVAL;return -1; }
-#endif
+    if (!backend || !isfinite(pitch_rate_rad_s) || !isfinite(yaw_rate_rad_s)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!use_private && backend->private_rate.release(backend) < 0) return -1;
     float rates[3] = {0, pitch_rate_rad_s, yaw_rate_rad_s};
     apcam_transform(&apcam_rate_command[backend->mounting_direction == 2U], rates, rates, true);
     uint8_t payload[2] = {
@@ -1607,9 +1629,11 @@ int ca_backend_set_gimbal_rates(struct ca_backend *backend,
         pitch_curve, sizeof(pitch_curve) / sizeof(pitch_curve[0]));
 #endif
 #ifdef CAMERA_APP_ZT30_DEV
-    int result = dev_rates(backend,(int8_t)payload[0],(int8_t)payload[1]);
+    int result = dev_rates(backend,(int8_t)payload[0],(int8_t)payload[1],use_private);
 #else
-    int result = send_public_command(backend, 0x07U, payload, sizeof(payload));
+    int result = use_private
+        ? backend->private_rate.command(backend, payload, monotonic_ms())
+        : send_public_command(backend, 0x07U, payload, sizeof(payload));
 #endif
     CA_BINLOG(CA_LOG_GCMD, ca_log_gcmd, .mode=2,
         .pitch=pitch_rate_rad_s*57.295779513f, .yaw=yaw_rate_rad_s*57.295779513f,
@@ -1617,8 +1641,19 @@ int ca_backend_set_gimbal_rates(struct ca_backend *backend,
     return result;
 }
 
+int ca_backend_set_gimbal_rates(ca_backend *backend, float pitch_rad_s, float yaw_rad_s)
+{
+    return set_gimbal_rates(backend, pitch_rad_s, yaw_rad_s, false);
+}
+
+int ca_backend_set_private_rates(ca_backend *backend, float pitch_rad_s, float yaw_rad_s)
+{
+    return set_gimbal_rates(backend, pitch_rad_s, yaw_rad_s, true);
+}
+
 int ca_backend_set_gimbal_neutral(struct ca_backend *backend)
 {
+    if (backend->private_rate.release(backend) < 0) return -1;
 #ifdef CAMERA_APP_ZT30_DEV
     (void)backend;errno=ENOTSUP;return -1; // full-travel presets not qualified yet
 #endif
@@ -1640,6 +1675,8 @@ const char *ca_backend_name(const struct ca_backend *backend)
 void ca_backend_close(struct ca_backend *backend)
 {
     if (backend == NULL) return;
+    if (backend->private_rate.release(backend) < 0)
+        ca_log("Private gimbal stop failed on shutdown");
 #ifdef CAMERA_APP_ZT30_DEV
     if (backend->uart_fd>=0) {
         ca_zt30::optical_zoom().cancel();

@@ -178,7 +178,7 @@ enum string_id {
     S_P_LOG_DISARMED, S_H_LOG_DISARMED,
     S_P_LIDAR, S_H_LIDAR,
     S_P_OSD_CROSS, S_H_OSD_CROSS, S_P_OSD_RECORD, S_H_OSD_RECORD, S_P_OSD_THERMAL_FOV, S_H_OSD_THERMAL_FOV,
-    S_P_TRACK_METHOD, S_H_TRACK_METHOD, S_OPT_TRACK_ANGLE, S_OPT_TRACK_RATE,
+    S_P_TRACK_METHOD, S_H_TRACK_METHOD, S_OPT_TRACK_ANGLE, S_OPT_TRACK_RATE, S_OPT_TRACK_PRIVATE_RATE,
     S_RESTART_REQUIRED,
     S_P_POSITION_TARGETING,
     S_H_POSITION_TARGETING,
@@ -1062,8 +1062,13 @@ static constexpr Translations translations = [] {
     result[S_P_LIDAR] = {"Lidar", "激光测距", "LiDAR"};
     result[S_H_LIDAR] = {"When the laser rangefinder is on. Its range is logged and sent over MAVLink as DISTANCE_SENSOR. Applies on Save.", "激光测距仪的开启时机。距离会记录到日志并通过 MAVLink DISTANCE_SENSOR 发送，保存后生效。", "レーザー距離計をオンにする条件。距離はログに記録し、MAVLink の DISTANCE_SENSOR で送信します。保存時に反映します。"};
     result[S_P_TRACK_METHOD] = {"Tracking control method", "跟踪控制方式", "追尾制御方式"};
+#if APCAM_HAVE_PRIVATE_RATE
+    result[S_H_TRACK_METHOD] = {"For geographic ROI tracking, Angle sends positions and Rate sends speeds. Private Rate uses SIYI’s private commands for speed control. Saving switches methods immediately, including in flight.", "地理 ROI 跟踪可选择角度、速率或使用 SIYI 私有指令的速率模式。保存后立即生效，飞行中也可切换。", "地理 ROI 追尾では角度、速度、または SIYI 独自の速度制御を選べます。飛行中でも保存するとすぐに切り替わります。"};
+#else
     result[S_H_TRACK_METHOD] = {"Angle sends absolute positions. Rate follows predicted target motion with pointing-error correction. Applies to geographic ROI tracking; changes apply when saved.", "角度模式发送绝对位置；速率模式结合预测运动与指向误差修正。用于地理 ROI 跟踪，保存后生效。", "角度は絶対位置、速度は予測運動と指向誤差補正で制御します。地理 ROI 追尾に使用し、保存時に反映します。"};
+#endif
     result[S_OPT_TRACK_ANGLE] = {"Angle", "角度", "角度"};
+    result[S_OPT_TRACK_PRIVATE_RATE] = {"Private Rate", "私有速率", "プライベート速度"};
     result[S_OPT_TRACK_RATE] = {"Rate (default)", "速率（默认）", "速度（初期値）"};
     result[S_RESTART_REQUIRED] = {"Requires camera app restart.", "需要重启相机应用。", "カメラアプリの再起動が必要です。"};
     result[S_P_POSITION_TARGETING] = {"Position targeting", "位置目标指向", "位置ターゲット指向"};

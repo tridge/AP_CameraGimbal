@@ -127,6 +127,9 @@ bool ca_backend_gimbal_attitude(const struct ca_backend *backend,
                                 struct ca_gimbal_attitude *attitude);
 int ca_backend_set_gimbal_angles(struct ca_backend *backend, float pitch_rad,
                                  float yaw_rad);
+#if APCAM_HAVE_PRIVATE_RATE
+int ca_backend_set_private_rates(struct ca_backend *backend, float pitch_rad_s, float yaw_rad_s);
+#endif
 int ca_backend_set_gimbal_rates(struct ca_backend *backend,
                                 float pitch_rate_rad_s,
                                 float yaw_rate_rad_s);

@@ -8,13 +8,28 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from gimbal_sim import Gimbal, siyi_frame
+from gimbal_sim import Gimbal, siyi_frame, mt11_private_frame
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from analyze_gimbal_rates import samples
 from mt11_rate_sweep import Vendor
 
 
 class RateResponse(unittest.TestCase):
+    def test_mt11_private_rate_release(self):
+        gimbal = Gimbal(1, 'mt11')
+        def private(yaw, pitch):
+            gimbal.handle_private(mt11_private_frame(9, 1, 0x9a, struct.pack('<bb', yaw, pitch),
+                                                     source=0x34, destination=0x2e, link=0x11))
+
+        private(-1, 2)
+        self.assertEqual(gimbal.commanded_rates, (2, -1))
+        gimbal.handle_siyi(siyi_frame(1, 1, 7, bytes(2)))
+        self.assertEqual(gimbal.commanded_rates, (2, -1))
+        private(0, 0)
+        self.assertEqual(gimbal.commanded_rates, (0, 0))
+        gimbal.handle_siyi(siyi_frame(1, 2, 7, bytes([5, 6])))
+        self.assertEqual(gimbal.commanded_rates, (6, 0))
+
     def test_mt11_angle_slew_uses_full_hardware_speed(self):
         now = [0.0]
         with patch('gimbal_sim.time.monotonic', side_effect=lambda: now[0]):

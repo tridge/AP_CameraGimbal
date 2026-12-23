@@ -141,6 +141,7 @@ enum ca_lidar_mode {
 enum ca_tracking_method {
     CA_TRACK_ANGLE = 0,
     CA_TRACK_RATE = 1,
+    CA_TRACK_PRIVATE_RATE = 2,
 };
 
 #ifdef __cplusplus

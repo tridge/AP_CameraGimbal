@@ -353,6 +353,21 @@ horizon. Near vertical pitch, where its Euler yaw rate is undefined, it still
 updates attitude metadata but cannot supply control prediction. Metadata ages
 also include the estimated transport lag.
 
+On SIYI cameras, select **Private Rate** under **Tracking control method** or
+set `TRACK_METHOD` to 2. Saving changes geographic ROI tracking in flight
+without restarting the camera or clearing the ROI. Explicit MAVLink pointing
+commands and image tracking retain their existing control paths.
+
+Private Rate sends `11/9A` to the gimbal MCU. A8 translates this to its native
+`6B/06`. MT11 can move at 1°/s on this path, so it only needs pulses below
+1°/s. The other models retain their existing rate calibration. Verify motion
+and stopping on the bench before using this mode with a new firmware build.
+
+The MCU can ignore public rate stops while a private rate is active. The
+camera repeats a private zero pair on release and retries failed writes.
+A 150 ms refresh timeout runs in the camera application. It requires a
+working event loop and a functioning connection to the MCU.
+
 Rate-based ROI tracking derives earth-frame pitch and yaw LOS rates directly
 from `GLOBAL_POSITION_INT` position and NED velocity for a stationary geographic
 ROI. It differentiates the great-circle bearing and elevation geometry without
@@ -732,7 +747,7 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `MAV_UDP_PORT` | `mavlink.udp_port` | 0 disabled; 1–65535 port |
 | `MAV_POS_TARGET` | `mavlink.position_targeting` | 0 disabled, 1 enabled |
 | `MAV_GMB_STATE` | `mavlink.gimbal_state` | SIYI cameras: 0 disabled, 1 pass the vehicle state to the gimbal controller (default) |
-| `TRACK_METHOD` | `mavlink.tracking_method` | 0 angle, 1 rate (default) |
+| `TRACK_METHOD` | `mavlink.tracking_method` | 0 angle, 1 rate (default), 2 private_rate (SIYI) |
 | `LOG_DISARMED` | `logging.disarmed` | 0 log while armed, 1 also log while disarmed |
 | `LIDAR_ENABLE` | `lidar.enable` | MT11 laser rangefinder: 0 disabled, 1 enabled, 2 when armed (default). The laser is commanded at startup and when the setting or the wanted state changes. A later laser command from a SIYI client cancels any remaining retries. When Armed uses the same arming state as recording while armed. The camera must share the vehicle's system ID and receive heartbeats from component 1. The laser starts off and turns off again after five seconds without a matching heartbeat, so a system that gives the camera no MAVLink arming state needs 1. |
 | `PHOTO_SCOPE` | `capture.photo_scope` | 0 thermal, 1 all lenses |

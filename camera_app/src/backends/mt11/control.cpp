@@ -3,6 +3,7 @@
 #endif
 #include "camera_app/binlog.h"
 #include "camera_app/backend.h"
+#include "camera_app/siyi_private_rate.h"
 #include "camera_app/gimbal_angle_target.h"
 #include "apcam/gimbal_transform.h"
 #include <math.h>
@@ -39,6 +40,7 @@
 #define THERMAL_RANGE_INTERVAL_MS 200U
 
 struct ca_backend {
+    ca_siyi_private_rate private_rate;
     const bool *manual_control, *manual_command;
     int uart_fd;
     ca_siyi_gyro gyro;
@@ -410,6 +412,12 @@ ca_siyi_gyro &ca_backend_gyro(ca_backend *backend)
     return backend->gyro;
 }
 
+int ca_siyi_private_rate::write(ca_backend *backend, const uint8_t payload[2])
+{
+    backend->angle_target.valid = false;
+    return send_private(backend, 0x09, 0x9a, payload, 2, true, MT11_GIMBAL_LINK);
+}
+
 int ca_backend_gyro_command(ca_backend *backend, uint8_t command, uint8_t action)
 {
     return send_private(backend, 0x09, command, &action, command == CA_IMU_SNAPSHOT ? 0 : 1,
@@ -681,6 +689,8 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
     }
     if (ca_backend_manual_blocked(backend->manual_control,backend->manual_command,
                                   packet.opcode,packet.payload,packet.payload_length)) return 0;
+    if ((packet.opcode == 0x07 || packet.opcode == 0x08 || packet.opcode == 0x0e) &&
+        backend->private_rate.release(backend) < 0) return -1;
     if (backend->reply_to_mcu && packet.opcode == 0x0aU && packet.payload_length == 0U) {
         uint8_t status[8] = {};
         status[3] = backend->recording_get(backend->recording_opaque) ? 1U : 0U;
@@ -997,6 +1007,8 @@ int ca_backend_handle_private(ca_backend *backend, const ca_private_frame *frame
         errno = EINVAL;
         return -1;
     }
+    if ((frame->command == 0x9a || frame->command == 0x9b) &&
+        backend->private_rate.release(backend) < 0) return -1;
     // Private gimbal commands may change the target without passing through
     // the public SDK; do not retain an absolute-angle de-duplication cache.
     backend->angle_target.valid = false;
@@ -1011,10 +1023,10 @@ int ca_backend_handle_private(ca_backend *backend, const ca_private_frame *frame
 
 void ca_backend_periodic(struct ca_backend *backend)
 {
-    uint64_t now;
+    if (!backend) return;
+    const uint64_t now = monotonic_ms();
+    backend->private_rate.periodic(backend, now);
 
-    if (backend == NULL) return;
-    now = monotonic_ms();
     if (now - backend->diagnostic_last_poll_ms >= 1000U) {
         backend->diagnostic_last_poll_ms = now;
         if (ca_binlog_active()) {
@@ -1129,6 +1141,7 @@ static int16_t angle_tenths(float radians, float minimum, float maximum)
 int ca_backend_set_gimbal_angles(struct ca_backend *backend, float pitch_rad,
                                  float yaw_rad)
 {
+    if (backend->private_rate.release(backend) < 0) return -1;
     float angles[3] = {0, pitch_rad * (180.0f / PI_F), yaw_rad * (180.0f / PI_F)};
     angles[1] = fminf(APCAM_GIMBAL_PITCH_MAX, fmaxf(APCAM_GIMBAL_PITCH_MIN, angles[1]));
     angles[2] = fminf(APCAM_GIMBAL_YAW_MAX, fmaxf(APCAM_GIMBAL_YAW_MIN, angles[2]));
@@ -1161,25 +1174,42 @@ static int8_t rate_byte(float radians_per_second, float full_scale)
     return (int8_t)(units + (units >= 0.0f ? 0.5f : -0.5f));
 }
 
-int ca_backend_set_gimbal_rates(struct ca_backend *backend,
-                                float pitch_rate_rad_s,
-                                float yaw_rate_rad_s)
+static int set_gimbal_rates(ca_backend *backend, float pitch_rate_rad_s,
+                            float yaw_rate_rad_s, bool use_private)
 {
+    if (!backend || !isfinite(pitch_rate_rad_s) || !isfinite(yaw_rate_rad_s)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!use_private && backend->private_rate.release(backend) < 0) return -1;
     float rates[3] = {0, pitch_rate_rad_s, yaw_rate_rad_s};
     apcam_transform(&apcam_rate_command[backend->mounting_direction == 2U], rates, rates, true);
     uint8_t payload[2] = {
         (uint8_t)rate_byte(rates[2], APCAM_VENDOR_YAW_RATE_FULL_SCALE),
         (uint8_t)rate_byte(rates[1], APCAM_VENDOR_PITCH_RATE_FULL_SCALE),
     };
-    int result = send_public_command(backend, 0x07U, payload, sizeof(payload));
+    int result = use_private
+        ? backend->private_rate.command(backend, payload, monotonic_ms())
+        : send_public_command(backend, 0x07U, payload, sizeof(payload));
     CA_BINLOG(CA_LOG_GCMD, ca_log_gcmd, .mode=2,
         .pitch=pitch_rate_rad_s*57.295779513f, .yaw=yaw_rate_rad_s*57.295779513f,
         .wirep=(float)(int8_t)payload[1], .wirey=(float)(int8_t)payload[0], .result=result);
     return result;
 }
 
+int ca_backend_set_gimbal_rates(ca_backend *backend, float pitch_rad_s, float yaw_rad_s)
+{
+    return set_gimbal_rates(backend, pitch_rad_s, yaw_rad_s, false);
+}
+
+int ca_backend_set_private_rates(ca_backend *backend, float pitch_rad_s, float yaw_rad_s)
+{
+    return set_gimbal_rates(backend, pitch_rad_s, yaw_rad_s, true);
+}
+
 int ca_backend_set_gimbal_neutral(struct ca_backend *backend)
 {
+    if (backend->private_rate.release(backend) < 0) return -1;
     const uint8_t neutral = 1U;
     return send_public_command(backend, 0x08U, &neutral, sizeof(neutral));
 }
@@ -1201,6 +1231,8 @@ void ca_backend_close(struct ca_backend *backend)
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00};
 
     if (backend == NULL) return;
+    if (backend->private_rate.release(backend) < 0)
+        ca_log("Private gimbal stop failed on shutdown");
     if (backend->uart_fd >= 0) {
         (void)send_private(backend, 0x08, 0x36, shutdown_payload,
                            sizeof(shutdown_payload));
