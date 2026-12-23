@@ -936,8 +936,15 @@ need duplicate Linux implementations:
 | `0x26`--`0x2A` | Encoder, control-mode, threshold and voltage operations |
 | `0x32`, `0x71` | Laser state and weak-control setting |
 
-The MT11 MAVProxy profile leaves continuous streams and range, threshold and
-voltage polling to other clients. The camera app commands the laser at startup
+The camera app keeps the `0x25 03` encoder stream running at 50 Hz and logs
+each `0x26` sample as `GENC`. Those frames only reach clients with a pending
+`0x26` read or their own encoder stream request. The camera app answers a
+client's `0x25 03` request itself and shares its 50 Hz stream with that client
+whatever rate was asked for, until the client stops it. While it runs the gimbal
+controller can ignore requests for the `0x25 01` attitude stream, so clients
+should poll `0x0D` instead. The MT11 MAVProxy profile
+leaves the other continuous streams and range, threshold and voltage polling
+to other clients. The camera app commands the laser at startup
 and when the `LIDAR_ENABLE` setting or desired state changes. It polls `0x15`
 while the desired state is on. The Lua script can also request attitude and range
 through the tunnel. Each MCU range sample answers the newest pending read from
@@ -1513,6 +1520,7 @@ original GCS if a flight controller generates a new command on its behalf.
 | `GMBC` | `GIMBAL_DEVICE_SET_ATTITUDE` source/target IDs, flags, original quaternion, all three angular rates (rad/s), and local handling result. Includes angle/rate, neutral/retract, manual-control lockout and unavailable vehicle-attitude cases. |
 | `MAVP` | `PARAM_SET` / `PARAM_EXT_SET` source/target IDs, name, parameter type (`PT`), extended-protocol flag (`Ext`), requested numeric value (`Val`), raw value bytes and handling result. Includes rejected and unknown parameters. |
 | `LIDR` | MT11 laser rangefinder: `Range` in metres along the camera boresight (0 when there is no return) and `En`, the laser state the camera app last commanded (another client may have turned the laser on). One record per range from the gimbal MCU, about every 0.7 s while the laser is on; they can continue for some seconds after it is turned off. After a laser-off command, further samples are logged but excluded from video and MAVLink telemetry until a laser-on command. Each enabled range with a return, up to 655 m and at most 250 ms old at publication, is also sent as `DISTANCE_SENSOR` from the camera component, with orientation `MAV_SENSOR_ROTATION_CUSTOM` and, when the vehicle and gimbal attitudes are known, the boresight's quaternion in the vehicle body frame. |
+| `GENC` | MT11 raw gimbal joint encoder angles `Yaw`, `Pitch` and `Roll` in degrees, in the gimbal controller's frame, from a stream requested at 50 Hz and replies to client encoder reads. |
 | `MAVH` | Flight-controller heartbeats consumed for armed-state recording: source IDs, custom/base mode, vehicle/autopilot type, system status and MAVLink version. Written before the resulting recording change and before stopping a disarmed log. |
 
 `MAVC` follows ArduPilot's field names, with double-precision `X`/`Y` so both
@@ -1583,6 +1591,8 @@ command layout. For a pymavlink record `m`, recover a chunk with
 Group records by `Id` within a log and concatenate chunks in `Ofs` order;
 check offsets are contiguous and the result contains exactly `Len` bytes.
 Tunneled SDK frames are also retained inside their private transport frames.
+MT11 joint encoder samples from the gimbal, and the copies of its stream sent
+to subscribed clients, are logged as `GENC` instead.
 All chunks are queued together; overload drops a whole packet and increments
 `STAT.Dropped` by its number of chunks. An interrupted file can still end in
 an incomplete packet, which should be discarded during reconstruction.
