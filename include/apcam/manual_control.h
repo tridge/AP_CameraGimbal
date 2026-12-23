@@ -21,7 +21,21 @@ enum apcam_manual_action {
     APCAM_RECORD_START,
     APCAM_RECORD_STOP,
     APCAM_GET_LIVE_STATUS,
-    APCAM_MANUAL_STOP
+    APCAM_MANUAL_STOP,
+    APCAM_GYRO_TEMPERATURE,
+    APCAM_GYRO_CALIBRATE,
+    APCAM_GYRO_STATUS
+};
+enum apcam_gyro_result {
+    APCAM_GYRO_IDLE,
+    APCAM_GYRO_RUNNING,
+    APCAM_GYRO_SAVED,
+    APCAM_GYRO_ENABLED,
+    APCAM_GYRO_MOVING,
+    APCAM_GYRO_BUSY,
+    APCAM_GYRO_TIMEOUT,
+    APCAM_GYRO_FAILED,
+    APCAM_GYRO_RESTORE_FAILED
 };
 struct apcam_manual_packet {
     uint32_t magic, action;
