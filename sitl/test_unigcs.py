@@ -14,7 +14,7 @@ import time
 from unittest.mock import patch
 from target_properties import TARGETS, transform
 
-from gimbal_sim import Gimbal, mt11_private_frame, parse_mt11_private, a8_private_frame, parse_a8_private
+from gimbal_sim import Gimbal, mt11_private_frame, parse_mt11_private, a8_private_frame, parse_a8_private, siyi_frame
 from test_sitl import reserve_port, terminate, read_rtsp_sdp, verify_rtsp_sdp, verify_rtsp_video, verify_rtsp_rtcp, request as public_request
 
 
@@ -85,9 +85,10 @@ def command(cmd, payload=b'', dest=None, link=0x16, source=0xd0):
 
 
 class Client:
-    def __init__(self, port):
+    def __init__(self, port, address=0xd0):
         self.sock = socket.create_connection(('127.0.0.1', port), 2)
         self.buf = b''
+        self.address = address
 
     def reply(self, cmd, source=None, timeout=2):
         source = CAMERA_ADDRESS if source is None else source
@@ -98,7 +99,7 @@ class Client:
                 if len(self.buf) >= n:
                     raw, self.buf = self.buf[:n], self.buf[n:]
                     control, _, src, dst, _, op, payload = parse_mt11_private(raw)
-                    assert control in (8, 10) and dst == 0xd0
+                    assert control in (8, 10) and dst == self.address
                     if op == cmd and src == source:
                         return payload
                     continue
@@ -109,7 +110,7 @@ class Client:
         raise TimeoutError(f'no reply {source:02x}/{cmd:02x}')
 
     def request(self, cmd, payload=b'', dest=None, link=0x16, response=None):
-        self.sock.sendall(command(cmd, payload, dest, link))
+        self.sock.sendall(command(cmd, payload, dest, link, self.address))
         return self.reply(cmd if response is None else response, dest)
 
 
@@ -157,6 +158,15 @@ def verify_native_gimbal(backend):
             def send(cmd, payload, control=9):
                 return gimbal.handle_private(build(
                     control, 123, cmd, payload, source=0xd0, destination=0x2e, link=0x11))
+            if backend == 'mt11':
+                for count, available in ((5, 0), (6, 1), (0, 0)):
+                    for _ in range(count):
+                        gimbal.handle_siyi(siyi_frame(1, 42, 0x22, bytes(28)))
+                    clock.return_value += 1
+                    assert parse(send(0xb4, b''))[-1] == bytes((available,))
+                assert send(0xb4, b'', control=8) is None
+                imu = struct.unpack('<9iBB', parse(send(0x79, b''))[-1])
+                assert imu[:4] == (0, 0, 0, 0) and imu[7:] == (100, 5500, 1, 3)
             for preset, expected in ((1, (0, 0)), (2, (0, -90)),
                                      (3, (0, -20)), (4, (40, -90))):
                 gimbal.yaw, gimbal.pitch = 40, -20
@@ -357,6 +367,13 @@ def main():
                     raw,peer = udp.recvfrom(256)
                     assert peer[0] == '127.0.0.1'
                     assert parse_mt11_private(raw)[-1] == p
+                if args.backend in ('a8', 'zr10'):
+                    # A client can share the camera's UART address.
+                    diagnostics = Client(ports['private'], 0x2c)
+                    with diagnostics.sock:
+                        assert diagnostics.request(0x78, b'\x00', 0x2e, 0x11) == bytes(3)
+                        assert len(diagnostics.request(0x79, b'', 0x2e, 0x11)) == 38
+                    time.sleep(.1)
                 c = Client(ports['private'])
                 # Bad short header followed by split/coalesced valid frames.
                 raw = b'\xaa\x09\x03\x00\x10\x00'+command(0x94)+command(0x80)
