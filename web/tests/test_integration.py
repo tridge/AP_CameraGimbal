@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import urllib.parse
 
@@ -214,10 +215,13 @@ listener.bind(("127.0.0.1", 0))
 port = listener.getsockname()[1]
 listener.close()
 
+# The parent checks logs only after shutdown. A full stderr pipe would
+# otherwise block the server while it reports an interrupted upload.
+server_log = tempfile.TemporaryFile(mode="w+")
 server = subprocess.Popen(
     [str(binary), "-p", str(port)],
     stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
+    stderr=server_log,
     text=True,
     env={
         **os.environ,
@@ -1383,7 +1387,9 @@ finally:
         server.kill()
         server.wait()
     if server.returncode not in (0, -15):
-        print(server.stderr.read(), file=sys.stderr)
+        server_log.seek(0)
+        print(server_log.read(), file=sys.stderr)
+    server_log.close()
     camera_stop.set()
     camera_socket.close()
     camera_thread.join(timeout=1)
