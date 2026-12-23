@@ -127,7 +127,7 @@ jobs:
           make -C web network-status-test
       - name: Test survey geometry, capture lifecycle, metadata history and terrain cache
         run: |
-          make -C camera_app survey-test survey-lifecycle-test metadata-history-test terrain-test
+          make -C camera_app survey-test survey-lifecycle-test mt11-record-tap-test metadata-history-test terrain-test
           python3 sitl/test_survey_controls.py
       - name: Test Rate defaults and minimum-speed tracking
         run: |
