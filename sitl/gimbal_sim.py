@@ -120,6 +120,7 @@ def clamp(value, minimum, maximum):
 class Gimbal:
     def __init__(self, mounting_direction, backend="mt11"):
         self.stream_hz = 0 if backend in ("mt11", "c11") else 10
+        self.encoder_hz = 0     # MT11 joint encoder stream
         self.backend = backend
         self.properties = TARGETS[backend]
         self.mounting_direction = mounting_direction
@@ -230,6 +231,16 @@ class Gimbal:
         return struct.pack("<hhhhhh", *[round(v * 10) for v in
                            (yaw, pitch, roll, yaw_rate, pitch_rate, roll_rate)])
 
+    def encoders(self):
+        # the model has no base motion, so the joints follow the attitude
+        roll, pitch, yaw = self.wire_pose()
+        return struct.pack("<hhh", round(yaw * 10), round(pitch * 10), round(roll * 10))
+
+    def stream_encoders(self):
+        self.sequence = (self.sequence + 1) & 0xFFFF
+        return mt11_private_frame(0x0A, self.sequence, TUNNEL_COMMAND,
+                                  siyi_frame(2, self.sequence, 0x26, self.encoders()))
+
     def private_attitude(self):
         roll, pitch, yaw = self.wire_pose("private_feedback")
         return struct.pack("<hhh", round((yaw % 360) * 10), round(pitch * 10), round(roll * 10))
@@ -292,6 +303,11 @@ class Gimbal:
             reply = bytes((int(self.properties["zoom_max"]), 0))
         elif opcode == 0x19 and not payload:
             reply = bytes((self.mode,))
+        elif opcode == 0x26 and not payload and self.backend == "mt11":
+            reply = self.encoders()
+        elif opcode == 0x25 and len(payload) == 2 and payload[0] == 3 and self.backend == "mt11":
+            self.encoder_hz = {0: 0, 1: 2, 2: 4, 3: 5, 4: 10, 5: 20, 6: 50, 7: 100}.get(payload[1], 0)
+            reply = bytes((3,))
         elif opcode in (0x22, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x32, 0x3E, 0x71):
             if opcode == 0x32 and payload and self.laser is not None:
                 self.laser = payload[0] != 0
@@ -499,6 +515,7 @@ def main():
     peer = None
     next_stream = time.monotonic() + 0.1
     next_measure = time.monotonic()
+    next_encoders = time.monotonic()
     try:
         while not stop:
             readable, _, _ = select.select((sock,), (), (), 0.05)
@@ -526,6 +543,9 @@ def main():
                     gimbal.sequence = (gimbal.sequence + 1) & 0xffff
                     sock.sendto(mt11_private_frame(0x08, gimbal.sequence, command, payload,
                         destination=gimbal.measure_source, link=0x11), peer)
+            if peer is not None and gimbal.encoder_hz and now >= next_encoders:
+                sock.sendto(gimbal.stream_encoders(), peer)
+                next_encoders = max(next_encoders + 1 / gimbal.encoder_hz, now)
             if peer is not None and gimbal.stream_hz and now >= next_stream:
                 sock.sendto(gimbal.stream_attitude(), peer)
                 next_stream = now + 1 / gimbal.stream_hz
