@@ -34,6 +34,30 @@ CHECKS = r"""
     }
     switchTo('calibration');
     const click = id => document.getElementById(id).click();
+    const gyro = document.getElementById('gyro-calibrate');
+    assert(gyro.type === 'button' && !gyro.closest('.parameter-panel').hidden, 'gyro action in calibration tab');
+    const savedFetch = window.fetch;
+    const savedConfirm = window.confirm;
+    const gyroRequests = [];
+    window.fetch = async (url, options) => {
+      gyroRequests[gyroRequests.length] = [url, options];
+      return new Response(gyroRequests.length === 1 ? 'Running' : 'Saved',
+                          {status: gyroRequests.length === 1 ? 202 : 200});
+    };
+    window.confirm = () => false;
+    gyro.click();
+    assert(!gyroRequests.length && !gyro.disabled, 'cancel must not start gyro calibration');
+    window.confirm = () => true;
+    gyro.click();
+    gyro.click();
+    assert(gyro.disabled && gyroRequests.length === 1 && gyroRequests[0][0] === '/gyro/calibrate' &&
+      gyroRequests[0][1].method === 'POST' && gyroRequests[0][1].body.get('csrf') === field('csrf').value,
+      'single CSRF-protected gyro action');
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert(!gyro.disabled && gyroRequests.length === 2 && gyroRequests[1][0] === '/gyro/status' &&
+      document.getElementById('gyro-result').textContent === 'Saved', 'gyro result');
+    window.fetch = savedFetch;
+    window.confirm = savedConfirm;
     const input = document.getElementById('cal-file');
     let exported;
     URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };

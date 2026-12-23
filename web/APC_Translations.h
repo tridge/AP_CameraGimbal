@@ -204,6 +204,18 @@ enum string_id {
     S_CAL_LOAD,
     S_CAL_CLEAR,
     S_CAL_ERROR,
+    S_GYRO_TEMP,
+    S_GYRO_BUTTON,
+    S_GYRO_PROMPT,
+    S_GYRO_RUNNING,
+    S_GYRO_SAVED,
+    S_GYRO_ARMED,
+    S_GYRO_BUSY,
+    S_GYRO_MOVING,
+    S_GYRO_ENABLED,
+    S_GYRO_RESTORE,
+    S_GYRO_TIMEOUT,
+    S_GYRO_FAILED,
     S_CAL_MANUAL,
     S_CAL_RESULT,
 
@@ -1080,6 +1092,18 @@ static constexpr Translations translations = [] {
     result[S_CAL_THERMAL] = {"Thermal", "热成像", "熱画像"};
     result[S_CAL_LOAD] = {"Load calibration file", "加载标定文件", "較正ファイルを読み込む"};
     result[S_CAL_CLEAR] = {"Clear", "清除", "クリア"};
+    result[S_GYRO_TEMP] = {"Gyro temperature", "陀螺仪温度", "ジャイロ温度"};
+    result[S_GYRO_BUTTON] = {"Calibrate Gyro", "校准陀螺仪", "ジャイロを校正"};
+    result[S_GYRO_PROMPT] = {"Disarm and keep the camera completely still. The gimbal will go limp, save new gyro offsets and re-enable its motors. Keep the axes clear. Start calibration?", "请先解除武装并保持相机完全静止。云台将松开，保存新的陀螺仪偏移量，然后重新启用电机。请保持各轴周围无障碍物。开始校准？", "機体をディスアームし、カメラを静止させてください。ジンバルの力が抜け、ジャイロ補正値の保存後にモーターが再起動します。軸の周囲を空けてください。校正を開始しますか？"};
+    result[S_GYRO_RUNNING] = {"Calibrating gyro. Keep the camera still.", "正在校准陀螺仪。请保持相机静止。", "ジャイロ校正中。カメラを動かさないでください。"};
+    result[S_GYRO_SAVED] = {"Gyro calibration saved.", "陀螺仪校准已保存。", "ジャイロ校正を保存しました。"};
+    result[S_GYRO_ARMED] = {"Disarm the vehicle before calibration.", "请先解除武装再校准。", "校正前にディスアームしてください。"};
+    result[S_GYRO_BUSY] = {"Gimbal busy. Stop manual control or survey and try again.", "云台忙。请停止手动控制或测绘后重试。", "ジンバルは使用中です。手動操作または測量を停止して再試行してください。"};
+    result[S_GYRO_MOVING] = {"Motion detected. Keep the camera still and try again.", "检测到运动。请保持相机静止后重试。", "動きを検出しました。カメラを静止させて再試行してください。"};
+    result[S_GYRO_ENABLED] = {"Calibration refused. Gimbal motors still enabled.", "校准被拒绝。云台电机仍在运行。", "校正できません。モーターが有効です。"};
+    result[S_GYRO_RESTORE] = {"Could not re-enable gimbal motors. Check the gimbal before flight.", "无法重新启用云台电机。请在飞行前检查云台。", "モーターを再起動できません。飛行前にジンバルを確認してください。"};
+    result[S_GYRO_TIMEOUT] = {"No calibration result from the gimbal. Check motor operation before flight.", "未收到校准结果。飞行前请检查电机。", "校正結果を受信できません。飛行前にモーターを確認してください。"};
+    result[S_GYRO_FAILED] = {"Gyro calibration unconfirmed. Check the gimbal.", "无法确认陀螺仪校准。请检查云台。", "ジャイロ校正を確認できません。ジンバルを確認してください。"};
     result[S_CAL_ERROR] = {"Invalid calibration file", "标定文件无效", "較正ファイルが無効です"};
     result[S_CAL_MANUAL] = {"Camera settings export; fit evidence unavailable", "相机设置导出；无拟合证据", "カメラ設定の出力。推定データなし"};
     result[S_CAL_RESULT] = {"Held-out centre and corners (median / p90, m)", "验证集中心与角点（中位数 / P90，米）", "検証用の中心と四隅（中央値 / P90、m）"};

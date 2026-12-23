@@ -23,6 +23,7 @@
 
 #include "camera_app/log.h"
 #include "camera_app/private_uart.h"
+#include "camera_app/siyi_gyro.h"
 #include "camera_app/siyi.h"
 
 #include <arpa/inet.h>
@@ -83,6 +84,7 @@
 struct ca_backend {
     const bool *manual_control, *manual_command;
     int uart_fd;
+    ca_siyi_gyro gyro;
     bool datagram_transport;
     bool reply_to_mcu;
 #if APCAM_TARGET == APCAM_TARGET_ZT30
@@ -252,7 +254,7 @@ static int flush_pending(ca_backend *backend)
 
 static int send_link(struct ca_backend *backend, uint8_t flags, uint8_t sub,
                      const uint8_t *payload, size_t payload_length, bool log_packet = true,
-                     uint8_t vehicle_opcode = 0)
+                     uint8_t vehicle_opcode = 0, uint8_t link = A8_LINK_CMD)
 {
     uint8_t frame[A8_LINK_MAX_FRAME];
     uint16_t crc;
@@ -278,7 +280,7 @@ static int send_link(struct ca_backend *backend, uint8_t flags, uint8_t sub,
     backend->link_sequence++;
     frame[7] = A8_LINK_CAMERA;
     frame[8] = A8_LINK_GIMBAL;
-    frame[9] = A8_LINK_CMD;
+    frame[9] = link;
     frame[10] = sub;
     if (payload_length != 0U) memcpy(frame + A8_LINK_HEADER, payload, payload_length);
     crc = ca_crc16(frame, A8_LINK_HEADER + payload_length);
@@ -305,6 +307,17 @@ static int send_link(struct ca_backend *backend, uint8_t flags, uint8_t sub,
         ca_binlog_packet(true, CA_PACKET_SIYI_MCU, backend->datagram_transport ? CA_PACKET_MCU_UDP : CA_PACKET_MCU_UART,
                          0, 0, frame, length, result < 0 ? -errno : 0);
     return result;
+}
+
+ca_siyi_gyro &ca_backend_gyro(ca_backend *backend)
+{
+    return backend->gyro;
+}
+
+int ca_backend_gyro_command(ca_backend *backend, uint8_t command, uint8_t action)
+{
+    return send_link(backend, A8_LINK_FLAG_REQUEST, command, &action,
+                     command == CA_IMU_SNAPSHOT ? 0 : 1, true, 0, 0x11);
 }
 
 static int send_tunnel(struct ca_backend *backend, const uint8_t *packet,
@@ -633,7 +646,13 @@ static void handle_frame(struct ca_backend *backend, const uint8_t *frame,
                          0, 0, frame, A8_LINK_OVERHEAD + payload_length);
     }
 
-    if (frame[7] == A8_LINK_GIMBAL && frame[9] == 0x11 && backend->private_emit) {
+    if (frame[7] == A8_LINK_GIMBAL && frame[9] == 0x11) {
+        if (frame[8] == A8_LINK_CAMERA && (sub == CA_GYRO_CALIBRATION || sub == CA_IMU_SNAPSHOT)) {
+            if (frame[1] == A8_LINK_FLAG_REPLY)
+                backend->gyro.receive(sub, payload, payload_length, monotonic_ms());
+            return;
+        }
+        if (!backend->private_emit) return;
         ca_private_frame parsed {};
         parsed.control = frame[1];
         parsed.sequence = frame[5] | (uint16_t(frame[6]) << 8);

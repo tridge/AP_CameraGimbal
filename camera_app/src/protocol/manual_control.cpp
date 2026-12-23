@@ -7,6 +7,12 @@
 #include "camera_app/mavlink_server.h"
 #include "camera_app/log.h"
 #include "apcam/target.h"
+#if APCAM_HAVE_SIYI && !defined(CAMERA_APP_ZT30_RAM)
+#include "camera_app/siyi_gyro.h"
+#define HAVE_SIYI_GYRO 1
+#else
+#define HAVE_SIYI_GYRO 0
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -50,6 +56,75 @@ static int token_create(uint8_t token[16])
     close(fd);
     return 0;
 }
+#if HAVE_SIYI_GYRO
+// The camera owns the whole transaction, including drive recovery if the
+// browser disconnects. Use the manual-control exclusion without a client lease.
+static void finish_gyro(ca_manual_control *c, apcam_gyro_result result, uint64_t now)
+{
+    if (c->gyro_phase != ca_manual_control::Check &&
+        ca_backend_gyro_command(c->backend, CA_GIMBAL_DRIVE, 1) < 0) {
+        if (c->gyro_phase != ca_manual_control::Restore) c->gyro_deadline_ms = now + 2000;
+        if (now < c->gyro_deadline_ms) {
+            c->gyro_result = result;
+            c->gyro_phase = ca_manual_control::Restore;
+            c->gyro_next_ms = now + 100;
+            return;
+        }
+        result = APCAM_GYRO_RESTORE_FAILED;
+    }
+    c->gyro_result = result;
+    c->gyro_phase = ca_manual_control::Idle;
+    c->active = false;
+    ca_log("gyro calibration finished, result=%d", result);
+}
+
+static void update_gyro(ca_manual_control *c, uint64_t now)
+{
+    auto &gyro = ca_backend_gyro(c->backend);
+    if (c->gyro_phase == ca_manual_control::Restore) {
+        if (now >= c->gyro_next_ms) finish_gyro(c, c->gyro_result, now);
+        return;
+    }
+    if (now >= c->gyro_deadline_ms) {
+        finish_gyro(c, APCAM_GYRO_TIMEOUT, now);
+        return;
+    }
+    if (c->gyro_phase != ca_manual_control::Sample && ca_mavlink_server_armed(c->mavlink)) {
+        finish_gyro(c, APCAM_GYRO_FAILED, now);
+        return;
+    }
+    if (c->gyro_phase == ca_manual_control::Check) {
+        if (!gyro.checked_motion) return;
+        if (gyro.moving) {
+            finish_gyro(c, APCAM_GYRO_MOVING, now);
+            return;
+        }
+        c->gyro_phase = ca_manual_control::Settle;
+        c->gyro_next_ms = now + 1500;
+        c->gyro_deadline_ms = now + 10000;
+        if (ca_backend_gyro_command(c->backend, CA_GIMBAL_DRIVE, 0) < 0)
+            finish_gyro(c, APCAM_GYRO_FAILED, now);
+    } else if (c->gyro_phase == ca_manual_control::Settle) {
+        if (now < c->gyro_next_ms) return;
+        // Start once. An acknowledged poll consumes the completion code.
+        gyro.result = 0;
+        c->gyro_phase = ca_manual_control::Sample;
+        c->gyro_next_ms = now + 250;
+        if (ca_backend_gyro_command(c->backend, CA_GYRO_CALIBRATION, 1) < 0)
+            finish_gyro(c, APCAM_GYRO_FAILED, now);
+    } else if (gyro.result) {
+        const auto result = gyro.result == 1 ? APCAM_GYRO_SAVED :
+                            gyro.result == 2 ? APCAM_GYRO_ENABLED :
+                            gyro.result == 3 ? APCAM_GYRO_BUSY :
+                            gyro.result == 5 ? APCAM_GYRO_MOVING : APCAM_GYRO_FAILED;
+        finish_gyro(c, result, now);
+    } else if (now >= c->gyro_next_ms) {
+        c->gyro_next_ms = now + 250;
+        (void)ca_backend_gyro_command(c->backend, CA_GYRO_CALIBRATION, 0);
+    }
+}
+#endif
+
 static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
 {
     uint64_t now = now_ms();
@@ -66,6 +141,36 @@ static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
         return ca_media_capture_photo(c->media, ca_media_settings(c->media)->photo_scope) == 0 ? 0 : -(errno ? errno : EIO);
     if (p->action == APCAM_RECORD_START || p->action == APCAM_RECORD_STOP)
         return ca_media_set_recording(c->media, p->action == APCAM_RECORD_START) == 0 ? 0 : -(errno ? errno : EIO);
+#if HAVE_SIYI_GYRO
+    if (p->action == APCAM_GYRO_TEMPERATURE) {
+        const auto &gyro = ca_backend_gyro(c->backend);
+        if (gyro.temperature_ms && now - gyro.temperature_ms <= 1500) {
+            p->value = gyro.temperature;
+            return 0;
+        }
+        if (!c->temp_request_ms || now - c->temp_request_ms >= 250) {
+            c->temp_request_ms = now;
+            if (ca_backend_gyro_command(c->backend, CA_IMU_SNAPSHOT, 0) < 0) return -EIO;
+        }
+        return -EAGAIN;
+    }
+    if (p->action == APCAM_GYRO_STATUS)
+        return c->gyro_phase == ca_manual_control::Idle ? c->gyro_result : APCAM_GYRO_RUNNING;
+    if (c->gyro_phase != ca_manual_control::Idle) return -EBUSY;
+    if (p->action == APCAM_GYRO_CALIBRATE) {
+        if (ca_mavlink_server_armed(c->mavlink)) return -EPERM;
+        if (c->active || ca_mavlink_server_survey_owns_gimbal(c->mavlink)) return -EBUSY;
+        if (stop_motion(c) < 0) return -EIO;
+        ca_mavlink_server_suspend_gimbal(c->mavlink);
+        ca_backend_gyro(c->backend).checked_motion = false;
+        if (ca_backend_gyro_command(c->backend, CA_GYRO_CALIBRATION, 2) < 0) return -EIO;
+        c->active = true;
+        c->gyro_phase = ca_manual_control::Check;
+        c->gyro_deadline_ms = now + 1500;
+        ca_log("gyro calibration requested");
+        return APCAM_GYRO_RUNNING;
+    }
+#endif
     if (ca_mavlink_server_survey_owns_gimbal(c->mavlink) &&
         (p->action == APCAM_MANUAL_ACQUIRE || p->action == APCAM_MANUAL_CENTER ||
          (p->action >= APCAM_MANUAL_LEFT && p->action <= APCAM_MANUAL_DOWN))) return -EBUSY;
@@ -163,7 +268,10 @@ int ca_manual_control_open(struct ca_manual_control *c, struct ca_backend *backe
 void ca_manual_control_update(struct ca_manual_control *c)
 {
     uint64_t now = now_ms();
-    if (c->active && now >= c->expires_ms) {
+#if HAVE_SIYI_GYRO
+    if (c->gyro_phase != ca_manual_control::Idle) update_gyro(c, now);
+#endif
+    if (c->active && c->gyro_phase == ca_manual_control::Idle && now >= c->expires_ms) {
         (void)stop_motion(c);
         c->active = false;
         memset(c->token, 0, sizeof(c->token));
@@ -191,6 +299,10 @@ void ca_manual_control_update(struct ca_manual_control *c)
 }
 void ca_manual_control_close(struct ca_manual_control *c)
 {
+#if HAVE_SIYI_GYRO
+    if (c->gyro_phase != ca_manual_control::Idle && c->gyro_phase != ca_manual_control::Check)
+        (void)ca_backend_gyro_command(c->backend, CA_GIMBAL_DRIVE, 1);
+#endif
     if (c->active || c->stop_ms)
         (void)stop_motion(c);
     c->active = false;

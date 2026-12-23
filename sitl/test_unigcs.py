@@ -14,7 +14,7 @@ import time
 from unittest.mock import patch
 from target_properties import TARGETS, transform
 
-from gimbal_sim import Gimbal, mt11_private_frame, parse_mt11_private, a8_private_frame, parse_a8_private
+from gimbal_sim import Gimbal, mt11_private_frame, parse_mt11_private, a8_private_frame, parse_a8_private, siyi_frame
 from test_sitl import reserve_port, terminate, read_rtsp_sdp, verify_rtsp_sdp, verify_rtsp_video, verify_rtsp_rtcp, request as public_request
 
 
@@ -157,6 +157,15 @@ def verify_native_gimbal(backend):
             def send(cmd, payload, control=9):
                 return gimbal.handle_private(build(
                     control, 123, cmd, payload, source=0xd0, destination=0x2e, link=0x11))
+            if backend == 'mt11':
+                for count, available in ((5, 0), (6, 1), (0, 0)):
+                    for _ in range(count):
+                        gimbal.handle_siyi(siyi_frame(1, 42, 0x22, bytes(28)))
+                    clock.return_value += 1
+                    assert parse(send(0xb4, b''))[-1] == bytes((available,))
+                assert send(0xb4, b'', control=8) is None
+                imu = struct.unpack('<9iBB', parse(send(0x79, b''))[-1])
+                assert imu[:4] == (0, 0, 0, 0) and imu[7:] == (100, 5500, 1, 3)
             for preset, expected in ((1, (0, 0)), (2, (0, -90)),
                                      (3, (0, -20)), (4, (40, -90))):
                 gimbal.yaw, gimbal.pitch = 40, -20

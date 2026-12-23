@@ -2443,6 +2443,11 @@ static void handle_global_position_int(
     }
 }
 
+bool ca_mavlink_server_armed(const ca_mavlink_server *server)
+{
+    return server && server->have_vehicle_armed && server->vehicle_armed;
+}
+
 void ca_mavlink_server_suspend_gimbal(struct ca_mavlink_server *server)
 {
     /* Preserve the ROI for release, but discard its controller history. */

@@ -9,6 +9,24 @@ static uint64_t clock_ms = 1000;
 static float pitch_rate, yaw_rate;
 static unsigned suspends;
 static bool survey_mode;
+#if HAVE_SIYI_GYRO
+static ca_siyi_gyro gyro{};
+static bool armed, drive_enabled = true, fail_restore;
+static unsigned starts;
+bool ca_mavlink_server_armed(const ca_mavlink_server *) { return armed; }
+ca_siyi_gyro &ca_backend_gyro(ca_backend *) { return gyro; }
+int ca_backend_gyro_command(ca_backend *, uint8_t cmd, uint8_t action)
+{
+    if (cmd == CA_GIMBAL_DRIVE) {
+        if (action && fail_restore) return -1;
+        drive_enabled = action;
+    } else if (cmd == CA_GYRO_CALIBRATION && action == 1) {
+        assert(!drive_enabled);
+        starts++;
+    }
+    return 0;
+}
+#endif
 bool ca_mavlink_server_survey_owns_gimbal(const ca_mavlink_server *) { return survey_mode; }
 int manual_test_clock(clockid_t id, struct timespec *t) noexcept
 {
@@ -146,6 +164,40 @@ int main(void)
     assert(ca_manual_control_open(&c, NULL, NULL) == 0);
     p.action = APCAM_MANUAL_RENEW;
     assert(exchange(&c, fd, p).result == -EACCES && !c.active);
+#if HAVE_SIYI_GYRO
+    p.action = APCAM_GYRO_CALIBRATE;
+    armed = true;
+    assert(exchange(&c, fd, p).result == -EPERM && !c.active);
+    armed = false;
+    assert(exchange(&c, fd, p).result == APCAM_GYRO_RUNNING && c.active);
+    assert(exchange(&c, fd, p).result == -EBUSY);
+    gyro.checked_motion = gyro.moving = true;
+    ca_manual_control_update(&c);
+    assert(!c.active && drive_enabled && !starts && c.gyro_result == APCAM_GYRO_MOVING);
+    gyro.moving = false;
+    for (int i = 0; i < 3; i++) {
+        assert(exchange(&c, fd, p).result == APCAM_GYRO_RUNNING);
+        gyro.checked_motion = true;
+        ca_manual_control_update(&c);
+        assert(!drive_enabled && starts == unsigned(i));
+        clock_ms += 1500;
+        ca_manual_control_update(&c);
+        assert(starts == unsigned(i + 1));
+        clock_ms += 250;
+        ca_manual_control_update(&c);
+        assert(c.active && !drive_enabled);
+        if (i == 0) clock_ms += 10000;
+        else gyro.result = i == 1 ? 5 : 1;
+        fail_restore = true;
+        ca_manual_control_update(&c);
+        assert(c.active && !drive_enabled);
+        fail_restore = false;
+        clock_ms += 100;
+        ca_manual_control_update(&c);
+        assert(!c.active && drive_enabled);
+        assert(c.gyro_result == (i == 0 ? APCAM_GYRO_TIMEOUT : i == 1 ? APCAM_GYRO_MOVING : APCAM_GYRO_SAVED));
+    }
+#endif
     ca_manual_control_close(&c);
     close(fd);
     puts("Manual control: ownership, renewal, bounded motion, expiry, release and restart passed");

@@ -33,6 +33,8 @@ are not logged.
 | POS | Flight-controller position, altitude, NED velocity and source boot time |
 | ATT | Flight-controller attitude; Src 1 is gimbal-state telemetry, Src 2 is ATTITUDE |
 | GIMB | Every received gimbal attitude/rate sample and its sample timestamp |
+| GIMU | MT11 gimbal IMU snapshot, including temperature and heater state (1 Hz) |
+| GEXT | MT11 external attitude availability reported by the gimbal MCU (1 Hz) |
 | PIDP / PIDY | Target/actual angle, reported rate, feed-forward, error, P/I/D, output, loop interval and feedback age |
 | GCMD | Backend angle/rate requests and quantised wire commands (Mode 1/2); Z1-Mini has no equivalent wire rate and logs NaN there |
 | VEND | Received SIYI command opcode, full payload length, and first 31 payload bytes in hexadecimal |
@@ -55,6 +57,29 @@ angle derivatives. ATT Src 2 rates are body rates; Src 1 provides Euler yaw
 rate and has no roll/pitch-rate fields. The tracking controller uses feed-forward
 plus filtered proportional correction; A8 also uses a bounded integral correction
 near the target to overcome its rate dead zone. PID D is currently zero.
+
+### MT11 gimbal diagnostics
+
+While BIN logging is active the camera polls two read-only MCU commands once
+per second. Each record is timestamped when its reply arrives. Missing replies
+leave gaps, so a `GEXT.Avail` value of zero is an explicit MCU report.
+
+* `GIMU` (private `11/79`) uses the MCU's native IMU axes. `GyrX/Y/Z` and
+  `GyrN` are filtered, bias-corrected rates and their norm in °/s. The
+  diagnostic quantizes these at 6.5 × 1000 / 32768 ≈ 0.19836 °/s per count.
+  `AccX/Y/Z` and `AccN` are calibrated acceleration and its norm in g.
+  The MCU computes both norms before quantization. The diagnostic does
+  not expose the gyro bias vector. A stationary reading measures only the
+  residual after correction, subject to quantization.
+* `GIMU.Temp` is the gimbal IMU temperature in °C. `SYS.CPUTemp` measures
+  the Linux processor. `GIMU.Heater` is a monitor state, with 0 inactive,
+  1 warming, 2 no temperature rise, 3 holding or initially above target,
+  and 4 outside the hold band. It gives no PWM duty cycle.
+* `GEXT.Avail` (private `11/B4`) is 1 if either the native MAVLink ATTITUDE
+  or SIYI SDK `0x22` stream passed the MCU's last one-second count check
+  (at least 16 or 6 packets respectively), otherwise 0. A 1 alone cannot
+  identify the source, establish sample freshness or confirm that the
+  estimator applied an external correction.
 
 A dedicated writer thread uses a bounded approximately 1 MiB queue, flushes data
 at least every 250 ms when storage is responsive, and requests a file sync every

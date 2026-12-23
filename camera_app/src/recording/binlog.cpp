@@ -67,6 +67,8 @@ static const struct fmt_record formats[] = {
     FMT(CA_LOG_POS,ca_log_pos,"POS","QILLfffffBB","TimeUS,BootMS,Lat,Lng,Alt,RelAlt,VN,VE,VD,SS,SC"),
     FMT(CA_LOG_ATT,ca_log_att,"ATT","QIBffffffBB","TimeUS,TBoot,Src,Roll,Pitch,Yaw,RollRate,PitchRate,YawRate,SS,SC"),
     FMT(CA_LOG_GIMB,ca_log_gimb,"GIMB","QQffffff","TimeUS,SampleUS,Roll,Pitch,Yaw,RollRate,PitchRate,YawRate"),
+    FMT(CA_LOG_GIMU,ca_log_gimu,"GIMU","QfffffffffB","TimeUS,GyrX,GyrY,GyrZ,GyrN,AccX,AccY,AccZ,AccN,Temp,Heater"),
+    FMT(CA_LOG_GEXT,ca_log_gext,"GEXT","QB","TimeUS,Avail"),
     FMT(CA_LOG_LIDR,ca_log_lidr,"LIDR","QfB","TimeUS,Range,En"),
     FMT(CA_LOG_TRKF,ca_log_trkf,"TRKF","QQBfffffffff","TimeUS,FrameMS,St,Q,PE,YE,PF,YF,Roll,Pitch,Yaw,FOV"),
     FMT(CA_LOG_TFRA,ca_log_tfra,"TFRA","QQQ","TimeUS,PTS,SdkPTS"),

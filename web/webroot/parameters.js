@@ -490,6 +490,32 @@
 })();
 
 (() => {
+  const gyro = document.getElementById('gyro-calibrate');
+  if (gyro) gyro.addEventListener('click', async () => {
+    if (!window.confirm(gyro.dataset.confirm)) return;
+    gyro.disabled = true;
+    const output = document.getElementById('gyro-result');
+    output.textContent = '';
+    try {
+      const csrf = gyro.form.querySelector('input[name=csrf]').value;
+      let response = await fetch('/gyro/calibrate', {
+        method: 'POST', body: new URLSearchParams({csrf}), redirect: 'error',
+      });
+      for (let i = 0; i < 35; i++) {
+        if (!response.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
+        output.textContent = await response.text();
+        if (response.status !== 202) return;
+        await new Promise(resolve => setTimeout(resolve, 500));
+        response = await fetch('/gyro/status', {cache: 'no-store', redirect: 'error'});
+      }
+      output.textContent = gyro.dataset.failed;
+    } catch (_) {
+      output.textContent = gyro.dataset.failed;
+    } finally {
+      gyro.disabled = false;
+    }
+  });
+
   const controls = document.getElementById('cal-controls');
   if (!controls) return;
   const report = document.getElementById('cal-report');

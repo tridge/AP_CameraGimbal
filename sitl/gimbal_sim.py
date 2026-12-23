@@ -139,6 +139,20 @@ class Gimbal:
         self.measure_source = 0
         self.last_update = time.monotonic()
         self.started = self.last_update
+        self.attitude_window = 0
+        self.attitude_count = 0
+        self.external_attitude = False
+        self.drive_enabled = True
+        self.gyro_complete_at = None
+
+    def update_attitude_window(self):
+        # MT11 11/B4 reports the last completed second. SITL has only
+        # the SDK/22 input, no native MAVLink stream into the MCU.
+        window = int(time.monotonic() - self.started)
+        if window != self.attitude_window:
+            self.external_attitude = window == self.attitude_window + 1 and self.attitude_count >= 6
+            self.attitude_window = window
+            self.attitude_count = 0
 
     def update(self):
         now = time.monotonic()
@@ -234,6 +248,17 @@ class Gimbal:
         roll, pitch, yaw = self.wire_pose("private_feedback")
         return struct.pack("<hhh", round((yaw % 360) * 10), round(pitch * 10), round(roll * 10))
 
+    def mt11_imu(self):
+        # Idealized zero-roll IMU with gravity only and a steady 55 C heater.
+        # Undo the SDK/0D rate ordering and inverted-mount sign changes.
+        roll, pitch, yaw = self.wire_pose(rates=True)
+        sign = -1 if self.mounting_direction == 2 else 1
+        rates = (sign * pitch, roll, sign * yaw)
+        gyro = [int(v * 32768 / 6500) for v in (*rates, math.hypot(*rates))]
+        angle = math.radians(self.pitch)
+        return struct.pack('<9iBB', *gyro, 0, int(100 * math.sin(angle)),
+                           int(sign * 100 * math.cos(angle)), 100, 5500, 1, 3)
+
     def handle_siyi(self, packet):
         _control, sequence, opcode, payload = parse_siyi(packet)
         reply = None
@@ -293,6 +318,9 @@ class Gimbal:
         elif opcode == 0x19 and not payload:
             reply = bytes((self.mode,))
         elif opcode in (0x22, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x32, 0x3E, 0x71):
+            if self.backend == "mt11" and opcode == 0x22 and len(payload) == 28:
+                self.update_attitude_window()
+                self.attitude_count += 1
             if opcode == 0x32 and payload and self.laser is not None:
                 self.laser = payload[0] != 0
             reply = b"\x01"
@@ -360,8 +388,28 @@ class Gimbal:
             if command == 0xA0 and not payload:
                 reply = bytes.fromhex("0600018a000000000601008a00000000000001") if self.backend == 'mt11' else (
                     bytes((9, 4, 0, 0, 0, 0, 0, 0, 9, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1)))
+            elif command == 0x79 and not payload:
+                reply = self.mt11_imu()
+            elif command == 0x7a and payload in (bytes([0]), bytes([1])):
+                self.drive_enabled = bool(payload[0])
+            elif command == 0x78 and len(payload) == 1:
+                moving = math.hypot(self.yaw_rate, self.pitch_rate) > 0.3
+                if payload[0] == 2:
+                    reply = bytes((2, moving))
+                elif payload[0] == 1:
+                    self.gyro_complete_at = time.monotonic() + 1.875
+                elif payload[0] == 0:
+                    result = 0
+                    if self.gyro_complete_at is not None and time.monotonic() >= self.gyro_complete_at:
+                        result = 2 if self.drive_enabled else 5 if moving else 1
+                        self.gyro_complete_at = None
+                    reply = bytes((0, result != 0, result))
             elif command == 0xB4 and not payload:
-                reply = bytes((self.mounting_direction,))
+                if self.backend == 'mt11':
+                    self.update_attitude_window()
+                    reply = bytes((self.external_attitude,))
+                else:
+                    reply = bytes((self.mounting_direction,))
             elif command == 0xC2 and not payload:
                 reply = b"\x00"  # observed stock startup response; meaning unconfirmed
             elif self.backend == 'mt11' and command == 0xBA and not payload:
@@ -380,7 +428,8 @@ class Gimbal:
                     reply = b"\x01"
                 else:
                     reply = b"\x00"
-            if reply is None or not _control & 1:
+            # MT11 IMU snapshot replies even without the ACK bit.
+            if reply is None or (not _control & 1 and command != 0x79):
                 return None
             self.sequence = (self.sequence + 1) & 0xFFFF
             build = mt11_private_frame if self.backend == 'mt11' else a8_private_frame

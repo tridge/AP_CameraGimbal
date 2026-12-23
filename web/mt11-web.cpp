@@ -3767,7 +3767,8 @@ static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_p
     struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(port),.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) }};
     // MT11 optical zoom and focus moves are synchronous and can exceed one
     // second. Renewals can queue behind them on the camera's control loop.
-    const struct timeval timeout = packet.action == APCAM_GET_LIVE_STATUS ? timeval{0, 300000} : timeval{5, 0};
+    const struct timeval timeout = (packet.action == APCAM_GET_LIVE_STATUS ||
+                                    packet.action == APCAM_GYRO_TEMPERATURE) ? timeval{0, 300000} : timeval{5, 0};
     APC_FileDescriptor socket_fd(socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0));
     int fd=socket_fd.get();
     if (fd<0 || setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0 ||
@@ -3781,6 +3782,53 @@ static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_p
     }
     return true;
 }
+
+#if APCAM_HAVE_SIYI && APCAM_HAVE_CALIBRATION
+static bool read_gyro_temperature(float &value)
+{
+    const apcam_manual_packet query{.magic=APCAM_MANUAL_MAGIC, .action=APCAM_GYRO_TEMPERATURE};
+    apcam_manual_packet reply{};
+    char error[128];
+    // A cold cache triggers a UART snapshot. Allow a few camera loop iterations.
+    for (int i = 0; i < 4; i++) {
+        if (i) usleep(40000);
+        if (!send_local_command(query, reply, error, sizeof(error))) return false;
+        if (reply.result == -EAGAIN) continue;
+        value = reply.value;
+        return !reply.result && isfinite(value);
+    }
+    return false;
+}
+
+static void send_gyro_result(int fd, bool start)
+{
+    const apcam_manual_packet query{.magic=APCAM_MANUAL_MAGIC,
+        .action=start ? APCAM_GYRO_CALIBRATE : APCAM_GYRO_STATUS};
+    apcam_manual_packet reply{};
+    char error[128];
+    if (!send_local_command(query, reply, error, sizeof(error))) {
+        send_text_error(fd, 503, "Service Unavailable", error, nullptr);
+        return;
+    }
+    string_id message;
+    switch (reply.result) {
+    case APCAM_GYRO_RUNNING: message = S_GYRO_RUNNING; break;
+    case APCAM_GYRO_SAVED: message = S_GYRO_SAVED; break;
+    case APCAM_GYRO_MOVING: message = S_GYRO_MOVING; break;
+    case APCAM_GYRO_ENABLED: message = S_GYRO_ENABLED; break;
+    case APCAM_GYRO_TIMEOUT: message = S_GYRO_TIMEOUT; break;
+    case APCAM_GYRO_RESTORE_FAILED: message = S_GYRO_RESTORE; break;
+    case -EPERM: message = S_GYRO_ARMED; break;
+    case -EBUSY:
+    case APCAM_GYRO_BUSY: message = S_GYRO_BUSY; break;
+    default: message = S_GYRO_FAILED; break;
+    }
+    const bool pending = reply.result == APCAM_GYRO_RUNNING;
+    const bool saved = reply.result == APCAM_GYRO_SAVED;
+    send_response(fd, pending ? 202 : saved ? 200 : 409, pending ? "Accepted" : saved ? "OK" : "Conflict",
+                  "text/plain; charset=utf-8", T(message), strlen(T(message)), "Cache-Control: no-store\r\n");
+}
+#endif
 
 static bool send_live_control(const APC_HTTPRequest *request, char *error,
                               size_t error_size, char acquired[33])
@@ -5496,6 +5544,15 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
     }
     page.append("</td></tr>");
 #endif
+#if APCAM_HAVE_SIYI && APCAM_HAVE_CALIBRATION
+    float gyro_temperature;
+    page.appendf("<tr><th>%s</th><td>", T(S_GYRO_TEMP));
+    if (read_gyro_temperature(gyro_temperature))
+        page.appendf("%.2f &deg;C", (double)gyro_temperature);
+    else
+        page.append_html(T(S_UNAVAILABLE));
+    page.append("</td></tr>");
+#endif
     page.appendf("<tr><th>%s</th><td>", T(S_STATUS_MEMORY));
     page.appendf(T(S_STATUS_MEMORY_VALUE), mem_available / 1024, mem_total / 1024);
     page.appendf("</td></tr><tr><th>%s</th><td>%s</td></tr>", T(S_STATUS_IPV4),
@@ -5944,6 +6001,13 @@ static char *render_parameter_page(const char *message, bool message_is_error,
             }
 #endif
             if (tab == TAB_CALIBRATION) {
+#if APCAM_HAVE_SIYI && APCAM_HAVE_CALIBRATION
+                page.append("<p><button type=button id=gyro-calibrate data-confirm='");
+                page.append_html(T(S_GYRO_PROMPT));
+                page.append("' data-failed='"); page.append_html(T(S_GYRO_FAILED));
+                page.append("'>"); page.append_html(T(S_GYRO_BUTTON));
+                page.append("</button> <span id=gyro-result role=status></span></p>");
+#endif
 #if APCAM_TARGET == APCAM_TARGET_MT11
                 page.append("<p class=help>");
                 page.append_html(T(S_CAL_MOUNT_HELP));
@@ -8485,6 +8549,7 @@ static void handle_request(int fd, const char *peer)
            !strcmp(request.path, "/sensors/record/start") || !strcmp(request.path, "/sensors/record/stop"))) &&
 #else
         strcmp(request.path, "/parameters") != 0 &&
+        strcmp(request.path, "/gyro/calibrate") != 0 &&
 #endif
         strcmp(request.path, "/users/password") != 0) {
         send_text_error(fd, 503, "Service Unavailable",
@@ -8632,6 +8697,10 @@ static void handle_request(int fd, const char *peer)
         send_asset(fd, log_script, "application/javascript; charset=utf-8");
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/rebooting") == 0) {
         send_rebooting_page(fd);
+#if APCAM_HAVE_SIYI && APCAM_HAVE_CALIBRATION
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gyro/status")) {
+        send_gyro_result(fd, false);
+#endif
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/survey/status") == 0) {
         size_t length = 0;
         char *body = read_survey_status(&length);
@@ -8659,7 +8728,8 @@ static void handle_request(int fd, const char *peer)
         char error[256];
         if (!valid_csrf(&request)) {
             log_message("CSRF check failed from %s for %s", peer, request.path);
-            if (strcmp(request.path, "/live/control") == 0 ||
+            if (strcmp(request.path, "/gyro/calibrate") == 0 ||
+                strcmp(request.path, "/live/control") == 0 ||
                 strcmp(request.path, "/sensors/lidar") == 0 ||
                 strncmp(request.path, "/upload-google-", 15) == 0 ||
                 strncmp(request.path, "/upload-dropbox-", 16) == 0
@@ -8674,6 +8744,10 @@ static void handle_request(int fd, const char *peer)
             } else {
                 send_page(fd, T(S_CSRF_RELOAD), true);
             }
+#if APCAM_HAVE_SIYI && APCAM_HAVE_CALIBRATION
+        } else if (!strcmp(request.path, "/gyro/calibrate")) {
+            send_gyro_result(fd, true);
+#endif
         } else if (strcmp(request.path, "/survey") == 0) {
             size_t length=0; char *mode=form_value(&request,"survey_mode",&length);
             if(!mode || length!=1 || (mode[0]!='0' && mode[0]!='2')) {

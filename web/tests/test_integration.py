@@ -171,6 +171,9 @@ def manual_mock():
         data, peer = manual_socket.recvfrom(1024)
         magic, action, token, value, result = struct.unpack("=II16sfi", data)
         assert magic == 0x4d434131
+        if action in (15, 16, 17):
+            manual_socket.sendto(struct.pack("=II16sfi", magic, action, token, 54.25, action-15), peer)
+            continue
         assert action == 1 or token == manual_token
         manual_events.append((action, value))
         if action == 9:
@@ -701,6 +704,7 @@ try:
     subprocess.run(["node", "--check"], input=body, check=True)
     status, body, _ = request("GET", "/", "initial-password")
     assert status == 200 and b"SoC temperature" in body and b"64.3 &deg;C" in body
+    assert b"Gyro temperature</th><td>54.25 &deg;C" in body
     assert b"Firmware version</th><td id=firmware-version>" in body
     assert b" (<span id=firmware-git-hash>" in body
     assert b"id=time-sync" in body and b">Sync</button>" in body
@@ -714,6 +718,10 @@ try:
 
     status, body, _ = request("GET", "/parameters", "initial-password")
     assert status == 200 and b"<h1>Parameters</h1>" in body
+    assert b"<button type=button id=gyro-calibrate " in body and b">Calibrate Gyro</button>" in body
+    assert form('/gyro/calibrate', 'initial-password', '0' * 64, {})[0] == 403
+    assert form('/gyro/calibrate', 'initial-password', csrf, {})[0] == 202
+    assert request('GET', '/gyro/status', 'initial-password')[:2] == (200, b'Gyro calibration saved.')
     assert b'name="mavlink_tcp_port"' in body and b'value="16001"' in body
     assert b'name="mavlink_system_id" id="mavlink_system_id" type=number min="0" max="255" step="1" value="0"' in body
     assert b'<option value="100" selected>Camera 1 (100)</option>' in body

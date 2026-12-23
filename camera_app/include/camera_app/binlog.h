@@ -18,7 +18,7 @@ enum ca_binlog_id { CA_LOG_PARM=129, CA_LOG_MSG, CA_LOG_POS, CA_LOG_ATT,
     CA_LOG_SIIN, CA_LOG_SIOU, CA_LOG_XFIN, CA_LOG_XFOU,
     CA_LOG_TRKF, CA_LOG_TFRA,
     CA_LOG_TDET, CA_LOG_TDOT, CA_LOG_TDOB, CA_LOG_TDCF, CA_LOG_TDST,
-    CA_LOG_LIDR, CA_LOG_FLOW };
+    CA_LOG_LIDR, CA_LOG_FLOW, CA_LOG_GIMU, CA_LOG_GEXT };
 enum ca_packet_protocol { CA_PACKET_SIYI=1, CA_PACKET_MT11, CA_PACKET_SIYI_MCU,
                           CA_PACKET_XFROBOT, CA_PACKET_XFROBOT_MCU, CA_PACKET_SIYI_LONG,
                           CA_PACKET_CADDX };
@@ -41,6 +41,12 @@ struct __attribute__((packed)) ca_log_msg { uint64_t time_us; char text[64]; };
 struct __attribute__((packed)) ca_log_pos { uint64_t time_us; uint32_t boot_ms; int32_t lat, lon; float alt, relalt, vn, ve, vd; uint8_t source_system, source_component; };
 struct __attribute__((packed)) ca_log_att { uint64_t time_us; uint32_t boot_ms; uint8_t source; float roll,pitch,yaw,rollrate,pitchrate,yawrate; uint8_t source_system, source_component; };
 struct __attribute__((packed)) ca_log_gimb { uint64_t time_us, sample_us; float roll,pitch,yaw,rollrate,pitchrate,yawrate; };
+struct __attribute__((packed)) ca_log_gimu {
+    uint64_t time_us;
+    float gx, gy, gz, gn, ax, ay, az, an, temp;
+    uint8_t heater;
+};
+struct __attribute__((packed)) ca_log_gext { uint64_t time_us; uint8_t available; };
 struct __attribute__((packed)) ca_log_lidr { uint64_t time_us; float range; uint8_t enabled; };
 struct __attribute__((packed)) ca_log_trkf {
     uint64_t time_us, frame_ms;

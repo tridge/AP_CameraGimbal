@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from test_integration import siyi, private, crc16
+from test_integration import siyi, private, crc16, read_frames
 from test_mavlink_integration import mavutil, reserve_tcp_udp_port, terminate, wait_path
 
 
@@ -80,6 +80,56 @@ def read_frame(sock, xf=False):
         part=sock.recv(length-len(data)); assert part
         data+=part
     return bytes(data)
+
+
+def mt11_diagnostics(binary):
+    with tempfile.TemporaryDirectory(prefix='mt11-diagnostics-') as tmp:
+        root = Path(tmp)
+        config, ready = root/'camera.ini', root/'ready'
+        config.write_text('[mavlink]\nsystem_id=1\n[logging]\ndisarmed=true\n')
+        master, slave = pty.openpty()
+        env = dict(os.environ, CAMERA_APP_UART=os.ttyname(slave),
+                   CAMERA_APP_CONFIG=str(config), CAMERA_APP_READY_PATH=str(ready),
+                   CAMERA_APP_LOG_ROOT=str(root/'logs'), CAMERA_APP_PORT=str(reserve_tcp_udp_port()),
+                   CAMERA_APP_MAVLINK_TCP_PORT=str(reserve_tcp_udp_port()), CAMERA_APP_MAVLINK_UDP_PORT='0')
+        camera = subprocess.Popen([binary, '--backend', 'mt11'], env=env)
+        try:
+            wait_path(ready, camera)
+            requests = [f for f in read_frames(master, 500, timeout=2.3) if f[10] == 0x11]
+            assert [f[11] for f in requests] in ([0x79, 0xb4]*2, [0x79, 0xb4]*3), requests
+            for f in requests:
+                seq = struct.unpack_from('<H', f, 6)[0]
+                assert f == private(9, seq, 0x34, 0x2e, f[11], link=0x11)
+
+            def reply(cmd, data, dest=0x34, ctrl=10):
+                return private(ctrl, 500, 0x2e, dest, cmd, data, link=0x11)
+
+            # Both vendor images produced these words from gyro (-600,400,-35)
+            # with offsets (50,140,-100) and accel (2048,-1024,3072).
+            imu = struct.pack('<9iBB', -100, 40, 10, 108, 50, -25, 75, 93, 5498, 1, 3)
+            # Truncated, client-directed and non-response traffic stays out of the decoded records.
+            os.write(master, reply(0x79, imu[:-1]) + reply(0x79, imu, dest=0xd0) +
+                     reply(0xb4, b'\x01', ctrl=9) + reply(0xb4, b'\x02') +
+                     reply(0xb4, b'\x00') + reply(0x79, imu) + reply(0xb4, b'\x01'))
+            time.sleep(.2)
+        finally:
+            terminate(camera)
+            os.close(master)
+            os.close(slave)
+        reader = mavutil.mavlink_connection(str(next((root/'logs').glob('*.BIN'))))
+        records = []
+        while (m := reader.recv_match(type=['GIMU', 'GEXT'])) is not None:
+            records.append(m)
+        reader.close()
+        assert [m.get_type() for m in records] == ['GEXT', 'GIMU', 'GEXT'], records
+        off, sample, on = records
+        assert (off.Avail, on.Avail) == (0, 1)
+        assert (sample.GyrX, sample.GyrY, sample.GyrZ, sample.GyrN) == tuple(
+            v * 6500 / 32768 for v in (-100, 40, 10, 108))
+        assert tuple(round(v, 2) for v in (sample.AccX, sample.AccY, sample.AccZ, sample.AccN,
+                                           sample.Temp)) == (.50, -.25, .75, .93, 54.98)
+        assert sample.Heater == 3
+        print('PASS MT11 diagnostic polls, reply filtering, GIMU units and GEXT availability')
 
 
 def run(binary, backend, simulator):
@@ -216,6 +266,7 @@ if __name__=='__main__':
     for backend in ('mt11','a8','zr10','z1mini'):parser.add_argument('--'+backend)
     args=parser.parse_args()
     if args.probe:probe(str(Path(args.probe).resolve()))
+    if args.mt11:mt11_diagnostics(str(Path(args.mt11).resolve()))
     for backend in ('mt11','a8','zr10','z1mini'):
         binary=getattr(args,backend)
         if binary:run(str(Path(binary).resolve()),backend,str(Path(args.simulator).resolve()))
