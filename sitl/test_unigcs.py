@@ -373,6 +373,12 @@ def main():
                     with diagnostics.sock:
                         assert diagnostics.request(0x78, b'\x00', 0x2e, 0x11) == bytes(3)
                         assert len(diagnostics.request(0x79, b'', 0x2e, 0x11)) == 38
+                        assert diagnostics.request(0x9a, bytes(2), 0x2e, 0x11) == b'\x01'
+                        try:
+                            diagnostics.reply(0x9a, 0x2e, timeout=.5)
+                            raise AssertionError('camera release ACK reached client 2C')
+                        except TimeoutError:
+                            pass
                     time.sleep(.1)
                 c = Client(ports['private'])
                 # Bad short header followed by split/coalesced valid frames.
@@ -435,6 +441,16 @@ def main():
                 time.sleep(.25)
                 after = public_request(public, 21, 0x0d)
                 assert before[:4] != after[:4], 'private rates did not move the gimbal'
+                # The MCU ignores out-of-range rates, so they must not keep
+                # an earlier demand alive.
+                assert c.request(0x9a, b'\x0a\x00', dest=0x2e, link=0x11) == b'\x01'
+                for _ in range(14):
+                    c.sock.sendall(command(0x9a, b'\x7f\x00', dest=0x2e, link=0x11))
+                    time.sleep(.1)
+                stopped = read_pose(public)
+                time.sleep(.3)
+                assert all(abs(a-b) < 2 for a, b in zip(read_pose(public), stopped)), \
+                    'invalid rates extended the previous demand'
                 assert c.request(0x9a, b'\x00\x00', dest=0x2e, link=0x11) == b'\x01'
                 assert c.request(0x9b, b'\x01', dest=0x2e, link=0x11) == b'\x01'
                 deadline = time.monotonic()+3

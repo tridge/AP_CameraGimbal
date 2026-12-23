@@ -29,6 +29,8 @@ class MCU:
         self.lock = threading.Lock()
         self.finished = threading.Event()
         self.angles = []
+        self.private_rates = []
+        self.drop_private_stop = False
         self.drop_angle = False
         self.drop_feedback = False
         self.thread = threading.Thread(target=self.run)
@@ -42,7 +44,12 @@ class MCU:
                 continue
             with self.lock:
                 self.gimbal.update()
-                *_, command, payload = self.parse(data)
+                _, _, source, _, group, command, payload = self.parse(data)
+                if group == 0x11 and command == 0x9a:
+                    self.private_rates.append((source, payload))
+                    if not any(payload) and self.drop_private_stop:
+                        self.drop_private_stop = False
+                        continue
                 if command == 0x16:
                     _, _, opcode, _ = parse_siyi(payload)
                     if opcode == 0x0e:

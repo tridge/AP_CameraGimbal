@@ -46,9 +46,10 @@ The **Tracking control method** setting (`TRACK_METHOD` in MAVLink, or
 tracks a geographic ROI. Rate is the default and combines predicted target
 motion with filtered pointing-error correction, and stops on stale vehicle or
 gimbal telemetry. It does not change explicit mount-angle/rate commands.
-Existing explicit `tracking_method=angle` settings remain Angle. MT11 tracking
-uses short minimum-speed pulses for requested rates below its measured motor
-dead zone; other gimbals retain their calibrated conversion. A command-only
+On SIYI cameras, `tracking_method=private_rate` (MAVLink value 2) uses private
+rate commands. In MT11 SITL the private command moves down to 1°/s and takes
+priority until a private stop. The ordinary Rate mode pulses below 6°/s.
+Other gimbals retain their calibrated conversion. A command-only
 CADDX gimbal first acquires an explicitly requested ROI with an angle target,
 then integrates the tracking rates; its reported pose remains commanded, not
 measured. No initial camera startup movement is introduced.

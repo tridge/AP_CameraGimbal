@@ -9,7 +9,8 @@ import tempfile
 import time
 
 from test_gimbal_angle_hold import MCU
-from test_mavlink_parameters import connect, port, stop, wait_ready, receive, M
+from test_mavlink_parameters import connect, port, stop, wait_ready, receive, write, M
+from test_unigcs import Client
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,10 +25,11 @@ def main():
         mcu = MCU('mt11', 1)
         with mcu.lock:
             mcu.gimbal.yaw, mcu.gimbal.pitch = 3, -42
-        tcp = port()
+        tcp, unigcs = port(), port()
         env = dict(os.environ, CAMERA_APP_CONFIG=str(config), CAMERA_APP_BACKEND='mt11',
             CAMERA_APP_UART=f'udp://127.0.0.1:{mcu.socket.getsockname()[1]}',
             CAMERA_APP_PORT=str(port()), CAMERA_APP_RTSP_PORT=str(port()),
+            CAMERA_APP_UNIGCS_PORT=str(unigcs), CAMERA_APP_DISCOVERY_PORT=str(port()),
             CAMERA_APP_MAVLINK_TCP_PORT=str(tcp), CAMERA_APP_MAVLINK_UDP_PORT='0',
             CAMERA_APP_READY_PATH=str(ready), CAMERA_APP_RECORD_ROOT=str(root/'record'),
             CAMERA_APP_LOG_ROOT=str(root/'logs'), CAMERA_APP_CAPTURE_ROOT=str(root/'capture'))
@@ -148,6 +150,35 @@ def main():
                     assert abs(mcu.gimbal.pitch+45)<8, mcu.gimbal.pitch
                 assert updates>30, updates
                 print('PASS frequent changed ROIs retain Rate motion on both axes',flush=True)
+                # Keep vehicle telemetry fresh while UniGCS pans at 20 deg/s.
+                client = Client(unigcs)
+                with client.sock:
+                    start = time.monotonic()
+                    for method in (1, 2, 0):  # Rate, Private Rate, Angle
+                        assert write(link, 'TRACK_METHOD', method) == method
+                        # Let the new controller settle before measuring the pan.
+                        for _ in range(5):
+                            feed(33 + time.monotonic() - start)
+                            time.sleep(.1)
+                        with mcu.lock:
+                            initial = mcu.gimbal.yaw
+                        for _ in range(6):
+                            feed(33 + time.monotonic() - start)
+                            assert client.request(0x9a, bytes((20, 0)), dest=0x2e, link=0x11) == b'\x01'
+                            time.sleep(.2)
+                        with mcu.lock:
+                            mcu.gimbal.update()
+                            peak = mcu.gimbal.yaw
+                            assert peak - initial > 18, (method, initial, peak)
+                        # Let Private Rate time out. Release explicitly otherwise.
+                        if method != 2:
+                            assert client.request(0x9a, bytes(2), dest=0x2e, link=0x11) == b'\x01'
+                        for _ in range(25):
+                            feed(33 + time.monotonic() - start)
+                            time.sleep(.1)
+                        with mcu.lock:
+                            assert abs(mcu.gimbal.yaw) < peak / 2, (method, peak, mcu.gimbal.yaw)
+                print('PASS UniGCS pan and ROI recovery in Rate, Private Rate and Angle', flush=True)
             except Exception:
                 log.flush();print((root/'camera.log').read_text());raise
             finally:

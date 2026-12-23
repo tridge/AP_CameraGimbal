@@ -106,8 +106,8 @@ def run(binary):
                     assert after['captured'] == 0
                     assert attitude() == before, 'external command moved the gimbal in Survey mode'
 
-                def rates(moving):
-                    deadline = time.monotonic()+2
+                def rates(moving, timeout=2):
+                    deadline = time.monotonic() + timeout
                     while time.monotonic() < deadline:
                         with socket.create_connection(('127.0.0.1', sp), 2) as sock:
                             feedback = struct.unpack('<6h', siyi_request(sock, 25, 0x0d)[:12])
@@ -150,6 +150,11 @@ def run(binary):
                     elif source == 'UniGCS':
                         client = Client(up)
                         client.sock.sendall(unigcs_command(0x9a, b'\x0a\x00', dest=0x2e, link=0x11))
+                        rates(True)
+                        client.sock.close()
+                        client = None
+                        # Disconnect must release before the 1 s watchdog.
+                        rates(False, timeout=.7)
                     elif source == 'web PTZ':
                         token = lease(1)
                         assert token[-1] == 0
@@ -162,8 +167,6 @@ def run(binary):
                     state(lambda s: s['state'].startswith('survey paused:'), owned=False)
                     owner();time.sleep(.6)
                     state(lambda s: s['state'].startswith('survey paused:'))
-                if client:
-                    client.sock.close();client = None
 
                 start()
                 before = attitude()
