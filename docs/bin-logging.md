@@ -33,6 +33,7 @@ are not logged.
 | POS | Flight-controller position, altitude, NED velocity and source boot time |
 | ATT | Flight-controller attitude; Src 1 is gimbal-state telemetry, Src 2 is ATTITUDE |
 | GIMB | Every received gimbal attitude/rate sample and its sample timestamp |
+| GENC | MT11 raw gimbal joint encoder angles (yaw, pitch, roll) in the gimbal controller's frame, from its 50 Hz stream |
 | PIDP / PIDY | Target/actual angle, reported rate, feed-forward, error, P/I/D, output, loop interval and feedback age |
 | GCMD | Backend angle/rate requests and quantised wire commands (Mode 1/2); Z1-Mini has no equivalent wire rate and logs NaN there |
 | VEND | Received SIYI command opcode, full payload length, and first 31 payload bytes in hexadecimal |
