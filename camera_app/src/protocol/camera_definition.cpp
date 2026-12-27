@@ -97,21 +97,21 @@ static const struct ca_camera_parameter parameters[] = {
 #endif
     CONFIG("REC_AUTOSTART", "Automatic recording"),
 #if APCAM_HAVE_THERMAL_VIDEO
-    CONFIG("PHOTO_SCOPE", "Photo capture lenses"),
+    CONFIG("CAM_PHOTOSCOPE", "Photo capture lenses"),
 #endif
 #if APCAM_HAVE_PHOTO_RESOLUTION
-    CONFIG("PHOTO_RES", "Photo resolution (larger sizes briefly pause video)"),
+    CONFIG("CAM_PHOTOSIZE", "Photo resolution (larger sizes briefly pause video)"),
 #endif
 #if APCAM_HAVE_IMAGE_CONTROLS
-    CONFIG("IMG_BRIGHTNESS", "Brightness"),
-    CONFIG("IMG_SATURATION", "Saturation"),
-    CONFIG("IMG_CONTRAST", "Contrast"),
+    CONFIG("CAM_BRIGHTNESS", "Brightness"),
+    CONFIG("CAM_SATURATION", "Saturation"),
+    CONFIG("CAM_CONTRAST", "Contrast"),
 #if APCAM_HAVE_EXPOSURE_CONTROLS
-    CONFIG("IMG_EXPOSURE", "Exposure compensation"),
-    CONFIG("IMG_ISO", "ISO"),
-    CONFIG("IMG_SHUTTER", "Shutter speed"),
-    CONFIG("IMG_METERING", "Exposure metering"),
-    CONFIG("IMG_WHITE_BAL", "White balance"),
+    CONFIG("CAM_EV", "Exposure compensation"),
+    CONFIG("CAM_ISO", "ISO"),
+    CONFIG("CAM_SHUTTERSPD", "Shutter speed"),
+    CONFIG("CAM_METERING", "Exposure metering"),
+    CONFIG("CAM_WBMODE", "White balance"),
 #endif
 #endif
     CONFIG("OSD_CROSS", "Targeting cross"),

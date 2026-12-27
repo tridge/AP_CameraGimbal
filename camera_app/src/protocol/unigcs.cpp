@@ -319,8 +319,8 @@ static void camera_request(ca_unigcs *s,const ca_private_frame *f)
         reply(s,0xe1,out,9); return;
     case 0xe3: {
         if(n!=3 || p[0]>7 || p[1]!=10) break;
-        static const char *names[]={"IMG_BRIGHTNESS","IMG_SATURATION","IMG_CONTRAST",
-            "IMG_WHITE_BAL","IMG_EXPOSURE","IMG_ISO","IMG_METERING","IMG_SHUTTER"};
+        static const char *names[]={"CAM_BRIGHTNESS","CAM_SATURATION","CAM_CONTRAST",
+            "CAM_WBMODE","CAM_EV","CAM_ISO","CAM_METERING","CAM_SHUTTERSPD"};
         out[0]=p[0]; out[1]=10;
         out[2]=APCAM_HAVE_IMAGE_CONTROLS && parameter(s,names[p[0]],int8_t(p[2]));
         reply(s,0xe3,out,3); return;

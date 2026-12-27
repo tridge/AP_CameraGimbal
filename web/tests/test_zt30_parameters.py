@@ -131,7 +131,7 @@ int main()
         assert(ca_config_param_save(&loaded, REPLACEMENT_CONFIG_PATH, index, 1) < 0 && errno == ENOTSUP);
         assert(contents(REPLACEMENT_CONFIG_PATH) == saved);
     }
-    int scope = ca_config_param_find("PHOTO_SCOPE"); assert(scope >= 0);
+    int scope = ca_config_param_find("CAM_PHOTOSCOPE"); assert(scope >= 0);
     assert(ca_config_param_save(&loaded, REPLACEMENT_CONFIG_PATH, scope, CA_PHOTO_SCOPE_THERMAL) == 0);
     assert(loaded.photo_scope == CA_PHOTO_SCOPE_THERMAL);
     unsigned detect_shown = 0;
@@ -165,7 +165,7 @@ int main()
             if (!strncmp(parameter.form_name, "network_video", 13) && parameter_shown(&parameter)) shown++;
         assert(shown == 3);
     }
-    for (const char *name : {"PHOTO_SCOPE","RAW_STREAM_FPS","RAW_RECORD_FPS","LOG_DISARMED",
+    for (const char *name : {"CAM_PHOTOSCOPE","RAW_STREAM_FPS","RAW_RECORD_FPS","LOG_DISARMED",
                              "REC_AUTOSTART","REC_RESOLUTION","VIDEO_MAIN_RES","VIDEO_MAIN_CODEC",
                              "VIDEO_SUB_RES","VIDEO_SUB_CODEC","THERMAL_HFOV_CD","OSD_THERMAL_FOV","MAV_POS_TARGET","TRACK_METHOD","OSD_CROSS","OSD_RECORD","SURV_LENS","SURV_PATTERN","SURV_OVERLAP",
                              "DET_ENABLE","DET_GAP","DET_ALLOW","DET_RATE_HZ","DET_CONFIRM_MS","DET_LOST_MS","DET_RADIUS_M","DET_LOG"}) {
@@ -175,8 +175,8 @@ int main()
         assert(parameter.config_index >= 0);
     }
     // Editing legacy values back to the supported mode must be possible.
-    for(const char *name:{"IMG_BRIGHTNESS","IMG_CONTRAST","IMG_SATURATION","IMG_EXPOSURE",
-                          "IMG_ISO","IMG_SHUTTER","IMG_METERING","IMG_WHITE_BAL"}) {
+    for(const char *name:{"CAM_BRIGHTNESS","CAM_CONTRAST","CAM_SATURATION","CAM_EV",
+                          "CAM_ISO","CAM_SHUTTERSPD","CAM_METERING","CAM_WBMODE"}) {
         int index=ca_config_param_find(name);assert(index>=0);
         assert(ca_camera_param_find(name)>=0);
         assert(ca_config_param_assign(&loaded,index,1)==0);

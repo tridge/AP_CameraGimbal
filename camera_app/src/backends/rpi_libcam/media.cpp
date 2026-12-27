@@ -44,7 +44,7 @@ struct APC_Media_RPiLibcam_State {
     uint64_t pts_offset, last_pts;
     struct ca_exposure exposure;
     pthread_mutex_t photo_lock;
-    atomic_int photo_resolution; /* enum ca_photo_resolution, from PHOTO_RES */
+    atomic_int photo_resolution; /* enum ca_photo_resolution, from CAM_PHOTOSIZE */
 };
 
 #define RPI_JPEG_QUALITY 90
@@ -236,7 +236,7 @@ int APC_Media_RPiLibcam::autofocus(uint16_t x, uint16_t y) { (void)x; (void)y; r
 int APC_Media_RPiLibcam::manual_focus(int d) { (void)d; return unsupported(); }
 int APC_Media_RPiLibcam::set_focus_percent(float p) { (void)p; return unsupported(); }
 bool APC_Media_RPiLibcam::thermal_range(struct ca_thermal_range *r) { (void)r; return false; }
-/* PHOTO_RES "video" copies the next video frame: no interruption, at the
+/* CAM_PHOTOSIZE "video" copies the next video frame: no interruption, at the
  * video resolution. Larger sizes switch the sensor mode, pausing video and
  * recording for about a second. */
 int APC_Media_RPiLibcam::capture_photo(enum ca_photo_scope scope)

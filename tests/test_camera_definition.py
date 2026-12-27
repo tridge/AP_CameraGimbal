@@ -37,6 +37,18 @@ class Definitions(unittest.TestCase):
                 self.assertEqual('VIDEO_SUB_RES' in params, target != 'rpi_libcam_caddx')
                 self.assertEqual('VIDEO_SUB_CODEC' in params, target != 'rpi_libcam_caddx')
 
+    def test_image_and_photo_settings(self):
+        """Image and photo settings are listed only by targets that support them."""
+        image = {'a8', 'c13', 'mt11', 'rpi_libcam_caddx', 'zt30'}
+        supported = {'CAM_BRIGHTNESS': image, 'CAM_SATURATION': image, 'CAM_CONTRAST': image,
+                     'CAM_PHOTOSCOPE': {'c13', 'mt11', 'zt30'}, 'CAM_PHOTOSIZE': {'rpi_libcam_caddx'}}
+        for target in ('mt11', 'a8', 'zr10', 'zt30', 'z1mini', 'c11', 'c13', 'rpi_libcam_caddx'):
+            root = ET.parse(ROOT / 'build/camera-definitions' / (target + '.xml')).getroot()
+            params = {p.get('name') for p in root.findall('parameters/parameter')}
+            for name, targets in supported.items():
+                with self.subTest(target=target, name=name):
+                    self.assertEqual(name in params, target in targets)
+
     def test_c13_fixed_thermal_stream(self):
         root = ET.parse(ROOT / 'build/camera-definitions/c13.xml')
         names = {p.get('name') for p in root.findall('parameters/parameter')}
@@ -87,7 +99,9 @@ class Definitions(unittest.TestCase):
                 if 'CAM_ZOOM' in params:
                     self.assertEqual((params['CAM_ZOOM'].get('min'), params['CAM_ZOOM'].get('max'),
                                       params['CAM_ZOOM'].get('step')), ('1', '10' if target == 'mt11' else '1' if target == 'zt30' else '6', '0.1'))
-                self.assertEqual('IMG_ISO' in params, target in ('mt11', 'a8', 'zt30'))
+                # Names reserved by the MAVLink camera definition specification.
+                for name in ('CAM_EV', 'CAM_ISO', 'CAM_SHUTTERSPD', 'CAM_METERING', 'CAM_WBMODE'):
+                    self.assertEqual(name in params, target in ('mt11', 'a8', 'zt30'))
                 expected_res = ({'0', '1', '2', '3'} if target == 'zt30' else {'0', '1', '2'} if target in ('mt11', 'a8')
                                 else {'0', '1', '3'} if target == 'zr10' else {'1'})
                 self.assertEqual({o.get('value') for o in params['VIDEO_MAIN_RES'].findall('options/option')}, expected_res)

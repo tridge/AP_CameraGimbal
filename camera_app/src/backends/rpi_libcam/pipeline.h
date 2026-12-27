@@ -64,7 +64,7 @@ int ca_rpi_pipeline_grab_luma(struct ca_rpi_pipeline *pipeline, unsigned x, unsi
                               unsigned width, unsigned height, uint8_t *out,
                               uint64_t *timestamp_us, unsigned timeout_ms);
 
-/* libcamera control values for the IMG_* settings, independent of libcamera
+/* libcamera control values for the image settings, independent of libcamera
  * so they can be tested on the host. Zero gain/exposure means automatic. */
 struct ca_rpi_image_controls {
     float brightness;      /* -1..1, 0 is neutral */

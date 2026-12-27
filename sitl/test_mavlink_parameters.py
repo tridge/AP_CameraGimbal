@@ -39,14 +39,14 @@ EXPECTED = {
     "SURV_DWELL_MS", "SURV_SETTLE_MS", "SURV_ERROR_CD", "SURV_RATE_CD", "SURV_TERR_MS",
     "SURV_TERR_M", "SURV_TERR_TOL", "SURV_MIN_SPEED", "SURV_TURN_DEG", "SURV_AIM",
     "LOG_DISARMED", "LIDAR_ENABLE", "OSD_CROSS", "OSD_THERMAL_FOV", "OSD_RECORD",
-    "PHOTO_SCOPE", "MOUNT_ORIENT", "UART_PROTOCOL", "THERMAL_PALETTE", "THERMAL_GAIN",
+    "CAM_PHOTOSCOPE", "MOUNT_ORIENT", "UART_PROTOCOL", "THERMAL_PALETTE", "THERMAL_GAIN",
     "RAW_STREAM_FPS", "RAW_RECORD_FPS",
     "DET_ENABLE", "DET_GAP", "DET_ALLOW", "DET_RATE_HZ", "DET_CONFIRM_MS", "DET_LOST_MS", "DET_RADIUS_M", "DET_LOG",
     "FLOW_ENABLE", "FLOW_MAX_TILT", "FLOW_GMB_CHECK",
     "REC_AUTOSTART", "REC_CODEC", "REC_RESOLUTION", "VIDEO_META_FMT", "VIDEO_MAIN_RES", "VIDEO_MAIN_CODEC",
-    "VIDEO_SUB_RES", "VIDEO_SUB_CODEC", "IMG_BRIGHTNESS", "IMG_SATURATION",
-    "IMG_CONTRAST", "IMG_EXPOSURE", "IMG_ISO", "IMG_SHUTTER", "IMG_METERING",
-    "IMG_WHITE_BAL", "MAV_POS_TARGET", "MAV_GMB_STATE", "TRACK_METHOD", "MAV_TCP_PORT", "MAV_UDP_PORT", "MAV_SYSID", "MAV_CAM_COMP_ID",
+    "VIDEO_SUB_RES", "VIDEO_SUB_CODEC", "CAM_BRIGHTNESS", "CAM_SATURATION",
+    "CAM_CONTRAST", "CAM_EV", "CAM_ISO", "CAM_SHUTTERSPD", "CAM_METERING",
+    "CAM_WBMODE", "MAV_POS_TARGET", "MAV_GMB_STATE", "TRACK_METHOD", "MAV_TCP_PORT", "MAV_UDP_PORT", "MAV_SYSID", "MAV_CAM_COMP_ID",
     "PROXY_ENABLE", "PROXY_MAV_PORT", "PROXY_SIGN", "PROXY_SIGN_ID", "PROXY_VID1_PORT", "PROXY_VID2_PORT", "PROXY_VID3_PORT",
 }
 
@@ -203,21 +203,21 @@ def mavproxy_checks(endpoint, directory, observer):
             cli.expect(rf"Saved {len(EXPECTED)} parameters to fetched\.parm")
             values = (directory / "fetched.parm").read_text()
             assert {line.split()[0] for line in values.splitlines() if line.strip()} == EXPECTED
-            cli.sendline("param fetch IMG_BRIGHTNESS")
-            cli.expect(r"IMG_BRIGHTNESS\s+=\s+50(?:\.0+)?")
-            cli.sendline("param set IMG_BRIGHTNESS 63")
+            cli.sendline("param fetch CAM_BRIGHTNESS")
+            cli.expect(r"CAM_BRIGHTNESS\s+=\s+50(?:\.0+)?")
+            cli.sendline("param set CAM_BRIGHTNESS 63")
             cli.expect("Parameter applied and saved")
-            cli.sendline("param fetch IMG_BRIGHTNESS")
-            cli.expect(r"IMG_BRIGHTNESS\s+=\s+63(?:\.0+)?")
-            assert read(observer, "IMG_BRIGHTNESS").param_value == 63
+            cli.sendline("param fetch CAM_BRIGHTNESS")
+            cli.expect(r"CAM_BRIGHTNESS\s+=\s+63(?:\.0+)?")
+            assert read(observer, "CAM_BRIGHTNESS").param_value == 63
             drain(observer)
-            cli.sendline("param set IMG_EXPOSURE -4")
+            cli.sendline("param set CAM_EV -4")
             # MAVProxy suppresses repeated identical STATUSTEXT messages.
             receive(observer, "PARAM_VALUE", lambda m:
-                    m.param_id == "IMG_EXPOSURE" and m.param_value == -4)
-            cli.sendline("param fetch IMG_EXPOSURE")
-            cli.expect(r"IMG_EXPOSURE\s+=\s+-4(?:\.0+)?")
-            assert read(observer, "IMG_EXPOSURE").param_value == -4
+                    m.param_id == "CAM_EV" and m.param_value == -4)
+            cli.sendline("param fetch CAM_EV")
+            cli.expect(r"CAM_EV\s+=\s+-4(?:\.0+)?")
+            assert read(observer, "CAM_EV").param_value == -4
             cli.sendline("param set REC_AUTOSTART 2")
             receive(observer, "PARAM_VALUE", lambda m:
                     m.param_id == "REC_AUTOSTART" and m.param_value == 2)
@@ -333,16 +333,16 @@ def main():
             for system, component in ((43, CAMERA), (42, 1), (42, GIMBAL)):
                 drain(link)
                 link.mav.param_request_list_send(system, component)
-                link.mav.param_request_read_send(system, component, b"IMG_BRIGHTNESS", -1)
-                link.mav.param_set_send(system, component, b"IMG_BRIGHTNESS", 98, M.MAV_PARAM_TYPE_REAL32)
+                link.mav.param_request_read_send(system, component, b"CAM_BRIGHTNESS", -1)
+                link.mav.param_set_send(system, component, b"CAM_BRIGHTNESS", 98, M.MAV_PARAM_TYPE_REAL32)
                 assert link.recv_match(type="PARAM_VALUE", blocking=True, timeout=0.3) is None
-            assert read(link, "IMG_BRIGHTNESS").param_value == 50
+            assert read(link, "CAM_BRIGHTNESS").param_value == 50
             for name, index in (("UNKNOWN_PARAM_16X", -1), ("", -2), ("", len(EXPECTED))):
                 drain(link)
                 link.mav.param_request_read_send(42, CAMERA, name.encode(), index)
                 assert link.recv_match(type="PARAM_VALUE", blocking=True, timeout=0.2) is None
-            for name, invalid in (("IMG_BRIGHTNESS", 101), ("IMG_BRIGHTNESS", 1.5),
-                                  ("IMG_BRIGHTNESS", float("nan")), ("IMG_BRIGHTNESS", float("inf")),
+            for name, invalid in (("CAM_BRIGHTNESS", 101), ("CAM_BRIGHTNESS", 1.5),
+                                  ("CAM_BRIGHTNESS", float("nan")), ("CAM_BRIGHTNESS", float("inf")),
                                   ("REC_AUTOSTART", 3), ("THERMAL_PALETTE", 1), ("THERMAL_GAIN", 2),
                                   ("MAV_SYSID", -1), ("MAV_SYSID", 256),
                                   ("MAV_CAM_COMP_ID", 99), ("MAV_CAM_COMP_ID", 106),
@@ -357,7 +357,7 @@ def main():
                 assert read_live_gain(link) == 1
                 assert write(link, "THERMAL_GAIN", 0) == 0
                 assert read_live_gain(link) == 0
-            assert write(link, "IMG_BRIGHTNESS", 70, param_type=M.MAV_PARAM_TYPE_UINT8) == 50
+            assert write(link, "CAM_BRIGHTNESS", 70, param_type=M.MAV_PARAM_TYPE_UINT8) == 50
             assert write(link, "REC_AUTOSTART", 2) == 2
             assert read(link, "REC_AUTOSTART").param_value == 2
             assert "autorecord = while_armed" in config.read_text()
@@ -372,13 +372,13 @@ def main():
             mavproxy_checks(endpoint, directory, link)
             # UDP uses the same identity, database and handlers as TCP.
             udp = connect(f"udpout:127.0.0.1:{udp_port}")
-            assert read(udp, "IMG_BRIGHTNESS").param_value == 63
+            assert read(udp, "CAM_BRIGHTNESS").param_value == 63
             assert write(udp, "MAV_POS_TARGET", 0) == 0
             assert write(udp, "VIDEO_MAIN_CODEC", 1) == 1
             assert read(link, "VIDEO_MAIN_CODEC").param_value == 1
             # A web/raw-config edit made since startup must be visible and retained.
             config.write_text(config.read_text().replace("contrast = 50", "contrast = 67"))
-            assert read(link, "IMG_CONTRAST").param_value == 67
+            assert read(link, "CAM_CONTRAST").param_value == 67
             assert write(link, "MAV_SYSID", 77) == 77
             assert "unknown = 99" in config.read_text() and "# Preserve this comment" in config.read_text()
             assert "codec = h265" in config.read_text()
@@ -393,9 +393,9 @@ def main():
                 assert read(link, "THERMAL_GAIN", system=77).param_value == 0
                 assert read_live_gain(link, system=77) == 0
             assert read(link, "MAV_SYSID", system=77).param_value == 77
-            assert read(link, "IMG_BRIGHTNESS", system=77).param_value == 63
-            assert read(link, "IMG_EXPOSURE", system=77).param_value == -4
-            assert read(link, "IMG_CONTRAST", system=77).param_value == 67
+            assert read(link, "CAM_BRIGHTNESS", system=77).param_value == 63
+            assert read(link, "CAM_EV", system=77).param_value == -4
+            assert read(link, "CAM_CONTRAST", system=77).param_value == 67
             assert read(link, "MAV_POS_TARGET", system=77).param_value == 0
             heartbeat(link, 42)
             drain(link)
@@ -431,9 +431,9 @@ def main():
                 configured_values[message.param_id] = message.param_value
             assert set(configured_values) == EXPECTED
             drain(link)
-            link.mav.param_set_send(81, 100, b"IMG_BRIGHTNESS", 90, M.MAV_PARAM_TYPE_REAL32)
+            link.mav.param_set_send(81, 100, b"CAM_BRIGHTNESS", 90, M.MAV_PARAM_TYPE_REAL32)
             assert link.recv_match(type="PARAM_VALUE", blocking=True, timeout=.3) is None
-            assert read(link, "IMG_BRIGHTNESS", system=81, component=105).param_value == 63
+            assert read(link, "CAM_BRIGHTNESS", system=81, component=105).param_value == 63
             print("Camera component 105: persistence, heartbeat, TCP/UDP parameters and old-address rejection passed")
             print(f"{args.backend} SITL MAVLink parameters passed: TCP/UDP, addressing, validation, persistence, fixed/auto ID")
         finally:

@@ -728,7 +728,8 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `TRACK_METHOD` | `mavlink.tracking_method` | 0 angle, 1 rate (default) |
 | `LOG_DISARMED` | `logging.disarmed` | 0 log while armed, 1 also log while disarmed |
 | `LIDAR_ENABLE` | `lidar.enable` | MT11 laser rangefinder: 0 disabled, 1 enabled, 2 when armed (default). The laser is commanded at startup and when the setting or the wanted state changes. A later laser command from a SIYI client cancels any remaining retries. When Armed uses the same arming state as recording while armed. The camera must share the vehicle's system ID and receive heartbeats from component 1. The laser starts off and turns off again after five seconds without a matching heartbeat, so a system that gives the camera no MAVLink arming state needs 1. |
-| `PHOTO_SCOPE` | `capture.photo_scope` | 0 thermal, 1 all lenses |
+| `CAM_PHOTOSCOPE` | `capture.photo_scope` | 0 thermal, 1 all lenses |
+| `CAM_PHOTOSIZE` | `capture.resolution` | RPi/CADDX: 0 video resolution (default), 1 2028x1520, 2 4056x3040; larger sizes briefly pause video |
 | `MOUNT_ORIENT` | `mount.orientation` | 0 auto, 1 upright, 2 inverted |
 | `UART_PROTOCOL` | `uart.protocol` | 0 none, 1 SIYI, 2 MAVLink |
 | `THERMAL_PALETTE` | `thermal.palette` | 0 white hot, 2 sepia, 3 ironbow, 4 rainbow, 5 night, 6 aurora, 7 red hot, 8 jungle, 9 medical, 10 black hot, 11 glory hot |
@@ -740,14 +741,14 @@ through the web UI/INI. The additional proxy parameters are listed in
 | `VIDEO_MAIN_CODEC` | `stream.main.codec` | 0 H.264, 1 H.265 |
 | `VIDEO_SUB_RES` | `stream.sub.resolution` | 0 720p, 1 1080p, 2 2160p, 3 1440p; target availability below |
 | `VIDEO_SUB_CODEC` | `stream.sub.codec` | 0 H.264, 1 H.265 |
-| `IMG_BRIGHTNESS` | `image.brightness` | 0–100 |
-| `IMG_SATURATION` | `image.saturation` | 0–100 |
-| `IMG_CONTRAST` | `image.contrast` | 0–100 |
-| `IMG_EXPOSURE` | `image.exposure_compensation` | −10 to 10, in tenths of an EV |
-| `IMG_ISO` | `image.iso` | 0 auto, 1 ISO 100, 2 ISO 200, 3 ISO 400, 4 ISO 800, 5 ISO 1600, 6 ISO 3200 |
-| `IMG_SHUTTER` | `image.shutter` | 0 auto; 1–8: 1/30, 1/50, 1/100, 1/250, 1/500, 1/750, 1/1000, 1/2000 s |
-| `IMG_METERING` | `image.metering` | 0 average, 1 center, 2 spot |
-| `IMG_WHITE_BAL` | `image.white_balance` | 0 auto, 1 daylight, 2 cloudy, 3 fluorescent, 4 incandescent |
+| `CAM_BRIGHTNESS` | `image.brightness` | 0–100 |
+| `CAM_SATURATION` | `image.saturation` | 0–100 |
+| `CAM_CONTRAST` | `image.contrast` | 0–100 |
+| `CAM_EV` | `image.exposure_compensation` | −10 to 10, in tenths of an EV |
+| `CAM_ISO` | `image.iso` | 0 auto, 1 ISO 100, 2 ISO 200, 3 ISO 400, 4 ISO 800, 5 ISO 1600, 6 ISO 3200 |
+| `CAM_SHUTTERSPD` | `image.shutter` | 0 auto; 1–8: 1/30, 1/50, 1/100, 1/250, 1/500, 1/750, 1/1000, 1/2000 s |
+| `CAM_METERING` | `image.metering` | 0 average, 1 center, 2 spot |
+| `CAM_WBMODE` | `image.white_balance` | 0 auto, 1 daylight, 2 cloudy, 3 fluorescent, 4 incandescent |
 | `CAL_x_ROLL`, `CAL_x_TILT`, `CAL_x_PAN` | `calibration.<lens>_roll`, `_tilt`, `_pan` | −1000…1000 centidegrees, default 0 |
 | `CAL_x_FOCAL` | `calibration.<lens>_focal` | 9000…11000, default 10000 (unit focal scale) |
 | `CAL_x_ID` | `calibration.<lens>_id` | 0…2147483647, default 0 (none or hand edited); MAVLink changes to trim or focal clear the ID, including parameter-file restores. The web form clears it with JavaScript. Submitting without JavaScript preserves the submitted ID |
@@ -794,9 +795,9 @@ mavproxy.py --master=tcp:127.0.0.1:16001 --target-system=42 --target-component=1
 ```text
 set param_ftp 0
 param fetch
-param fetch IMG_BRIGHTNESS
-param set IMG_BRIGHTNESS 63
-param fetch IMG_BRIGHTNESS
+param fetch CAM_BRIGHTNESS
+param set CAM_BRIGHTNESS 63
+param fetch CAM_BRIGHTNESS
 ```
 
 `param fetch NAME` performs a wire read; `param show NAME` displays MAVProxy's

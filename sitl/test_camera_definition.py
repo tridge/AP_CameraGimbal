@@ -153,10 +153,10 @@ def protocol_checks(link, definition, target):
     write(link, definition, 'REC_AUTOSTART', 1, M.PARAM_ACK_VALUE_UNSUPPORTED, M.MAV_PARAM_EXT_TYPE_REAL32)
     assert read(link, 'REC_AUTOSTART') == 2
     write(link, definition, 'REC_AUTOSTART', 0)
-    if 'IMG_EXPOSURE' in definition.parameters:
-        write(link, definition, 'IMG_EXPOSURE', -4)
-        assert read(link, 'IMG_EXPOSURE') == -4
-        write(link, definition, 'IMG_BRIGHTNESS', 101, M.PARAM_ACK_VALUE_UNSUPPORTED)
+    if 'CAM_EV' in definition.parameters:
+        write(link, definition, 'CAM_EV', -4)
+        assert read(link, 'CAM_EV') == -4
+        write(link, definition, 'CAM_BRIGHTNESS', 101, M.PARAM_ACK_VALUE_UNSUPPORTED)
     if 'CAM_ZOOM' in definition.parameters:
         zoom = definition.parameters['CAM_ZOOM']
         assert (zoom.minimum, zoom.maximum, zoom.step) == (1, 10 if target == 'mt11' else 6, 0.1)

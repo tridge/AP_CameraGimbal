@@ -17,7 +17,7 @@ rate (default 30, the most the encoder handles at 1080p; 5 to 30) are
 parameters `VIDEO_MAIN_KBPS` and `VIDEO_MAIN_FPS`, and on the web Parameters
 page.
 The bitrate applies immediately; the frame rate applies after the camera app
-is restarted. The `IMG_*` camera parameters (brightness,
+is restarted. The `CAM_*` image parameters (brightness,
 contrast, saturation, exposure compensation, ISO, shutter, metering and white
 balance) can be changed from the GCS while streaming.
 
@@ -27,7 +27,7 @@ controlled over a UART; see [Gimbal](#gimbal).
 Photos are taken from the GCS (including interval capture) or the web
 Photos page and saved as JPEGs with GPS metadata under
 `/var/lib/ap_cameragimbal/capture`. Their size is set by `[capture]
-resolution` (MAVLink parameter `PHOTO_RES`, also on the web Parameters page):
+resolution` (MAVLink parameter `CAM_PHOTOSIZE`, also on the web Parameters page):
 
 | Setting | Photo | Video during the photo |
 |---|---|---|

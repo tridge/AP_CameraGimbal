@@ -2674,7 +2674,7 @@ static bool live_config_parameter(size_t index)
 {
 #ifdef CAMERA_APP_ZT30_DEV
     const char *name=ca_config_param_name(index);
-    return name && (!strncmp(name,"IMG_",4) || !strcmp(name,"PHOTO_SCOPE") ||
+    return name && (!strncmp(name,"CAM_",4) ||
                     !strcmp(name,"RAW_STREAM_FPS") || !strcmp(name,"RAW_RECORD_FPS") ||
                     !strcmp(name,"LOG_DISARMED") || !strcmp(name,"REC_AUTOSTART") ||
                     !strncmp(name,"CAL_",4) || !strncmp(name,"SURV_",5) || !strcmp(name,"OSD_CROSS") || !strcmp(name,"OSD_RECORD") ||
@@ -2689,7 +2689,7 @@ static bool live_config_parameter(size_t index)
     if (strcmp(name, "VIDEO_META_FMT") == 0) return false;
     // Sensor mounting is applied at capture startup, so it needs a restart.
     if (strcmp(name, "MOUNT_ORIENT") == 0) return false;
-    if (strcmp(name, "PHOTO_SCOPE") == 0) return true;
+    if (strcmp(name, "CAM_PHOTOSCOPE") == 0) return true;
     if (strcmp(name, "THERMAL_PALETTE") == 0) return APCAM_HAVE_THERMAL;
     if (strcmp(name, "THERMAL_GAIN") == 0) return APCAM_HAVE_THERMAL_GAIN;
     int camera_index = ca_camera_param_find(name);

@@ -262,21 +262,21 @@ def integration(backend):
                 sample_until = time.monotonic() + 2
                 while time.monotonic() < sample_until:
                     viewer.frame()
-                if 'IMG_BRIGHTNESS' in definition.parameters:
+                if 'CAM_BRIGHTNESS' in definition.parameters:
                     for name, value, check in (
-                        ('IMG_BRIGHTNESS', 80, lambda im: im.mean() > baseline.mean() + 60),
-                        ('IMG_SATURATION', 0, lambda im: np.abs(im[:, :, 0].astype(float) - im[:, :, 2]).mean() < 2),
-                        ('IMG_CONTRAST', 0, lambda im: im.std() < 2),
-                        ('IMG_EXPOSURE', 3, lambda im: im.mean() > baseline.mean() * 1.7),
-                        ('IMG_ISO', 2, lambda im: im.mean() > baseline.mean() * 1.7),
-                        ('IMG_SHUTTER', 8, lambda im: im.mean() < baseline.mean() * .15),
-                        ('IMG_METERING', 2, lambda im: im.mean() > baseline.mean() * 1.4),
-                        ('IMG_WHITE_BAL', 2, lambda im: im[:, :, 0].mean() > baseline[:, :, 0].mean() * 1.08),
+                        ('CAM_BRIGHTNESS', 80, lambda im: im.mean() > baseline.mean() + 60),
+                        ('CAM_SATURATION', 0, lambda im: np.abs(im[:, :, 0].astype(float) - im[:, :, 2]).mean() < 2),
+                        ('CAM_CONTRAST', 0, lambda im: im.std() < 2),
+                        ('CAM_EV', 3, lambda im: im.mean() > baseline.mean() * 1.7),
+                        ('CAM_ISO', 2, lambda im: im.mean() > baseline.mean() * 1.7),
+                        ('CAM_SHUTTERSPD', 8, lambda im: im.mean() < baseline.mean() * .15),
+                        ('CAM_METERING', 2, lambda im: im.mean() > baseline.mean() * 1.4),
+                        ('CAM_WBMODE', 2, lambda im: im[:, :, 0].mean() > baseline[:, :, 0].mean() * 1.08),
                     ):
                         write(link, definition, name, value)
                         changed = viewer.frame()
                         assert check(changed), (name, baseline.mean(), changed.mean(), changed.std())
-                        write(link, definition, name, 50 if name in ('IMG_BRIGHTNESS', 'IMG_SATURATION', 'IMG_CONTRAST') else 0)
+                        write(link, definition, name, 50 if name in ('CAM_BRIGHTNESS', 'CAM_SATURATION', 'CAM_CONTRAST') else 0)
                         restored = viewer.frame()
                         assert np.abs(restored.astype(float) - baseline).mean() < 3, name
                         print(f'PASS {backend} PARAM_EXT {name} changes live pixels and restores them', flush=True)
@@ -328,11 +328,11 @@ def integration(backend):
                     assert cv2.Laplacian(focused, cv2.CV_32F).var() > cv2.Laplacian(blurred, cv2.CV_32F).var() * 2
                     print('PASS manual defocus and camera.xml autofocus restore sharp video', flush=True)
                 if backend != 'z1mini':
-                    if 'IMG_BRIGHTNESS' in definition.parameters:
-                        write(link, definition, 'IMG_BRIGHTNESS', 80)
+                    if 'CAM_BRIGHTNESS' in definition.parameters:
+                        write(link, definition, 'CAM_BRIGHTNESS', 80)
                     for scope in ((0, 1) if backend == 'mt11' else (1,)):
-                        if 'PHOTO_SCOPE' in definition.parameters:
-                            write(link, definition, 'PHOTO_SCOPE', scope)
+                        if 'CAM_PHOTOSCOPE' in definition.parameters:
+                            write(link, definition, 'CAM_PHOTOSCOPE', scope)
                         before = set((root / 'capture').rglob('*.jpg'))
                         link.mav.command_long_send(42, 100, M.MAV_CMD_IMAGE_START_CAPTURE, 0, 0, 0, 1, 0, 0, 0, 0)
                         ack = receive(link, 'COMMAND_ACK', lambda m: m.command == M.MAV_CMD_IMAGE_START_CAPTURE)
@@ -344,10 +344,10 @@ def integration(backend):
                             assert b'Exif\0\0' in jpeg and b'<x:xmpmeta' in jpeg
                             photo = cv2.imread(str(path))
                             assert photo is not None
-                            if '_C.jpg' in path.name and 'IMG_BRIGHTNESS' in definition.parameters:
+                            if '_C.jpg' in path.name and 'CAM_BRIGHTNESS' in definition.parameters:
                                 assert photo.mean() > baseline.mean() + 60
                     print('PASS still capture scope and processed JPEG pixels', flush=True)
-                if 'IMG_BRIGHTNESS' in definition.parameters:
+                if 'CAM_BRIGHTNESS' in definition.parameters:
                     write(link, definition, 'REC_AUTOSTART', 1)
                     viewer.frame()
                     # Issue #8: still capture must not stop or reject an active
@@ -371,7 +371,7 @@ def integration(backend):
                     status = receive(link, 'CAMERA_CAPTURE_STATUS')
                     assert status.video_status == 1, status
                     print('PASS interval photos while video remains recording (issue #8)', flush=True)
-                    write(link, definition, 'IMG_BRIGHTNESS', 20)
+                    write(link, definition, 'CAM_BRIGHTNESS', 20)
                     viewer.frame()
                     write(link, definition, 'REC_AUTOSTART', 0)
                     recording = next((root / 'record').glob('SITL_0_*.mp4'))

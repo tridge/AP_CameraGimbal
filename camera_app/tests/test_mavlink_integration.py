@@ -800,10 +800,10 @@ def transport_smoke(connection):
     connection.mav.param_request_read_send(1, CAMERA_COMPONENT, b"VIDEO_MAIN_CODEC", -1)
     value = connection.recv_match(type="PARAM_VALUE", blocking=True, timeout=2)
     assert value is not None and value.param_id == "VIDEO_MAIN_CODEC"
-    connection.mav.param_set_send(1, CAMERA_COMPONENT, b"IMG_BRIGHTNESS", 61,
+    connection.mav.param_set_send(1, CAMERA_COMPONENT, b"CAM_BRIGHTNESS", 61,
                                   mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
     value = connection.recv_match(type="PARAM_VALUE", blocking=True, timeout=2)
-    assert value is not None and value.param_id == "IMG_BRIGHTNESS" and value.param_value == 61
+    assert value is not None and value.param_id == "CAM_BRIGHTNESS" and value.param_value == 61
 
 
 def main():

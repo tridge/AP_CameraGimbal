@@ -133,10 +133,10 @@ def main():
                             result=M.MAV_RESULT_TEMPORARILY_REJECTED)
                     ipc.sendto(struct.pack('=II16sfi', 0x4d434131, 3, token, 0, 0), ('127.0.0.1', manual))
                     assert struct.unpack('=II16sfi', ipc.recv(1024))[-1] == 0
-                parameter('IMG_BRIGHTNESS', 63, connection=udp)
-                parameter('IMG_BRIGHTNESS', 1000, result=M.PARAM_ACK_FAILED)
+                parameter('CAM_BRIGHTNESS', 63, connection=udp)
+                parameter('CAM_BRIGHTNESS', 1000, result=M.PARAM_ACK_FAILED)
                 parameter('UNKNOWN', 2, result=M.PARAM_ACK_VALUE_UNSUPPORTED)
-                parameter('IMG_BRIGHTNESS', 64, target=101, result=255)
+                parameter('CAM_BRIGHTNESS', 64, target=101, result=255)
                 parameter('CAM_ZOOM', 2.5, ext=True)
                 parameter('CAM_SOURCE', 1, ext=True, raw=struct.pack('<i', 1), ptype=M.MAV_PARAM_EXT_TYPE_INT32)
                 parameter('CAM_ZOOM', 1000, ext=True, result=M.PARAM_ACK_VALUE_UNSUPPORTED)

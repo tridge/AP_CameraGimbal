@@ -345,7 +345,7 @@ int main(int argc, char **argv)
     assert(ca_config_param_save(&config, path,
         (size_t)ca_config_param_find("MAV_UDP_PORT"), 54321) == 0);
     assert(ca_config_param_save(&config, path,
-        (size_t)ca_config_param_find("IMG_EXPOSURE"), -6) == 0);
+        (size_t)ca_config_param_find("CAM_EV"), -6) == 0);
     assert(ca_config_load(&config, path, error, sizeof(error)) == 0);
     assert(config.mavlink_udp_port == 54321U && config.exposure_compensation == -6);
     assert(config.mavlink_system_id == 77U && config.mavlink_tcp_port == 12345U);
