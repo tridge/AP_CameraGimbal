@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix='z1mini-upgrade-test-') as directory:
     exchange_failure = root / 'disable-atomic-exchange'
     subprocess.run(['c++', '-std=gnu++17', '-Wno-missing-field-initializers', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                     '-Wno-address-of-packed-member', '-DAPCAM_TARGET=APCAM_TARGET_Z1_MINI',
-                    '-DGCU_PACKAGE_MAX_EXTRACTED=4096',
+                    '-DGCU_PACKAGE_MAX_EXTRACTED=8192',
                     '-DMT11_WEB_TEST', '-DMT11_WEB_SITL', f'-I{MAVLINK}',
                     *[f'-D{name}="{path}"' for name, path in paths.items()],
                     str(WEB / 'mt11-web.cpp'), '-o', str(binary), '-lm'], check=True)
