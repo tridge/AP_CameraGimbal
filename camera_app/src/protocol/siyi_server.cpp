@@ -593,6 +593,11 @@ static int process_stream(struct ca_siyi_server *server, uint8_t *input,
             memmove(input, input + 1U, --*input_length);
             continue;
         }
+        if (!route_valid(server, route)) {
+            // a failed reply closed the route and reset its input
+            errno = ECONNRESET;
+            return -1;
+        }
         memmove(input, input + total, *input_length - total);
         *input_length -= total;
     }
