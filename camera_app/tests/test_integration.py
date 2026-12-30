@@ -520,6 +520,29 @@ def main():
             os.write(master, joints)
             assert not stream1.buffer and not stream2.buffer
             assert not select.select([tcp1, tcp2], [], [], 0.1)[0]
+            # Only the UDP socket renewing the lease should keep receiving.
+            def subscribe(sock, rate):
+                sock.send(siyi(1, 58, 0x25, bytes([3, rate])))
+                assert sock.recv(2048)[7] == 0x25
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as idle, \
+                    socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as active:
+                for sock in (idle, active):
+                    sock.settimeout(1)
+                    sock.connect(("127.0.0.1", port))
+                    subscribe(sock, 6)
+                os.write(master, joints)
+                assert idle.recv(2048) == active.recv(2048) == sample
+                time.sleep(1.75)
+                subscribe(active, 6)
+                time.sleep(1.75)
+                os.write(master, joints)
+                assert active.recv(2048) == sample
+                assert not select.select([idle], [], [], 0.1)[0]
+                subscribe(active, 0)
+                os.write(master, joints)
+                assert not select.select([idle, active], [], [], 0.1)[0]
+
             # fast client reads do not hide a stopped stream; a check runs every 2s
             requests = 0
             deadline = time.monotonic() + 4.2
@@ -540,11 +563,13 @@ def main():
                 lost.sendall(siyi(1, 56, 0x16))
                 assert SiyiStream(lost).recv()[7] == 0x16
                 process.send_signal(signal.SIGSTOP)
-                os.waitpid(process.pid, os.WUNTRACED)
-                lost.sendall(request)
-                lost.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                lost.close()
-                process.send_signal(signal.SIGCONT)
+                try:
+                    os.waitpid(process.pid, os.WUNTRACED)
+                    lost.sendall(request)
+                    lost.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    lost.close()
+                finally:
+                    process.send_signal(signal.SIGCONT)
                 tcp1.sendall(siyi(1, 57, 0x16))
                 assert stream1.recv()[7] == 0x16
             tcp1.close()
