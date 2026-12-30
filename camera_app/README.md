@@ -940,7 +940,11 @@ The camera app keeps the `0x25 03` encoder stream running at 50 Hz and logs
 each `0x26` sample as `GENC`. Those frames only reach clients with a pending
 `0x26` read or their own encoder stream request. The camera app answers a
 client's `0x25 03` request itself and shares its 50 Hz stream with that client
-whatever rate was asked for, until the client stops it. While it runs the gimbal
+whatever rate was asked for. A UDP subscription expires after 3 seconds.
+Even a receive-only client should repeat the same nonzero `0x25 03` request
+once per second from the same UDP socket. A zero rate stops the subscription
+immediately. TCP and UART subscriptions last until stopped or disconnected.
+While the stream runs the gimbal
 controller can ignore requests for the `0x25 01` attitude stream, so clients
 should poll `0x0D` instead. The MT11 MAVProxy profile
 leaves the other continuous streams and range, threshold and voltage polling

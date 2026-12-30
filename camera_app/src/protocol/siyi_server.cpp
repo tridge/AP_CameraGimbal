@@ -30,6 +30,7 @@
 #define CA_SIYI_OUTPUT_BUFFER (CA_SIYI_MAX_PACKET * 4U)
 #define CA_SIYI_PENDING 64U
 #define CA_SIYI_PENDING_MS 2000U
+#define CA_ENCODER_UDP_LEASE_MS 3000U
 #define CA_BIND_RETRY_ATTEMPTS 50U
 #define CA_BIND_RETRY_DELAY_US 100000U
 #define CA_EVENT_UDP UINT64_C(1)
@@ -50,6 +51,7 @@ struct route {
     socklen_t address_length;
     unsigned slot;
     uint32_t generation;
+    uint64_t expires_ms; // only UDP encoder subscriptions have a lease
 };
 
 struct tcp_client {
@@ -152,7 +154,9 @@ static int bind_socket(int type, unsigned port, const char *name)
 static bool route_valid(const struct ca_siyi_server *server,
                         const struct route *route)
 {
-    if (route->kind == ROUTE_UDP) return server->udp_fd >= 0;
+    if (route->kind == ROUTE_UDP) {
+        return server->udp_fd >= 0 && (!route->expires_ms || monotonic_ms() < route->expires_ms);
+    }
     if (route->kind == ROUTE_UART) return server->uart_fd >= 0;
     if (route->kind != ROUTE_TCP || route->slot >= CA_SIYI_TCP_CLIENTS) {
         return false;
@@ -365,7 +369,8 @@ static void set_stream(ca_siyi_server *server, struct route *streams, unsigned &
     unsigned slot = next;
     for (unsigned i = 0; i < CA_SIYI_PENDING; i++) {
         if (same_route(streams[i], route)) {
-            if (!enable) streams[i] = {};
+            if (enable) streams[i] = route; // renew an existing subscription
+            else streams[i] = {};
             return;
         }
         if (!route_valid(server, &streams[i])) slot = i;
@@ -577,7 +582,9 @@ static int dispatch_packet(struct ca_siyi_server *server,
     }
 #endif
     if (shared_encoders && result == 0 && parsed.opcode == 0x25U && parsed.payload_length == 2U && parsed.payload[0] == 3U) {
-        set_stream(server, server->encoder_stream, server->next_encoder_slot, *route, parsed.payload[1] != 0U);
+        auto subscriber = *route;
+        if (subscriber.kind == ROUTE_UDP) subscriber.expires_ms = monotonic_ms() + CA_ENCODER_UDP_LEASE_MS;
+        set_stream(server, server->encoder_stream, server->next_encoder_slot, subscriber, parsed.payload[1] != 0U);
     }
     if (!emitted && result == 0) add_pending(server, parsed, route);
     return result;
