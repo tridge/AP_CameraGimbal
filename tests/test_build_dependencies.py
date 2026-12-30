@@ -291,9 +291,11 @@ os.execv({shutil.which('git')!r}, ['git'] + args)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.attempts.read_text(), '2')
         self.assertFalse(list((self.root / 'deps').glob('.ss928-mpp.*')))
+        self.assertEqual(self.git('remote'), 'origin\n')
+        self.assertNotIn('remote.origin.promisor', self.git('config', '--local', '--list'))
         self.bootstrap()  # The completed checkout is reusable at its pinned revision.
 
-    def test_checkout_blob_fetch_failure_is_retried(self):
+    def test_checkout_failure_is_retried(self):
         result = self.run_download(self.download_with_failures('checkout', 1))
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.attempts.read_text(), '2')

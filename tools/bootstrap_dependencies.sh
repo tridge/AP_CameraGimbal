@@ -29,8 +29,8 @@ elif [ -e "$mpp_root" ]; then
     echo "Refusing non-Git SS928 MPP path: $mpp_root" >&2
     exit 1
 else
-    # Gitee occasionally resets or stalls connections. A partial clone may
-    # also fetch blobs during checkout, so retry both operations together.
+    # Gitee sometimes resets the promisor fetch during a partial checkout.
+    # Fetch the blobs with the clone so checkout needs no second connection.
     # Publish only a complete pinned checkout; failed attempts must not leave
     # a .git directory which a later invocation mistakes for a usable cache.
     temporary=$(mktemp -d "$destination/.ss928-mpp.XXXXXX")
@@ -39,9 +39,8 @@ else
     attempt=1
     while :; do
         if git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=60 \
-            clone --filter=blob:none --no-checkout "$mpp_url" "$temporary/checkout" &&
-            git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=60 \
-                -C "$temporary/checkout" checkout --detach "$mpp_commit"; then
+            clone --no-checkout "$mpp_url" "$temporary/checkout" &&
+            git -C "$temporary/checkout" checkout --detach "$mpp_commit"; then
             break
         fi
         rm -rf "$temporary/checkout"
