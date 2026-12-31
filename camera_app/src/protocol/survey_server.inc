@@ -31,9 +31,20 @@ struct survey_runtime {
     const char *state="idle";
 };
 
+// Calibrated field of view of a survey lens: the grid lens sets spacing, the
+// still lens sets footprints and saved results.
+static ca_optics survey_optics(ca_mavlink_server *s,unsigned lens)
+{
+    return ca_optics_from_pose(ca_survey_cal_lens(lens),ca_media_survey_hfov(s->media,lens),ca_metadata{});
+}
+
+// Check grid geometry before advertising Survey or displacing an existing ROI.
+// Once a leg is running, temporary loss of grid feedback is handled separately.
 static bool survey_ready(ca_mavlink_server *s)
 {
-    return ca_media_survey_available(s->media,ca_survey_photo_lens(s->settings.survey));
+    const auto &cfg=s->settings.survey;
+    return ca_media_survey_available(s->media,ca_survey_photo_lens(cfg)) &&
+           ca_survey_valid_hfov(survey_optics(s,cfg.lens).hfov_deg);
 }
 
 static bool survey_running(const ca_mavlink_server *s)
@@ -114,7 +125,7 @@ static uint8_t set_camera_mode(ca_mavlink_server *s, unsigned mode)
             v.paused=false; v.owned=false; v.grid_valid=false; v.target_valid=false;
             v.fov_warned=false; v.grid_hfov=0;
             v.claim_ms=0; v.manager_ms=0; v.straight_ms=0; v.rejected_ms=0; ++v.generation;
-            v.remaining=-1; v.interval_ms=0; v.state="waiting for gimbal ownership";
+            v.remaining=-1; v.interval_ms=0; v.next_image_ms=0; v.state="waiting for gimbal ownership";
             s->captures_remaining=0; s->capture_interval_s=0;
         }
     } else survey_pause(s,"survey stopped");
@@ -206,13 +217,6 @@ static void survey_request_mission_item(ca_mavlink_server *s,uint64_t now)
     mavlink_msg_mission_request_int_encode_status(s->system_id,s->camera_component_id,&s->encode_status,&m,&r);
     send_message(s,&s->flight_controller_route,&m);
     v.mission_request_ms=now;
-}
-
-// Calibrated field of view of a survey lens: the grid lens sets spacing, the
-// still lens sets footprints and saved results.
-static ca_optics survey_optics(ca_mavlink_server *s,unsigned lens)
-{
-    return ca_optics_from_pose(ca_survey_cal_lens(lens),ca_media_survey_hfov(s->media,lens),ca_metadata{});
 }
 
 static void survey_capture_notice(ca_mavlink_server *s,const ca_survey_result &r)
@@ -310,7 +314,7 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
     if(v.owned && now-v.manager_ms>3000) { survey_pause(s,"survey paused: ownership timeout"); return; }
     const auto &cfg=s->settings.survey;
     const unsigned photo=ca_survey_photo_lens(cfg);
-    if(!survey_ready(s)) {
+    if(!ca_media_survey_available(s->media,photo)) {
         // Thermal readiness can lapse between frames during a stream stall.
         if(photo==0) {
             if(v.owned || v.claim_ms) survey_release(s);
@@ -408,7 +412,8 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         v.grid_hfov=grid.hfov_deg; v.grid_aspect=aspect;
         v.grid_navigation=navigation;
         ++v.leg; v.grid_valid=true; v.cycle=0; v.slot=0;
-        v.burst=0; v.steady_ms=0; v.next_image_ms=0;
+        // A new leg or recovered stream must still honour IMAGE_START_CAPTURE.
+        v.burst=0; v.steady_ms=0;
         // The sweep budgets assume the gimbal starts at the last view. Allow
         // for a longer first slew, e.g. from facing forward to a rear view.
         v.lead_ms=uint64_t(v.grid.start_delay(yaw+a.yaw_rad,a.pitch_rad)*1000);

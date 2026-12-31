@@ -6,7 +6,15 @@
 static bool photo_ready=false;
 static mavlink_message_t reply{};
 bool ca_media_photo_available(const ca_media*) { return photo_ready; }
-bool ca_media_survey_available(ca_media*,unsigned) { return false; }
+static float thermal_hfov;
+static unsigned tracking_stops;
+void ca_media_tracking_stop(ca_media*,ca_tracking_owner) { ++tracking_stops; }
+int ca_backend_set_gimbal_rates(ca_backend*,float,float) { return 0; }
+void ca_media_survey_cancel(ca_media*) {}
+bool ca_media_recording(const ca_media*) { return false; }
+void ca_binlog_message(const char*) {}
+bool ca_media_survey_available(ca_media*,unsigned lens) { return lens==1 && photo_ready; }
+float ca_media_survey_hfov(const ca_media*,unsigned lens) { return lens==0 ? thermal_hfov : 60; }
 bool ca_media_tracking_available(ca_media*) { return false; }
 bool ca_backend_has_gimbal(const ca_backend*) { return false; }
 void ca_support_mavlink_send(ca_support_mavlink*,const mavlink_message_t *message) { reply=*message; }
@@ -103,6 +111,30 @@ int main() {
             assert(info.resolution_v==(scope==CA_PHOTO_SCOPE_THERMAL?512:2160));
         }
     }
+    // A working wide camera alone cannot provide a thermal survey grid.
+    server.settings.survey.lens=0;
+    server.settings.survey.photo=1;
+    auto offers_survey=[&]() {
+        send_camera_information(&server,&destination);
+        mavlink_camera_information_t info{};
+        mavlink_msg_camera_information_decode(&reply,&info);
+        return (info.flags & CAMERA_CAP_FLAGS_HAS_IMAGE_SURVEY_MODE)!=0;
+    };
+    survey_runtime survey{};
+    server.survey=&survey;
+    server.settings.position_targeting=true;
+    server.target_location_active=true;
+    photo_ready=true;
+    assert(!offers_survey());
+    assert(set_camera_mode(&server,CAMERA_MODE_IMAGE_SURVEY)==MAV_RESULT_UNSUPPORTED);
+    assert(server.target_location_active && !tracking_stops);
+    thermal_hfov=24.2f;
+    assert(offers_survey());
+    assert(set_camera_mode(&server,CAMERA_MODE_IMAGE_SURVEY)==MAV_RESULT_ACCEPTED);
+    assert(!server.target_location_active && tracking_stops==1);
+    photo_ready=false;
+    assert(!offers_survey());
+
     // A configured URI replaces the built one on every route; blank keeps it.
     auto stream=[&](unsigned id) {
         send_stream_information(&server,&destination,id);
