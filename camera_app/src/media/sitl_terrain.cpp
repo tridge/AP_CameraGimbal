@@ -22,12 +22,12 @@
 extern char **environ;
 struct ca_sitl_terrain { int fd; pid_t pid; bool reports_pose; unsigned width[CA_SITL_STREAMS], height[CA_SITL_STREAMS]; };
 
-static int transfer(int fd, void *buffer, size_t length, bool writing)
+static int transfer(int fd, void *buffer, size_t length, bool writing, int timeout_ms = 10000)
 {
     uint8_t *p = (uint8_t*)(buffer);
     while (length) {
         struct pollfd f = {.fd = fd, .events = (short int)(writing ? POLLOUT : POLLIN)};
-        int ready = poll(&f, 1, 10000);
+        int ready = poll(&f, 1, timeout_ms);
         if (ready < 0 && errno == EINTR) continue;
         if (ready <= 0) { if (!ready) errno = ETIMEDOUT; return -1; }
         ssize_t n = writing ? send(fd, p, length, MSG_NOSIGNAL) : recv(fd, p, length, 0);
@@ -111,8 +111,10 @@ int ca_sitl_terrain_open(struct ca_sitl_terrain **out, const char *script,
         ca_sitl_terrain_close(t); errno = EPROTO; return -1;
     }
 #endif
+    // Cold Python imports and headless VTK setup can exceed the normal
+    // frame timeout on CI. Leave time for the camera's 30 s ready check.
     char ready;
-    if (transfer(t->fd, &ready, 1, false) < 0 || (ready != 'R' && ready != 'P')) {
+    if (transfer(t->fd, &ready, 1, false, 25000) < 0 || (ready != 'R' && ready != 'P')) {
         int saved = errno ? errno : EPROTO;
         ca_sitl_terrain_close(t);
         errno = saved;
