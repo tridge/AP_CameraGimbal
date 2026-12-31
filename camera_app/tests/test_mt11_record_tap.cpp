@@ -253,7 +253,24 @@ int main()
     assert(!enabled[wide] && !depth[wide]);
     fail_enable = false;
 
+    // A failed stop must be retried even without a subsequent still.
+    assert(set_record_path_locked(&media, true) == TD_SUCCESS);
+    fail_disable = true;
+    assert(set_record_path_locked(&media, false) == TD_SUCCESS);
+    assert(enabled[wide] && media.record_tap_left_enabled);
+    fail_disable = false;
+    assert(set_record_path_locked(&media, false) == TD_SUCCESS);
+    assert(!enabled[wide] && !media.record_tap_left_enabled);
+
     // A failed encoder start must leave the open tap able to clean up.
+    open_tap();
+    fail_start = true;
+    assert(set_record_path_locked(&media, true) == TD_FAILURE);
+    assert(enabled[wide] && media.record_tap_enabled && !media.record_path_active);
+    fail_start = false;
+    record_tap_close_locked(&media, &tap);
+    assert(!enabled[wide] && !depth[wide]);
+
     open_tap();
     fail_start = fail_disable = true;
     assert(set_record_path_locked(&media, true) == TD_FAILURE);
