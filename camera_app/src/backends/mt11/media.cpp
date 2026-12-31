@@ -309,7 +309,11 @@ static td_s32 set_record_path_locked(struct APC_Media_MT11_State *media,
             media->venc_started[channel] = TD_FALSE;
         }
         if (enabled && !(wide && (media->record_tap_enabled || media->record_tap_left_enabled))) {
-            (void)ss_mpi_vpss_disable_chn(media->selected_group, CA_MT11_RECORD_CHN);
+            const td_s32 code = ss_mpi_vpss_disable_chn(media->selected_group, CA_MT11_RECORD_CHN);
+            if (code != TD_SUCCESS) {
+                if (wide) media->record_tap_left_enabled = true;
+                ca_log("record channel disable failed: 0x%x", (unsigned)code);
+            }
         }
     } else if (wide) {
         // Take ownership only after both encoders have started.
