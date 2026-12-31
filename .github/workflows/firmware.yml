@@ -93,8 +93,8 @@ jobs:
           python3 -m venv build/terrain-venv
           # jinja2 and jsonschema are for the Mbed TLS build (tools/build_mbedtls.sh) used by the upload code.
           build/terrain-venv/bin/pip install pymavlink numpy opencv-python-headless av pexpect defusedxml PyQt6 jinja2 jsonschema
-          # The live-control tests use MAVProxy's camera definition parser.
-          build/terrain-venv/bin/pip install --no-deps 'MAVProxy @ git+https://github.com/ArduPilot/MAVProxy.git@13b1fb1cf6f594a026349e369576a8d11ce1d5b4'
+          # Use MAVProxy's camera definition parser, survey coverage and thermal reader.
+          build/terrain-venv/bin/pip install --no-deps 'MAVProxy @ git+https://github.com/ArduPilot/MAVProxy.git@8fdbb386a7a8b4613f9a8fb6fa34de9c188f388b'
           echo "$PWD/build/terrain-venv/bin" >> "$GITHUB_PATH"
       - name: Fetch pinned build sources
         run: make dependencies
@@ -129,6 +129,10 @@ jobs:
         run: |
           make -C camera_app survey-test survey-lifecycle-test mt11-record-tap-test metadata-history-test terrain-test
           python3 sitl/test_survey_controls.py
+      - name: Test a thermal survey grid with wide stills
+        run: |
+          mavproxy=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+          python3 sitl/test_survey.py --mavproxy "$mavproxy" --lens thermal --photo wide
       - name: Test Rate defaults and minimum-speed tracking
         run: |
           make -C camera_app tests/test_gimbal_rate
