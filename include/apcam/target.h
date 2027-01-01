@@ -36,6 +36,11 @@
 #ifndef APCAM_GIMBAL_OPTIONAL
 #define APCAM_GIMBAL_OPTIONAL 0
 #endif
+/* Replacement gimbal MCU firmware may offer status and settings on the private
+ * link (gimbal_mcu_link.h). Stock firmware does not and keeps working. */
+#ifndef APCAM_HAVE_GIMBAL_MCU
+#define APCAM_HAVE_GIMBAL_MCU 0
+#endif
 /* Targets with selectable photo sizes (needing a sensor mode switch) set this
  * to 1 and define APCAM_PHOTO_{BINNED,FULL}_{WIDTH,HEIGHT,NAME}. */
 #ifndef APCAM_HAVE_PHOTO_RESOLUTION

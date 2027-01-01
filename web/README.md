@@ -299,6 +299,83 @@ without bound. ArduPilot camera app lines without the application's millisecond
 timestamp, such as SS928 SDK output, are timestamped by the collector. The web
 page displays the newest 256 KiB for the running app.
 
+## Gimbal controller status and settings (A8)
+
+The A8 pages show and set up replacement gimbal MCU firmware. Stock gimbal
+firmware does not report these values: the pages then say **Unavailable**, and
+video, photo, zoom and manual control work as before. The private link messages
+are defined in [`gimbal_mcu_link.h`](../include/apcam/gimbal_mcu_link.h).
+
+- **Status** shows both firmware versions, mode, control owner, measured pose,
+  health, faults and the age of the readings. Readings older than one second
+  are marked stale.
+- **Parameters** has *Gimbal controller settings*, with units and limits. A
+  saved value is read back from the gimbal before it is shown as saved.
+- **Live** shows the control owner. Manual control is refused while another
+  controller owns the gimbal, and ends if one takes over. It cannot take the
+  gimbal from the vehicle.
+
+Scripts use the same routes as the pages, with HTTP Basic authentication:
+
+| Request | Answer |
+| --- | --- |
+| `GET /gimbal/status.json` | All status fields, and the `csrf` token which every POST needs |
+| `GET /gimbal/parameters.json` | `available`, `error`, `message` (on error) and `parameters` |
+| `POST /gimbal/parameters` | Form fields `csrf`, `request`, `name`, `value`. Saves one setting |
+| `POST /live/control` | Form fields `csrf`, `action`, `lease`, `seq`, `value`. Send `Accept: application/json` for JSON |
+
+```sh
+camera=http://192.168.144.25; login=admin:ardupilot
+csrf=$(curl -su $login $camera/gimbal/status.json | jq -r .csrf)
+curl -su $login $camera/gimbal/parameters \
+  -d csrf=$csrf -d request=1001 -d name=yaw_rate_max -d value=30
+```
+
+Status fields:
+
+- `freshness` is `fresh`, `stale` or `unavailable`, for `gimbal_version`, `state`, `mode`,
+  `control_owner`, `health`, `faults`, `boot_id` and `uptime_ms`. `age_ms` is the age.
+  Stale readings keep their last value. Unavailable readings are `null`. Stock firmware can
+  still give a `gimbal_version`.
+- `pose` has its own `freshness` and `age_ms`, with `roll_deg`, `pitch_deg` and `yaw_deg`.
+- `state`: `boot`, `checks`, `ready`, `active`, `fault`, `update_pending`.
+  `mode`: `hold`, `angle`, `rate`, `recenter`. `health`: `unknown`, `ok`, `degraded`, `failed`.
+- `control_owner` is who the gimbal says is moving it: `none`, `camera`, `vehicle`, `web`,
+  `diagnostic`. `camera_control` is who holds control inside the camera: `none`, `web`, `survey`.
+- `camera_running`, `camera_version`, `camera_git_hash`.
+
+Saving a setting:
+
+- `request` is a number from 1 to 4294967295 chosen by the client, different for each change.
+  To retry, send the same number and value: a change already stored is not stored again.
+- Success is `{"ok":true,"request":…,"changed":…,"parameter":{…}}`. `changed` is false if the value
+  was already stored. `parameter` has `name`, `type`, `value`, `default`, `min`, `max`, `unit`
+  and `writable`, as read back from the gimbal.
+- Failure is `{"ok":false,"error":"…","message":"…"}`. `error` is one of `unavailable`, `stale`,
+  `camera_unavailable` (503), `no_answer` (504), `unknown_parameter` (404), `out_of_range`,
+  `invalid_value`, `invalid_request` (400), `read_only`, `busy`, `request_reused` (409),
+  `not_saved` (500), `csrf` (403). `message` is in the page language. After `no_answer` the change
+  may have been stored: retry with the same number, or read the setting. After every other error
+  except `camera_unavailable` and `not_saved` the stored value is unchanged.
+- Saving never arms or moves the gimbal.
+
+Moving the gimbal:
+
+1. `action=acquire` returns `lease`. Send it with every other action, and `action=renew` at least
+   every 5 seconds. Without it, control ends.
+2. `left`, `right`, `up`, `down` move for 180 ms at `value` (5 to 60) degrees per second. Repeat to
+   continue. `center` and `stop` need no value.
+3. Give each movement a higher `seq`, starting at 1 after `acquire`. Repeating a `seq` repeats the
+   answer, not the movement. A movement without `seq` has no such protection. A `stop` without
+   `seq` always stops.
+4. `action=release` stops and gives control back.
+
+JSON errors are `in_use`, `lease_lost`, `owned_elsewhere`, `not_active` (409), `stale`,
+`camera_unavailable` (503), `invalid_request`, `invalid_value` (400) and `camera_error` (500).
+
+`make -f tools/dev.mk gimbal-mcu-web-test` runs the same checks from a script and in a browser
+against the A8 SITL. It needs the Python `playwright` package and Chrome.
+
 ## SIYI A8 mini build
 
 The same source builds `a8-web` for the SIYI A8 mini with `make -C web
