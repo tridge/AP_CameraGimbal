@@ -1,4 +1,6 @@
 // Behaviour of the protocol layer against bytes from independent encoders.
+#include <initializer_list>
+
 #include "protocol_check.h"
 #include "protocol_vectors.h"
 
@@ -740,6 +742,7 @@ static void test_no_loader_entry()
     for (int camera = 0; camera < 2; camera++) {
         for (const auto &frame : loader) {
             Rig rig;
+            silence(rig);
             const Effect effect = effect_of(rig, frame.data, frame.size, camera != 0);
             CHECK(!effect.motion && effect.camera_size == 0 && effect.external_size == 0);
             camera ? rig.camera(V::rate_1_0_private) : rig.external(V::rate_1_0_sdk);
@@ -754,6 +757,7 @@ static void test_no_loader_entry()
     const uint8_t private_reply[] = {0x15, 0x17};
     unsigned wrong = 0;
     Rig rig;
+    silence(rig);
     for (unsigned source : {0x2CU, 0xD0U}) {
         for (unsigned group = 0; group < 256; group++) {
             for (unsigned command = 0; command < 256; command++) {
