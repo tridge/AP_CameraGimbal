@@ -71,6 +71,25 @@ Full demand remains available to brake a joint that moves faster than the speed 
 An optional start-up check limits demand after each arm until the joint follows a demand
 or holds its pose. Holding still is weak evidence, so the other checks stay on afterwards.
 
+What the stabiliser promises without the vehicle's attitude, and what it cannot do (simulated;
+"stock" is stock's law in the same run):
+
+| Run | Camera here | Stock |
+| --- | --- | --- |
+| 120 s turn at 17 degrees of bank | 0.9 degrees off, degraded after 2 s | 19 degrees off, reported good |
+| 90 s turn at 45 degrees of bank, 0.3 deg/s gyro bias | 27 degrees off, degraded, right 3 s later | 27 degrees off, 3.6 degrees 3 s later |
+| 10 s at 0.3 g along a line | 0.16 degrees off, 0.02 with the vehicle's attitude | 9.5 degrees off |
+| Power-up during 0.3 g | 17 degrees off, degraded until the force is 1 g | 17 degrees off, reported good |
+
+The second and fourth are physical limits. A bias that appears in the turn cannot be seen, and an
+accelerometer alone cannot tell acceleration from tilt. Send the vehicle's attitude to avoid both.
+A degraded horizon sets health `DEGRADED` in `6B/60` and `MAV_STATE_CRITICAL` in the heartbeat.
+
+`Profile::timing` decides what a late tick means, and a board's watchdogs should follow it.
+`BENCH`, the default, makes each one a fault. `FLIGHT` counts up to 5 ms, turns the drives off after
+a longer pause until ticks were good for 20 ms, and faults beyond 50 ms or when more than 100 ms were
+lost to pauses. Lost time is forgiven at 1 % of real time.
+
 Know the limits. The bounds in [test_protection.py](tests/test_protection.py) hold for the
 synthetic loads and gains, and count motion before inhibit only. A free joint coasts on.
 A reversed joint resting on its stop within the stall error trips only once it is asked to

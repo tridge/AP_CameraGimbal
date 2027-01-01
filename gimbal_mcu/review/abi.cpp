@@ -9,7 +9,7 @@ extern "C" {
 S *s_new(const uint16_t neutral[3], const float *k, const float *table, int entries, int inverted, unsigned seed, const double *gain, const double *joint) {
     S *s = new S; s->p.inverted = inverted; s->p.random.seed(seed); for (int i = 0; i < 3; i++) s->p.gain[i] = gain[i], s->p.joint[i] = joint[i];
     for (int i = 0; i < entries * 3; i++) s->table[i / 3][i % 3] = table[i];
-    Stabiliser_Config c{}; c.tick_hz = 4000; c.heading_settle_ms = 0;
+    Stabiliser_Config c{}; c.tick_hz = 4000; c.stock_heading = true;
     for (int i = 0; i < 3; i++) { c.neutral_count[i] = neutral[i]; }
     c.imu.accel_offset = {k[0], k[1], k[2]}; c.imu.accel_scale = {k[3], k[4], k[5]}; c.imu.gyro_alignment = gyro_alignment(k[6], k[7]); c.imu.gyro_offset = {k[8], k[9], k[10]};
     c.imu.gyro_offset_table = s->table; c.imu.gyro_offset_entries = uint8_t(entries);

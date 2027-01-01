@@ -53,7 +53,18 @@ int main(int n, char **v)
         check("an encoder stuck in a move is a fault", r.pointing.status().sensor_faults == 1U << unsigned(Sensor_Fault::ENCODER_STUCK), r.pointing.status().sensor_faults);
         check("before the joint has gone far, deg", most < 25 * D, most / D);
     }
-    if (want("held-encoder")) {  // pitch only. A held yaw joint is not watched: it may then turn slowly, at a few hundredths of a volt
+    if (want("held-yaw-encoder")) for (bool inv : {false, true}) for (double to : {-90., -30., 30., 90.}) for (double turn : {0., 15.}) {
+        // a hand holds yaw, its encoder fails, the hand lets go, and the vehicle turns or not
+        Rig r(inv); r.vehicle = [&](double t) { return Own::Vehicle{{0, 0, turn * D * std::fmax(t - 7, 0)}, {}}; };
+        r.fly(4); const double at = r.plant.joint[YAW]; r.tamper = [at](Rig &q) { q.plant.joint[YAW] = at; q.plant.rate[YAW] = 0; }; const Command c = order(Mode::ANGLE, 4, 0, 0, 0, to * D); r.fly(3, c);
+        check("a held yaw joint is no fault", r.out.degraded_axes == 1 << YAW && !r.pointing.status().sensor_faults, r.out.degraded_axes);
+        const uint16_t count = r.in.encoder.count[YAW]; const double from = r.plant.joint[YAW]; double most = 0, late = 0;
+        r.tamper = [&](Rig &q) { q.in.encoder.count[YAW] = count; };
+        r.fly(4, c, [&] { most = std::fmax(most, fabs(r.plant.joint[YAW] - from)); late = r.plant.heading(); });
+        const double then = late; r.fly(1, c); char n[100]; snprintf(n, 100, "yaw let go with a dead encoder, target %g, vehicle %g deg/s: travel deg", to, turn);
+        check(n, most < (turn ? 90 : 20) * D, most / D); check("and the camera rests, deg/s", fabs(wrap(r.plant.heading() - then)) < 2 * D, wrap(r.plant.heading() - then) / D);
+    }
+    if (want("held-encoder")) {
         const auto hold = [](Rig &r, double at) { r.tamper = [at](Rig &q) { q.plant.joint[PITCH] = at; q.plant.rate[PITCH] = 0; }; };
         {  // a hand holds the joint while the vehicle carries it round
             Rig r; r.fly(4); hold(r, r.plant.joint[PITCH]); r.fly(3, order(Mode::ANGLE, 2, 2, 0, -30 * D, 0));

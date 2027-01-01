@@ -25,9 +25,11 @@ struct Rig {
     std::function<Own::Vehicle(double)> vehicle = [](double) { return Own::Vehicle{}; };
     std::function<void(Rig &)> tamper; bool aided = false; bool armed = false, auto_arm = true; float volts[3]{};
     Command_Result last{}; 
-    explicit Rig(bool inverted = false) { plant.inverted = inverted; start(); }
-    void start() { Stabiliser_Config c{}; c.tick_hz = 4000; c.neutral_count[ROLL] = 1330; c.neutral_count[PITCH] = 1611; c.neutral_count[YAW] = 1080;
-        c.imu.accel_scale = {1, 1, 1}; c.imu.gyro_alignment = gyro_alignment(0, 0); if (!pointing.init(sim_a8_voltage_profile, sim_a8_voltage_gains, c)) { puts("FAIL init"); exit(2); } }
+    static inline bool stock = false;  // run stock's estimator, heading and aid
+    Timing_Rule timing;
+    explicit Rig(bool inverted = false, Timing_Rule rule = Timing_Rule::FLIGHT) : timing(rule) { plant.inverted = inverted; start(); }
+    void start() { Stabiliser_Config c{}; c.tick_hz = 4000; c.stock_heading = stock; c.neutral_count[ROLL] = 1330; c.neutral_count[PITCH] = 1611; c.neutral_count[YAW] = 1080;
+        c.imu.accel_scale = {1, 1, 1}; c.imu.gyro_alignment = gyro_alignment(0, 0); Profile profile = sim_a8_voltage_profile; profile.timing = timing; if (!pointing.init(profile, sim_a8_voltage_gains, c)) { puts("FAIL init"); exit(2); } }
     double t() const { return double(tick) / 4000; }
     uint64_t us() const { return tick * 250; }
     void step(const Command *c = nullptr) {
@@ -41,6 +43,8 @@ struct Rig {
         if (out.command_result != Command_Result::NONE) last = out.command_result;
         for (uint8_t i = 0; i < 3; i++) volts[i] = (out.enabled_axes >> i & 1) ? Pointing::q_voltage(i, out.axis[i].voltage_v) : 0;
     }
+    // The firmware stands still, and the board keeps the last voltage.
+    void pause(int ms) { for (int i = 0; i < 4 * ms; i++) { plant.step(volts, vehicle(t())); tick++; } }
     void send(Command c) { const uint64_t n = (tick + 1) * 250; c.receipt_us = n; c.expiry_us += n; step(&c); for (int i = 0; i < 4; i++) step(); }
     void run(double s, std::function<void()> f = nullptr) { for (long n = std::lround(s * 4000); n > 0; n--) { step(); if (f) f(); } }
     // repeat a command at 10 Hz
