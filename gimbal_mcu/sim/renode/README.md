@@ -1,30 +1,43 @@
-# Inhibited A8 diagnostic
+# Renode checks of the compiled controller
 
-Run `make -f tools/dev.mk gimbal-mcu-renode-test` from the repository root.
-The gate writes `build/gimbal_mcu/<UTC run ID>/6/report.json`, the exact build
-commands in `test.log`, the ELF, map, Robot output, monitor scripts, Renode logs
-and per-machine NDJSON. A fresh run never reuses a previous ELF or check result.
-The Robot results cover individual scenarios only. The gate remains **blocked**
-and exits nonzero with the temporary controller.
+Run from the repository root. Both images link the real `Gimbal::Controller`.
 
-The bring-up combination is Arm GNU 10-2020-q4-major, Renode 1.16.1.7496
-(build 2a060779-202608220408) and Robot Framework 7.5.1. Confirm these pins
-again on the first run with the portable controller. Renode discovery tries
-`RENODE`, PATH and the ArduPilot selected cache entry in order. To prepare
-a missing local Robot environment, run these commands from the repository root.
+```sh
+make -f tools/dev.mk gimbal-mcu-renode-test        # task 6, RN-01 to RN-08
+make -f tools/dev.mk gimbal-mcu-renode-plant-test  # task 7, RN-09 to RN-11
+```
+
+Each run writes `build/gimbal_mcu/<UTC run ID>/<6 or 7>/report.json`, the build commands
+in `test.log`, the ELF, map, Robot output, Renode logs and NDJSON traces. Missing tools give
+`blocked` and a nonzero exit. The runner proves from the map, symbols and disassembly that
+the image calls the portable controller, and refuses an image whose embedded profile,
+protocol or algorithm does not match `platform.json` or `plant.json`.
+
+Tested with Arm GNU 10-2020-q4-major, Renode 1.16.1.7496 (build 2a060779-202608220408) and
+Robot Framework 7.5.1. Renode is looked up in `RENODE`, PATH and the ArduPilot cache.
 
 ```sh
 python3 -m venv build/gimbal_mcu/robot
 build/gimbal_mcu/robot/bin/python -m pip install robotframework==7.5.1
 ```
 
-## Boundaries
+## Task 7 exchange
 
-Replace the implementation in `boards/siyi_a8_diag/controller_adapter.h`
-when the portable source lands. Keep the adapter's sample, inspection fields,
-clear and step interface. Export the actual version in `diagnostic_algorithm`.
-The gate also checks for a linked `Gimbal::Controller::step` symbol. The C11
-PID is linked and tested on the host. The stub never computes a drive demand.
+`boards/sim_a8_renode` is a separate, simulation-only image. Its only torque output is the
+mailbox in `mailbox.h`. The task 6 bus monitors stay active. For each tick `plant.py` writes
+one request, lets Renode run one period, validates the single committed response and then
+steps the host plant once. Any bad exchange freezes the plant and ends the run.
+
+- RN-09 repeats three seeded runs and replays their files through the native controller.
+  It fails if the seeds stop covering motion, saturation or motion faults.
+- RN-10 steps each axis at each load, expires a rate and its lease, and reverses each motor.
+- RN-11 spoils one field or commit per run. Two cases use firmware changed to commit twice
+  or not at all. The replayed and old-epoch responses are put in the mailbox by the monitor.
+
+Firmware answers only a request with the right schema, epoch, tick and time. A wrong request
+therefore shows up as a missing response.
+
+## Boundaries
 
 All devices and addresses are synthetic. No code here opens a hardware port.
 The polled PL011 substitutes a byte FIFO without line pacing. The fixture uses
@@ -33,7 +46,8 @@ bytes. F0 and F1 are synthetic arm and clear requests. Motion is always rejected
 UART bytes are logged at the virtual transmitter. Raw controller requests are
 sampled at the completion watchpoint before the next interrupt. Write traps
 cover all byte lanes in both 16-byte output banks from machine creation.
-RN-08 writes zero to all eight registers from the monitor in an isolated machine.
+RN-08 writes zero to all eight registers from the monitor in an isolated machine. It also
+runs two broken images, one that arms the controller and one that writes an output register.
 
 Time comes from Renode. A cold ID and retained reset counter distinguish boot
 epochs. The IRQ hook measures entry, the handler hook checks active exception

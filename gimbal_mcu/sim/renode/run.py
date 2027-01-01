@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ import sys
 import traceback
 import xml.etree.ElementTree as ET
 
-from memory import PLANT, PROFILE, inspect_elf
+from memory import PLANT, PROFILE, STACK_MARGIN, inspect_elf
 
 HERE = Path(__file__).resolve().parent
 MCU = HERE.parents[1]
@@ -23,10 +24,10 @@ ARM = os.environ.get("GIMBAL_ARM_PREFIX", "/opt/gcc-arm-none-eabi-10-2020-q4-maj
 BOARDS = MCU / "boards"
 BOOT = BOARDS / "renode_cortex_m"
 CORE = [MCU / "core/controller.cpp", MCU / "core/profile.cpp", MCU / "core/trajectory.cpp",
-        MCU / "core/pid_min.cpp", MCU / "axis_pid.c"]
+        MCU / "core/monitor.cpp", MCU / "core/pid_min.cpp", MCU / "axis_pid.c"]
 CPP = ["-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-math-errno", "-DGIMBAL_ALGORITHM_PID_MIN"]
 DIAG = [BOARDS / "siyi_a8_diag" / name for name in ("main.cpp", "uart.cpp", "profile.cpp")]
-SIM = [BOARDS / "sim_a8_renode/main.cpp", BOARDS / "sim_a8_renode/gains.cpp", BOARDS / "sim_a8/profile.cpp"]
+SIM = [BOARDS / "sim_a8_renode/main.cpp", BOARDS / "sim_a8/profile.cpp"]
 TASKS = {
     6: dict(target="gimbal-mcu-renode-test", suite="diagnostics.robot", image="diag", sources=DIAG, machine=PROFILE,
             first=1, timeout=75, cases=[
@@ -42,18 +43,21 @@ TASKS = {
     7: dict(target="gimbal-mcu-renode-plant-test", suite="plant.robot", image="plant", sources=SIM, machine=PLANT,
             first=9, timeout=620, cases=[
                 ("deterministic_replay", "identical repeated traces, native replay within tolerance at every tick"),
-                ("tracking_and_expiry", "overshoot <=15%, final error <=0.5 deg, exact motion and lease expiry ticks"),
+                ("tracking_and_expiry", "overshoot <=15%, final error <=0.5 deg, exact expiry ticks, reversed axis inhibited"),
                 ("corrupt_exchanges", "each bad exchange named at its tick with no plant step"),
             ]),
 }
-# Deliberately broken diagnostic images. Each edit must match exactly once.
+# Deliberately broken images, made from each board's main.cpp. An edit must match exactly once.
 MUTANTS = {
-    "mutant-arm": ("if (link.poll(tick.now_us)) {",
-                   "const bool clear = link.poll(tick.now_us);\n"
-                   "        if (link.opcode == 0xf0) { controller.arm(Gimbal::Source::DIAGNOSTIC); }\n"
-                   "        if (clear) {"),
-    "mutant-write": ("Inhibited_Drive::apply(requested);",
-                     "*reinterpret_cast<volatile uint32_t *>(0x50000000) = 0;"),
+    6: {"mutant-arm": ("if (link.poll(tick.now_us)) {",
+                       "const bool clear = link.poll(tick.now_us);\n"
+                       "        if (link.opcode == 0xf0) { controller.arm(Gimbal::Source::DIAGNOSTIC); }\n"
+                       "        if (clear) {"),
+        "mutant-write": ("Inhibited_Drive::apply(requested);",
+                         "*reinterpret_cast<volatile uint32_t *>(0x50000000) = 0;")},
+    # Tick 200 is AT in plant_scenarios.py.
+    7: {"mutant-twice": ("        send(out);", "        send(out);\n        if (out.tick == 200) { send(out); }"),
+        "mutant-partial": ("i < sizeof(words) / 4; i++", "i + (response.tick == 200) < sizeof(words) / 4; i++")},
 }
 
 
@@ -74,7 +78,7 @@ def locate_renode():
 
 
 def fingerprint():
-    files = [ROOT / "tools/dev.mk", MCU / "simulation.py", MCU / "axis_pid.c", MCU / "axis_pid.h"]
+    files = [ROOT / "tools/dev.mk", ROOT / "sitl/gimbal_sim.py", ROOT / "sitl/target_properties.py", MCU / "simulation.py", MCU / "axis_pid.c", MCU / "axis_pid.h"]
     for directory in (BOARDS, HERE.parent, MCU / "core", MCU / "hal"):
         files.extend(p for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -124,7 +128,7 @@ def execute(task, work, report, log):
                 tool("gcc", *flags, "-std=c11", "-c", source, "-o", target)
             else:
                 # Mutants are compiled from the work directory with the board's relative includes.
-                tool("g++", *flags, *CPP, "-iquote", BOARDS / "siyi_a8_diag", "-c", source, "-o", target)
+                tool("g++", *flags, *CPP, "-iquote", spec["sources"][0].parent, "-c", source, "-o", target)
             objects.append(target)
         tool("g++", *flags, "-nostdlib", "-T", BOOT / "image.ld", f"-Wl,-Map,{name}.map",
              *objects, "-lm", "-lc", "-lgcc", "-o", name + ".elf")
@@ -134,13 +138,13 @@ def execute(task, work, report, log):
     report["resources"].update(usage)
     report["algorithm"] = algorithm
     report["elf_sha256"] = hashlib.sha256((work / (spec["image"] + ".elf")).read_bytes()).hexdigest()
-    if task == 6:
-        original = DIAG[0].read_text()
-        for name, (old, new) in MUTANTS.items():
-            if original.count(old) != 1:
-                raise RuntimeError(f"{name} no longer applies to {DIAG[0].name}")
-            (work / (name + ".cpp")).write_text(original.replace(old, new))
-            build(name, [BOOT / "boot.cpp", work / (name + ".cpp"), *DIAG[1:], *CORE])
+    main_source, *others = spec["sources"]
+    original = main_source.read_text()
+    for name, (old, new) in MUTANTS[task].items():
+        if original.count(old) != 1:
+            raise RuntimeError(f"{name} no longer applies to {main_source}")
+        (work / (name + ".cpp")).write_text(original.replace(old, new))
+        build(name, [BOOT / "boot.cpp", work / (name + ".cpp"), *others, *CORE])
 
     renode = locate_renode()
     if not renode:
@@ -216,6 +220,10 @@ def execute(task, work, report, log):
         report["resources"].update(virtual_max_tick_us=max(m["virtual_max_tick_us"] for m in measurements),
                                    virtual_overruns=sum(m["virtual_overruns"] for m in measurements),
                                    virtual_deadline_us=800)
+    stack = [int(m[1]) for path in work.glob("*.log")
+             for m in re.finditer(r"^STACK (\d+)", path.read_text(), re.M)]
+    report["resources"].update(emulated_stack_max_bytes=max(stack, default=None),
+                               stack_limit_bytes=PROFILE["memory"]["stack_bytes"] - STACK_MARGIN)
     if any(codes) or sorted(found) != sorted(ids) or report["first_failure"]:
         raise RuntimeError(f"Robot exits {codes}, collected {found}")
 

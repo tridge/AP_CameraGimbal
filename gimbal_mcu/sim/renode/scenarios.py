@@ -8,7 +8,7 @@ import struct
 import subprocess
 import time
 
-from memory import PROFILE, BudgetError, check_map, verify_identity
+from memory import MEMORY, PROFILE, STACK_MARGIN, BudgetError, check_map, verify_identity
 
 HERE = Path(__file__).resolve().parent
 FIELDS = ("epoch tick now_us age_us valid_axes state faults checks enabled_axes drive_kinds "
@@ -174,6 +174,17 @@ def negative_controls():
     return [p]
 
 
+# RAM starts as 0xa5, so the lowest changed stack word is the deepest use of the whole run.
+STACK_PROBE = ('python "stack = list(bus.ReadBytes(0x20006000, 4096)); '
+               "print('STACK %d' % (4096 - next(i for i, b in enumerate(stack) if b != 0xa5)))\"")
+
+
+def stack_used(data):
+    used = int(re.search(r"^STACK (\d+)", data, re.M)[1])
+    require(0 < used <= MEMORY["stack_bytes"] - STACK_MARGIN, True, f"stack margin with {used} bytes used")
+    return used
+
+
 class Mismatch(AssertionError):
     def __init__(self, text, tick, fields):
         super().__init__(text)
@@ -199,7 +210,7 @@ def simulate(plan, name, work, deadline, report, elf="diag.elf"):
     script = work / (name + ".resc")
     script.write_text("\n".join([f"$platform=@{HERE}/platform.repl", f"$elf=@{work}/{elf}",
                                 f"$poison=@{work}/poison.bin", f"include @{HERE}/boot.resc",
-                                *commands, 'python "print(\'FINISHED\')"', "quit", ""]))
+                                *commands, STACK_PROBE, 'python "print(\'FINISHED\')"', "quit", ""]))
     log = work / (name + ".log")
     trace = work / (name + ".ndjson")
     report["artifacts"] += [script.name, log.name, trace.name]
@@ -279,6 +290,7 @@ def simulate(plan, name, work, deadline, report, elf="diag.elf"):
                 ticks += 1
                 tx = ""
     require((irqs, ticks, tx), (len(plan.ticks), len(plan.ticks), ""), "final drain")
+    observed["stack_bytes"] = stack_used(data)
     observed["enabled_axes"] = actual["enabled_axes"]
     observed["demands"] = [actual[key] for key in ("roll", "pitch", "yaw")]
     if name.startswith("thousand_interrupts"):

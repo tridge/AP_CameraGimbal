@@ -29,11 +29,12 @@ struct Response {
     uint32_t schema, epoch, tick, enabled_axes;
     uint64_t now_us, fault_time_us;
     uint32_t kind[3];
-    float demand[3];  // N m, rad/s or rad as chosen by kind
+    float demand[3];  // N m, rad/s, rad or V as chosen by kind
     uint32_t fault_bits, primary_fault, state, stop_reason, command_result, lease_source, saturated_axes;
+    uint32_t unproven_axes;
     float setpoint_rad[3], setpoint_rads[3];
-    uint32_t commit;
+    uint32_t reserved, commit;
 };
-static_assert(sizeof(Response) == 112 && offsetof(Response, commit) == 108);
+static_assert(sizeof(Response) == 120 && offsetof(Response, commit) == 116);
 
 }  // namespace Mailbox

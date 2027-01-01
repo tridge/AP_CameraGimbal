@@ -11,7 +11,7 @@ from System.Text import Encoding
 from Antmicro.Renode.Peripherals.Bus import Access, SysbusAccessWidth
 
 REQUEST, RESPONSE = 0x60000000, 0x60001000
-BODY = 108  # bytes before the response commit word
+BODY = 116  # bytes before the response commit word
 machine = monitor.Machine
 bus = machine.SystemBus
 commits = []
@@ -69,11 +69,11 @@ def serve(port):
             patches.append((int(offset), unhex(values)))
             reply = 'ok'
         elif name == 'recommit':
-            # A real second bus transaction on the mailbox.
+            # Watchpoints only see CPU accesses, so report this commit directly.
             data = unhex(rest)
             del commits[:]
-            write(RESPONSE, data[:BODY])
-            bus.WriteDoubleWord(RESPONSE + BODY, sum(b << (8 * i) for i, b in enumerate(data[BODY:])))
+            write(RESPONSE, data)
+            committed(sum(b << (8 * i) for i, b in enumerate(data[BODY:])))
             reply = ','.join(commits) or '-'
         elif name == 'reset':
             monitor.Parse('machine Reset')

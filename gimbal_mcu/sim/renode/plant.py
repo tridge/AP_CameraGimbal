@@ -15,16 +15,16 @@ from gimbal_mcu.sim.trace import Recorder, pack
 from gimbal_mcu.simulation import INERTIA, tune
 
 from memory import PLANT, verify_identity
-from scenarios import COVERAGE, require
+from scenarios import COVERAGE, STACK_PROBE, require, stack_used
 
 HERE = Path(__file__).resolve().parent
 PERIOD_US = 1000
 # Mirrors boards/sim_a8_renode/mailbox.h, which asserts the same sizes.
 REQUEST = struct.Struct("<4I2Q6f2I6I2Q6f2I")
-RESPONSE = struct.Struct("<4I2Q3I3f7I3f3fI")
-assert (REQUEST.size, RESPONSE.size) == (136, 112)
+RESPONSE = struct.Struct("<4I2Q3I3f8I3f3f2I")
+assert (REQUEST.size, RESPONSE.size) == (136, 120)
 EVENTS = {"arm": 1, "disarm": 2, "clear_fault": 4}
-SCALARS = "fault_bits primary_fault state stop_reason command_result lease_source saturated_axes".split()
+SCALARS = "fault_bits primary_fault state stop_reason command_result lease_source saturated_axes unproven_axes".split()
 TORQUE = 1  # Drive_Kind::TORQUE
 NO_COMMAND = (0,) * 8 + (0.0,) * 6
 
@@ -51,16 +51,16 @@ class Exchange:
         check("size", RESPONSE.size, len(commits[0]))
         v = RESPONSE.unpack(commits[0])
         schema, epoch, number, enabled, now_us, fault_time_us = v[:6]
-        response = dict(zip(SCALARS, v[12:19]), schema=schema, epoch=epoch, tick=number, enabled_axes=enabled,
+        response = dict(zip(SCALARS, v[12:20]), schema=schema, epoch=epoch, tick=number, enabled_axes=enabled,
                         now_us=now_us, fault_time_us=fault_time_us, kind=list(v[6:9]), demand=list(v[9:12]),
-                        setpoint_rad=list(v[19:22]), setpoint_rads=list(v[22:25]), commit=v[25])
+                        setpoint_rad=list(v[20:23]), setpoint_rads=list(v[23:26]), commit=v[27])
         check("schema", PLANT["protocol"], schema)
         check("epoch", self.epoch, epoch)
-        if number < tick or v[25] < tick:
-            raise ExchangeError("stale", tick, tick, [number, v[25]])
+        if number < tick or v[27] < tick:
+            raise ExchangeError("stale", tick, tick, [number, v[27]])
         if number > tick:
             raise ExchangeError("out_of_order", tick, tick, number)
-        check("commit", tick, v[25])
+        check("commit", tick, v[27])
         check("timestamp", tick * PERIOD_US, now_us)
         check("mask", 0, enabled & ~core.ALL_AXES)
         check("kind", [TORQUE * (enabled >> i & 1) for i in range(3)], response["kind"])
@@ -80,7 +80,7 @@ class Session:
     """One Renode process, one plant and one trace."""
 
     def __init__(self, name, work, elf="plant.elf", seed=0, load=1.0, sensors=None, boot=1, pose=(0.0, 0.0, 0.0),
-                 polarity=1):
+                 polarity=(1, 1, 1)):
         self.name, self.work, self.boot = name, Path(work), boot
         verify_identity(self.work / elf, PLANT)
         self.gains = [tune(INERTIA[axis]) for axis in core.AXES]
@@ -105,7 +105,9 @@ include @{HERE}/boot.resc
 machine LoadPlatformDescription @{HERE}/plant.repl
 sysbus WriteDoubleWord 0x40003008 {boot}
 include @{HERE}/bridge.py
-python "serve({server.getsockname()[1]}); print('FINISHED')"
+python "serve({server.getsockname()[1]})"
+{STACK_PROBE}
+python "print('FINISHED')"
 quit
 """)
             self.stream = self.log.open("w")
@@ -173,13 +175,13 @@ quit
                              fault_time_us=response["fault_time_us"], stop_reason=response["stop_reason"],
                              command_result=response["command_result"], lease_source=response["lease_source"],
                              saturated_axes=response["saturated_axes"],
-                             setpoint_rad=core.Vector(*response["setpoint_rad"]),
+                             unproven_axes=response["unproven_axes"], setpoint_rad=core.Vector(*response["setpoint_rad"]),
                              setpoint_rads=core.Vector(*response["setpoint_rads"]))
         for i in range(3):
             output.axis[i].kind, output.axis[i].torque_nm = response["kind"][i], response["demand"][i]
         self.recorder.add(now_us, list(events), sample, command, disturbance, output, {})
         for i, joint in enumerate(self.joints):
-            torque = response["demand"][i] * self.polarity if response["enabled_axes"] >> i & 1 else 0.0
+            torque = response["demand"][i] * self.polarity[i] if response["enabled_axes"] >> i & 1 else 0.0
             joint.step(torque + disturbance[i], PERIOD_US * 1e-6)
         self.plant_steps += 1
         record = self.recorder.ticks[-1]
@@ -209,6 +211,7 @@ quit
         require(coverage, list(COVERAGE.items()), "monitor probes")
         require(data.count("FORBIDDEN"), 0, "physical output writes")
         require(re.findall(r".*(?:\[ERROR\]|\[WARNING\]|There was an error|Exception:).*", data), [], "Renode diagnostics")
+        self.stack_bytes = stack_used(data)
         require(data.count("FINISHED"), 1, "shutdown")
         require(data.count("Setting initial values: PC ="), self.boots, "boots through the vector table")
 

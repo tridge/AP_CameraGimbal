@@ -17,7 +17,9 @@ from scenarios import require
 
 WORK = Path(os.environ["DIAG_WORK"])
 CHECKS, READY, ACTIVE, FAULT = 1, 2, 3, 4  # core/types.h State
-EXPIRED, LEASE_EXPIRED = 5, 2  # Command_Result and Stop_Reason
+RANDOM_TICKS = 6000
+LEASE_EXPIRED = 2  # Stop_Reason
+OPPOSED = 13  # Fault
 MS = 1000
 LEASE_TICKS = PLANT["lease_us"] // MS
 WEB = 3
@@ -49,7 +51,7 @@ def parallel(jobs):
 
 # RN-09
 
-def random_run(name, seed, ticks=3000):
+def random_run(name, seed, ticks=RANDOM_TICKS):
     """Seeded commands, sensor errors and faults. Reacts only to the previous response."""
     rng = random.Random(seed)
     session = Session(name, WORK, seed=seed, pose=(0.1, -0.2, 0.3),
@@ -59,7 +61,8 @@ def random_run(name, seed, ticks=3000):
                    dict(rate_rads=(2, math.inf)), dict(rate_rads=(0, 25.0)), dict(angle_rad=(0, 1.0)),
                    dict(time_us=10**9)]
     rng.shuffle(bad_samples)
-    freeze = quiet = 0
+    freeze = quiet = shove = 0
+    push = [0.0] * 3
     try:
         for tick in range(1, ticks + 1):
             events, request, change, state = [], None, None, session.last and session.last["state"]
@@ -69,7 +72,7 @@ def random_run(name, seed, ticks=3000):
                 events, quiet = ["clear_fault"], 5
             elif state == READY:
                 events, quiet = ["arm"], 20
-            elif state == ACTIVE and rng.random() < 0.006:
+            elif state == ACTIVE and rng.random() < 0.003:
                 if rng.random() < 0.3:
                     freeze = 8  # longer than the 5 ms sample limit
                 elif rng.random() < 0.2:
@@ -79,8 +82,8 @@ def random_run(name, seed, ticks=3000):
                 quiet = 15
             session.sensors.frozen = freeze > 0
             freeze = max(freeze - 1, 0)
-            if rng.random() < 0.06:
-                request = command(rng.randrange(5), tick, rng.randrange(40, 800), axes=rng.choice([1, 2, 4, 6, 7, 7]),
+            if rng.random() < 0.012:
+                request = command(rng.randrange(5), tick, rng.randrange(100, 1200), axes=rng.choice([1, 2, 4, 6, 7, 7]),
                                   source=rng.choice([1, 1, 1, WEB]), takeover=rng.random() < 0.5,
                                   angle=[rng.uniform(-0.45, 0.45) for _ in range(3)],
                                   rate=[rng.uniform(-1.2, 1.2) for _ in range(3)])
@@ -95,7 +98,13 @@ def random_run(name, seed, ticks=3000):
                     request.receipt_us, request.expiry_us = (tick - 2) * MS, tick * MS
                 elif fault == 4:
                     request.expiry_us += 10**7
-            disturbance = [rng.uniform(-0.002, 0.002) for _ in range(3)]
+            if shove:
+                shove -= 1
+            elif rng.random() < 0.0015:
+                # Stronger than the 0.02 N m drive, so the joint is forced against its demand.
+                shove, push = 80, [0.0] * 3
+                push[rng.randrange(3)] = rng.choice((-0.03, 0.03))
+            disturbance = [rng.uniform(-0.002, 0.002) + (push[i] if shove else 0.0) for i in range(3)]
             session.step(events, request, disturbance, change)
     finally:
         path = session.save()
@@ -119,7 +128,8 @@ def deterministic_replay(report):
     paths = parallel({f"seed{seed}-{copy}": lambda seed=seed, copy=copy: random_run(f"seed{seed}-{copy}", seed)
                       for seed in seeds for copy in "ab"})
     observed = report["observed"]
-    seen = dict(states=set(), results=set(), faults=0, modes=set())
+    seen = dict(states=set(), results=set(), faults=0, modes=set(), saturated=0, peak=0.0, proven=0)
+    low, high = [math.inf] * 3, [-math.inf] * 3
     for seed in seeds:
         first, second = paths[f"seed{seed}-a"], paths[f"seed{seed}-b"]
         # The traces hold no host metadata, so whole files must match.
@@ -128,19 +138,27 @@ def deterministic_replay(report):
         require(divergence, None, f"seed {seed} native replay")
         require(replay(first)[0], None, f"seed {seed} replay with sim/trace.py")
         records = [json.loads(line) for line in first.read_text().splitlines()[1:]]
-        require([r["wire"]["tick"] for r in records], list(range(1, 3001)), "every tick recorded")
+        require([r["wire"]["tick"] for r in records], list(range(1, RANDOM_TICKS + 1)), "every tick recorded")
         for r in records:
             seen["states"].add(r["wire"]["state"])
             seen["results"].add(r["wire"]["command_result"])
             seen["faults"] |= r["wire"]["fault_bits"]
+            seen["saturated"] |= r["wire"]["saturated_axes"]
+            seen["peak"] = max(seen["peak"], *map(abs, r["wire"]["demand"]))
+            seen["proven"] += r["wire"]["state"] == ACTIVE and not r["wire"]["unproven_axes"]
+            low, high = list(map(min, low, r["plant"]["angle_rad"])), list(map(max, high, r["plant"]["angle_rad"]))
             if r["command"] and r["wire"]["command_result"] == 1:
                 seen["modes"].add(r["command"]["mode"])
         observed[f"seed{seed}"] = dict(ticks=len(records), worst_torque_error_nm=worst)
     # Without this spread of behaviour the agreement above would prove little.
     observed["coverage"] = dict(states=sorted(seen["states"]), results=sorted(seen["results"]),
-                                modes=sorted(seen["modes"]), faults=core.fault_names(seen["faults"]))
+                                modes=sorted(seen["modes"]), faults=core.fault_names(seen["faults"]), saturated_axes=seen["saturated"],
+                                peak_torque_nm=seen["peak"], proven_ticks=seen["proven"],
+                                travel_rad=[round(b - a, 3) for a, b in zip(low, high)])
     require(seen["states"] >= {CHECKS, READY, ACTIVE, FAULT} and seen["modes"] == set(range(5)) and
             len(seen["results"]) >= 8 and bin(seen["faults"]).count("1") >= 6, True, "behaviour coverage")
+    require(seen["saturated"] == 7 and seen["peak"] > 0.019 and seen["proven"] > 500 and
+            min(b - a for a, b in zip(low, high)) > 0.3 and seen["faults"] >> OPPOSED > 0, True, "motion coverage")
     # Negative controls. Another seed differs, and one changed value is found at its tick.
     base = paths["seed17-a"]
     require(base.read_bytes() != paths["seed18-a"].read_bytes(), True, "another seed differs")
@@ -171,8 +189,8 @@ def bounds(angles, axis, target):
     return dict(overshoot=round(overshoot, 5), final_error_deg=round(math.degrees(abs(angles[-1][axis] - target)), 4))
 
 
-def track(name, axis, load, target_deg, polarity=1):
-    session = Session(name, WORK, load=load, polarity=polarity)
+def track(name, axis, load, target_deg):
+    session = Session(name, WORK, load=load)
     target, angles = math.radians(target_deg), []
     try:
         arm(session)
@@ -227,6 +245,40 @@ def expire(name, load):
                 travel_deg=[round(math.degrees(v), 3) for v in frozen["setpoint_rad"]])
 
 
+def reversed_axis(name, axis):
+    """One motor wired backwards. Same step as track(), which trips nothing when wired correctly."""
+    session = Session(name, WORK, polarity=[-1 if i == axis else 1 for i in range(3)])
+    target, angles, tripped = math.radians(10), [], None
+    try:
+        arm(session)
+        goal = [target if i == axis else 0.0 for i in range(3)]
+        for i in range(1000):
+            response = session.step(command=command(core.ANGLE, session.tick + 1, 4000, axes=1 << axis, angle=goal)
+                                    if i == 0 else None)
+            angles.append([joint.angle for joint in session.joints])
+            if response["fault_bits"] and tripped is None:
+                tripped, at = session.tick, angles[-1][axis]
+                require((response["state"], response["primary_fault"], response["fault_time_us"]),
+                        (FAULT, OPPOSED, tripped * MS), "latched as an opposed drive")
+            # Every axis is inhibited from the detecting tick on. Nothing clears itself.
+            require((response["enabled_axes"], any(response["demand"])), (0, False) if tripped else
+                    (7, response["demand"] != [0.0] * 3), f"output at tick {session.tick}")
+    finally:
+        path = session.save()
+        session.close()
+    require(tripped is not None and at < 0, True, "ran away from the target, then tripped")
+    require(abs(at) < math.radians(6), True, "stopped within twice the 3 degree opposed travel")
+    require(replay_native(path)[0], None, f"{name} native replay")
+    records = [json.loads(line)["wire"] for line in path.read_text().splitlines()[1:]]
+    require([r["enabled_axes"] for r in records], [0, 0] + [7] * (tripped - 3) + [0] * (1003 - tripped + 1),
+            "one inhibit, kept")
+    try:
+        bounds(angles, axis, target)
+    except AssertionError as error:
+        return dict(tripped_tick=tripped, angle_deg=round(math.degrees(at), 3), bounds_rejected=str(error))
+    raise AssertionError("a reversed drive met the tracking bounds")
+
+
 def tracking_and_expiry(report):
     jobs = {}
     for load, target in PLANT["loads"]:
@@ -235,17 +287,10 @@ def tracking_and_expiry(report):
             jobs[name] = lambda n=name, a=axis, l=load, t=target: track(n, a, l, t)
         jobs[f"expire-{load}"] = lambda l=load: expire(f"expire-{l}", l)
 
-    def reversed_drive():
-        # Torque applied backwards must not pass the same acceptance.
-        try:
-            track("control-reversed", 1, 1.0, 10.0, polarity=-1)
-        except AssertionError as error:
-            return str(error)
-        raise RuntimeError("a reversed drive met the tracking bounds")
-
-    jobs["control-reversed"] = reversed_drive
+    for axis, label in enumerate(core.AXES):
+        jobs[f"reversed-{label}"] = lambda a=axis, l=label: reversed_axis(f"reversed-{l}", a)
     report["observed"].update(parallel(jobs))
-    require(len(jobs), 13, "three axes at three loads, three expiries, one control")
+    require(len(jobs), 15, "three axes at three loads, three expiries, three reversed drives")
 
 
 # RN-11
@@ -276,16 +321,16 @@ PATCHES = {
     "demand_nan": ("non_finite", 44, real(math.nan)),
     "demand_infinite": ("non_finite", 52, real(math.inf)),
     "demand_limit": ("demand_limit", 48, real(0.0201)),
-    "setpoint_nan": ("non_finite", 84, real(math.nan)),
+    "setpoint_nan": ("non_finite", 88, real(math.nan)),
     "faulted_enable": ("fault_mask", 56, word(1)),
-    "commit_ahead": ("commit", 108, word(AT + 1)),
-    "commit_behind": ("stale", 108, word(AT - 1)),
+    "commit_ahead": ("commit", 116, word(AT + 1)),
+    "commit_behind": ("stale", 116, word(AT - 1)),
 }
 
 
-def loaded(name):
+def loaded(name, elf="plant.elf"):
     """An armed plant in motion with torque on every axis, stopped just before tick AT."""
-    session = Session(name, WORK)
+    session = Session(name, WORK, elf=elf)
     try:
         arm(session)
         session.step(command=command(core.ANGLE, 4, 4000, angle=(0.4, -0.5, 0.9)))
@@ -302,9 +347,9 @@ def truth(session):
     return session.plant_steps, [(joint.angle, joint.rate) for joint in session.joints]
 
 
-def corrupt(name, reason, inject):
+def corrupt(name, reason, inject, elf="plant.elf"):
     """inject(session) spoils tick AT and returns a tamper function or None."""
-    session = loaded("bad-" + name)
+    session = loaded("bad-" + name, elf)
     try:
         before, old = truth(session), session.raw
         tamper = inject(session, old)
@@ -345,16 +390,8 @@ def replayed(session, old):
     return lambda commits: commits + session.ask("recommit", old.hex())
 
 
-def doubled(session, old):
-    return lambda commits: commits + session.ask("recommit", commits[0].hex())
-
-
-def unfinished(session, old):
-    # Complete data for this tick without its commit write is not a response.
-    def tamper(commits):
-        require(len(commits), 1, "one real response withheld")
-        return []
-    return tamper
+def untouched(session, old):
+    """The image itself misbehaves at tick AT, see MUTANTS in run.py."""
 
 
 def reference():
@@ -395,9 +432,9 @@ def reset_mid_run():
         old = session.raw
         session.reset(boot=2)
         before = truth(session)
-        session.ask("mask")
         try:
-            session.step(tamper=lambda commits: commits + session.ask("recommit", old.hex()))
+            # The host finds the old response in the mailbox before the new one.
+            session.step(tamper=lambda commits: session.ask("recommit", old.hex()) + commits)
         except ExchangeError as error:
             require((error.reason, error.tick), ("epoch", 1), "old epoch")
             refused = str(error)
@@ -450,9 +487,10 @@ def wrong_images():
 
 def corrupt_exchanges(report):
     cases = {name: (reason, patch(offset, data)) for name, (reason, offset, data) in PATCHES.items()}
-    cases.update(missing=("missing", masked), replayed=("stale", replayed), duplicate=("duplicate", doubled),
-                 uncommitted=("missing", unfinished))
+    cases.update(missing=("missing", masked), replayed=("stale", replayed))
     jobs = {name: lambda n=name, r=reason, i=inject: corrupt(n, r, i) for name, (reason, inject) in cases.items()}
+    jobs["duplicate"] = lambda: corrupt("duplicate", "duplicate", untouched, "mutant-twice.elf")
+    jobs["uncommitted"] = lambda: corrupt("uncommitted", "missing", untouched, "mutant-partial.elf")
     jobs.update(reference=reference, disabled_demand=disabled_demand, reset=reset_mid_run, images=wrong_images)
     report["observed"].update(parallel(jobs))
     require(len(report["observed"]), len(PATCHES) + 8, "every case ran")

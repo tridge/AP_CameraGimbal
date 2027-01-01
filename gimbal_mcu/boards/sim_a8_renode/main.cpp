@@ -2,7 +2,6 @@
 #include "../../core/controller.h"
 #include "../renode_cortex_m/boot.h"
 #include "../sim_a8/profile.h"
-#include "gains.h"
 #include "mailbox.h"
 
 using namespace Gimbal;
@@ -42,6 +41,7 @@ static float demand(const Axis_Output &axis)
     case Drive_Kind::TORQUE: return axis.torque_nm;
     case Drive_Kind::ANGULAR_RATE: return axis.rate_rads;
     case Drive_Kind::POSITION: return axis.position_rad;
+    case Drive_Kind::VOLTAGE: return axis.voltage_v;
     case Drive_Kind::NONE: break;
     }
     return 0.0f;
@@ -49,7 +49,7 @@ static float demand(const Axis_Output &axis)
 
 [[noreturn]] void Renode::image_main(uint32_t epoch, bool startup)
 {
-    const bool usable = controller.init(sim_a8_profile, sim_a8_renode_gains) == Config_Error::NONE && startup;
+    const bool usable = controller.init(sim_a8_profile, sim_a8_gains) == Config_Error::NONE && startup;
     for (;;) {
         const Tick tick = next_tick();
         static Mailbox::Request in;
@@ -102,6 +102,7 @@ static float demand(const Axis_Output &axis)
         out.command_result = static_cast<uint32_t>(output.command_result);
         out.lease_source = static_cast<uint32_t>(output.lease_source);
         out.saturated_axes = output.saturated_axes;
+        out.unproven_axes = output.unproven_axes;
         for (uint8_t i = 0; i < AXIS_COUNT; i++) {
             out.kind[i] = static_cast<uint32_t>(output.axis[i].kind);
             out.demand[i] = demand(output.axis[i]);
