@@ -109,7 +109,7 @@ inline bool inhibited(const Gimbal::Output &output)
     bool quiet = output.enabled_axes == 0;
     for (const Gimbal::Axis_Output &axis : output.axis) {
         quiet = quiet && axis.kind == Gimbal::Drive_Kind::NONE && axis.torque_nm == 0.0f &&
-                axis.rate_rads == 0.0f && axis.position_rad == 0.0f;
+                axis.rate_rads == 0.0f && axis.position_rad == 0.0f && axis.voltage_v == 0.0f;
     }
     return quiet;
 }

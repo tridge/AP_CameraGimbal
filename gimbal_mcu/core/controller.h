@@ -5,6 +5,7 @@
 #pragma once
 
 #include "algorithm.h"
+#include "monitor.h"
 #include "profile.h"
 #include "trajectory.h"
 #include "types.h"
@@ -45,9 +46,11 @@ private:
     struct Axis_State {
         Trajectory trajectory;
         Selected_Algorithm algorithm;
+        Axis_Monitor monitor;
     };
 
     uint32_t check_time(uint64_t now_us);
+    uint32_t check_motion(uint64_t now_us, const Sample &sample);
     uint32_t check_sample(uint64_t now_us, const Sample &sample);
     void latch(uint32_t faults, uint64_t now_us);
     void stop(State next, Stop_Reason reason);

@@ -12,11 +12,10 @@ import math
 from pathlib import Path
 import sys
 
-from .controller import AXES, CAMERA, Command, Controller, Sample, Vector
+from .controller import AXES, BOARD, CAMERA, Command, Controller, Sample, Vector
 
-PROFILE = Path(__file__).resolve().parents[1] / "boards/sim_a8/profile.cpp"
-TRACKING_LIMIT_RAD = math.radians(10)  # observer's bound, not a controller fault
-TOLERANCE = {"version": 1, "torque_nm": 1e-6, "setpoint_rad": 1e-6}
+PROFILE = Path(__file__).resolve().parents[1] / "boards" / BOARD / "profile.cpp"
+TOLERANCE = {"version": 1, "torque_nm": 1e-6, "voltage_v": 1e-4, "setpoint_rad": 1e-6}
 
 
 def pack(value):
@@ -34,21 +33,19 @@ def profile_hash():
     return hashlib.sha256(PROFILE.read_bytes()).hexdigest()
 
 
-def observed(output, sample):
-    tracking = sum(1 << axis for axis in range(3)
-                   if abs(output.setpoint_rad[axis] - sample.angle_rad[axis]) <= TRACKING_LIMIT_RAD)
-    return {"tracking_axes": tracking, "enabled_axes": output.enabled_axes, "state": output.state, "fault_bits": output.fault_bits,
+def observed(output):
+    return {"enabled_axes": output.enabled_axes, "state": output.state, "fault_bits": output.fault_bits,
             "command_result": output.command_result, "stop_reason": output.stop_reason,
             "torque_nm": [pack(axis.torque_nm) for axis in output.axis],
+            "voltage_v": [pack(axis.voltage_v) for axis in output.axis],
             "setpoint_rad": [pack(value) for value in output.setpoint_rad]}
 
 
 class Recorder:
     def __init__(self, gains, seed):
-        self.header = {"schema_version": 1, "profile": "sim_a8", "profile_sha256": profile_hash(),
-                       "algorithm": "pid_min", "algorithm_version": 1, "seed": seed, "initial_state": "BOOT",
-                       "axis_order": list(AXES), "gains": [list(axis) for axis in gains], "tolerance": TOLERANCE,
-                       "tracking_limit_rad": TRACKING_LIMIT_RAD}
+        self.header = {"schema_version": 1, "profile": BOARD, "profile_sha256": profile_hash(),
+                       "algorithm": "pid_voltage" if BOARD == "sim_a8_voltage" else "pid_min", "algorithm_version": 1, "seed": seed, "initial_state": "BOOT",
+                       "axis_order": list(AXES), "gains": [list(axis) for axis in gains], "tolerance": TOLERANCE}
         self.ticks = []
 
     def add(self, now_us, events, sample, command, disturbance, output, expected):
@@ -61,7 +58,7 @@ class Recorder:
                 "receipt_us": command.receipt_us, "expiry_us": command.expiry_us, "source": command.source,
                 "mode": command.mode, "frame": command.frame, "axes": command.axes, "takeover": command.takeover,
                 "angle_rad": [pack(v) for v in command.angle_rad], "rate_rads": [pack(v) for v in command.rate_rads]},
-            "disturbance_nm": list(disturbance), "expected": expected, "observed": observed(output, sample)})
+            "disturbance_nm": list(disturbance), "expected": expected, "observed": observed(output)})
 
     def save(self, path):
         with Path(path).open("w") as stream:
@@ -92,7 +89,7 @@ def replay(path):
     if header["schema_version"] != 1 or not ticks:
         raise ValueError("unsupported or empty trace")
     if header["profile_sha256"] != profile_hash():
-        raise ValueError("trace was recorded with a different sim_a8 profile")
+        raise ValueError("trace was recorded with a different board profile")
     controller = Controller(header["gains"])
     for tick in ticks:
         for event in tick["events"]:
@@ -104,7 +101,7 @@ def replay(path):
         for kind, values in ((Sample, fields), (Command, tick["command"])):
             records.append(None if values is None else kind(**{
                 name: Vector(*map(unpack, value)) if isinstance(value, list) else value for name, value in values.items()}))
-        actual = observed(controller.step(tick["now_us"], *records), records[0])
+        actual = observed(controller.step(tick["now_us"], *records))
         for name, value in actual.items():
             if differs(name, tick["observed"][name], value, header["tolerance"]):
                 return ({"tick": tick["tick"], "field": name, "recorded": tick["observed"][name], "replayed": value},

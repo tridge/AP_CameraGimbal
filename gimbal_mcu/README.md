@@ -32,12 +32,34 @@ sample and at most one command per tick. Rules worth knowing before changing it
   inhibits. `KEEP_ALIVE` extends the lease but never the motion.
 - A command received before the arm, or older than the last accepted one, is refused.
 
-One algorithm is compiled in, `pid_min` or `servo_min`. `pid_min` calls the C11
-[axis_pid.c](axis_pid.c), which stays the numerical reference. Board profiles under
-`boards/` hold every hardware number. Both current profiles are synthetic.
+One algorithm is compiled in: `pid_min` for torque, `pid_voltage` for a signed motor
+voltage or `servo_min` for position servos. Both PIDs call the C11 [axis_pid.c](axis_pid.c),
+which stays the numerical reference, but each refuses the other's gains. Board profiles
+under `boards/` hold every hardware number. All current profiles are synthetic.
 
-Not implemented yet: earth-frame control, which is refused, the `pid_filtered` build and
-a fault for an axis that runs away or stalls while staying within its speed and travel.
+## Runaway and stall protection
+
+[core/monitor.h](core/monitor.h) compares each joint with the demand it was given. Torque
+and voltage profiles without these thresholds are rejected. Each fault inhibits all axes.
+
+| Fault | Meaning |
+| --- | --- |
+| `OPPOSED` | The joint travels against the demand without slowing, e.g. a reversed motor |
+| `STALLED` | The error persists while the joint stays still |
+| `TRACKING` | The error stays large |
+| `SENSOR_MISMATCH` | Measured speed contradicts the change in measured angle |
+| `OVERSPEED` | Measured speed is beyond the profile's limit |
+
+An optional start-up check limits demand after each arm until the joint follows a demand
+or holds its pose. Holding still is weak evidence, so the other checks stay on afterwards.
+
+Know the limits. The bounds in [test_protection.py](tests/test_protection.py) hold for the
+synthetic loads and gains, and count motion before inhibit only. A free joint coasts on.
+A reversed joint resting on its stop within the stall error trips only once it is asked to
+move further. Holding the camera away from its target for the stall time also trips, and
+so can a throw faster than the motor can brake.
+
+Not implemented yet: earth-frame control, which is refused, and the `pid_filtered` build.
 Target tick time is unverified.
 
 ## Simulation

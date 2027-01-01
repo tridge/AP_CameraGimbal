@@ -30,6 +30,13 @@ MUTATIONS = (
     ("mode_change_not_seeded", "controller.cpp", "new_owner || mode != mode_[i]", "new_owner"),
     ("integrator_kept", "pid_min.cpp", "pid_.integral_torque = 0.0f;", ""),
     ("acceleration_unlimited", "trajectory.cpp", "const float step_rads = accel_max_radss_ * dt_s;", "const float step_rads = 1.0e9f;"),
+    ("opposed_ignored", "monitor.cpp", "return -along > limits_.opposed_travel_rad;", "return false;"),
+    ("braking_trips", "monitor.cpp", "speed < opposed_speed_rads_ * (1.0f - limits_.opposed_slowing)", "false"),
+    ("stall_ignored", "monitor.cpp", "now_us - stall_since_us_ >= limits_.stall_us", "false"),
+    ("tracking_ignored", "monitor.cpp", "now_us - tracking_since_us_ >= limits_.tracking_us", "false"),
+    ("mismatch_ignored", "monitor.cpp", "magnitude(mismatch_rad_) > limits_.mismatch_rad", "false"),
+    ("startup_unlimited", "monitor.cpp", "proven_ ? full_limit_ : full_limit_ * limits_.startup_demand", "full_limit_"),
+    ("startup_kept_between_arms", "monitor.cpp", "    proven_ = limits_.startup_demand == 0.0f;\n", "    proven_ = proven_ && hold_since_us_;\n"),
     ("shared_state", "controller.cpp", "        Axis_State &axis = axis_[i];", "        static Axis_State shared[AXIS_COUNT]; static bool once; if (!once) { once = true; for (uint8_t n = 0; n < AXIS_COUNT; n++) { shared[n] = axis_[n]; } }\n        Axis_State &axis = shared[i];"),
 )
 
@@ -104,7 +111,7 @@ def map_objects(link_map):
 
 
 def profiles(evidence):
-    evidence.report.update(profile=sorted(build.BOARD.values()), algorithm=["pid_min version 1", "servo_min version 1"])
+    evidence.report.update(profile=sorted(build.BOARD.values()), algorithm=["pid_min version 1", "servo_min version 1", "pid_voltage version 1"])
     decisions, selections = {}, []
     for algorithm, board in build.BOARD.items():
         for mode in build.HOST_MODES:
@@ -114,27 +121,27 @@ def profiles(evidence):
             evidence.check("PROFILE-BUILD", f"{board} {mode} exit status", done.returncode == 0, 0, done.returncode)
             decisions[board, mode] = [line for line in done.stdout.splitlines() if line.startswith('{"decision"')]
         rejected = [json.loads(line) for line in done.stdout.splitlines() if line.startswith('{"configuration"')]
-        selections.append({"board": board, "algorithm": algorithm, "gain_schema": 1, "numeric_format": "float32",
+        selections.append({"board": board, "algorithm": algorithm, "gain_schema": 2 if algorithm == "pid_voltage" else 1, "numeric_format": "float32",
                            "period_us": 1000, "excluded": sorted(set(build.BOARD) - {algorithm}),
                            "configurations": rejected})
     path = evidence.directory / "configurations.json"
     path.write_text(json.dumps(selections, indent=1) + "\n")
     reference = decisions["sim_a8", "optimized"]
-    evidence.check("PROFILE-DECISIONS", "both boards and builds decide identically", len(reference) == 400 and all(
+    evidence.check("PROFILE-DECISIONS", "all boards and builds decide identically", len(reference) == 400 and all(
         trace == reference for trace in decisions.values()), 400, len(reference), artifacts=[path])
 
     for algorithm, board_name in build.BOARD.items():
-        other = next(name for name in build.BOARD if name != algorithm)
         elf, link_map, graphs = build.arm_image(evidence, algorithm)
         loaded = map_objects(link_map)
         symbols = evidence.run([build.arm_tool(evidence, "nm"), "-C", elf]).stdout
-        excluded = {f"core_{other}"} | ({"gimbal_mcu_axis_pid"} if algorithm == "servo_min" else set())
+        excluded = {f"core_{other}" for other in build.BOARD if other != algorithm} | ({"gimbal_mcu_axis_pid"} if algorithm == "servo_min" else set())
         evidence.check("PROFILE-MAP", f"{board_name} includes {algorithm}", f"core_{algorithm}" in loaded,
                        f"core_{algorithm}", sorted(loaded), artifacts=[link_map])
         evidence.check("PROFILE-MAP", f"{board_name} excludes {sorted(excluded)}", not excluded & loaded,
                        [], sorted(excluded & loaded), artifacts=[link_map])
-        other_class = {"pid_min": "Pid_Min", "servo_min": "Servo_Min"}[other]
-        evidence.check("PROFILE-MAP", f"{board_name} has no {other_class} symbols", other_class not in symbols)
+        classes = {"pid_min": "Pid_Min", "servo_min": "Servo_Min", "pid_voltage": "Pid_Voltage"}
+        foreign = [name for other, name in classes.items() if other != algorithm and name in symbols]
+        evidence.check("PROFILE-MAP", f"{board_name} has no symbols of other algorithms", not foreign, [], foreign)
 
         board = json.loads((MCU / "boards" / board_name / "resources.json").read_text())
         used = memory_use(build.arm_tool(evidence, "readelf"), elf, board)
@@ -177,11 +184,16 @@ def profiles(evidence):
 
 
 def closed_loop(evidence):
-    evidence.report.update(profile="sim_a8 (synthetic)", algorithm="pid_min version 1", seed=[17, 18, 19])
+    evidence.report.update(profile=["sim_a8 (synthetic)", "sim_a8_voltage (synthetic)"],
+                           algorithm=["pid_min version 1", "pid_voltage version 1"], seed=[17, 18, 19])
     if not (ROOT / "build/gimbal_mcu/axis_pid.so").is_file():
         raise Blocked("build/gimbal_mcu/axis_pid.so is missing, run the make target")
-    for mode in build.HOST_MODES:
-        library = build.host_program(evidence, "controller", [MCU / "sim/controller_abi.cpp"], "pid_min", mode, shared=True)
+    runs = [(mode, "pid_min", "test_closed_loop") for mode in build.HOST_MODES]
+    runs += [(mode, algorithm, "test_protection") for algorithm in ("pid_min", "pid_voltage") for mode in build.HOST_MODES]
+    for mode, algorithm, module in runs:
+        label = mode if module == "test_closed_loop" else f"protection/{build.BOARD[algorithm]}/{mode}"
+        library = build.host_program(evidence, f"controller-{algorithm}", [MCU / "sim/controller_abi.cpp"],
+                                     algorithm, mode, shared=True)
         artifacts = evidence.directory / mode
         artifacts.mkdir(exist_ok=True)
         env = {**os.environ, "GIMBAL_CONTROLLER_LIB": str(library), "GIMBAL_EVIDENCE_DIR": str(artifacts)}
@@ -191,12 +203,12 @@ def closed_loop(evidence):
             if not Path(runtime).is_file():
                 raise Blocked("the address sanitizer runtime is missing")
             env.update(LD_PRELOAD=runtime, ASAN_OPTIONS="detect_leaks=0")
-        done = evidence.run([sys.executable, "-B", "-m", "gimbal_mcu.tests.test_closed_loop"], check=False, env=env)
-        evidence.collect(done.stdout, mode)
-        evidence.check("LOOP-BUILD", f"{mode} exit status", done.returncode == 0, 0, done.returncode,
+        done = evidence.run([sys.executable, "-B", "-m", f"gimbal_mcu.tests.{module}"], check=False, env=env)
+        evidence.collect(done.stdout, label)
+        evidence.check("LOOP-BUILD", f"{label} exit status", done.returncode == 0, 0, done.returncode,
                        artifacts=sorted(artifacts.iterdir()))
         ran = re.search(r"^Ran (\d+) tests?", done.stderr, re.M)
-        evidence.check("LOOP-BUILD", f"{mode} tests ran without skips", bool(ran) and int(ran[1]) > 0
+        evidence.check("LOOP-BUILD", f"{label} tests ran without skips", bool(ran) and int(ran[1]) > 0
                        and "skipped" not in done.stderr, "more than 0", ran and int(ran[1]))
     traces = [[json.loads(line)["observed"] for line in
                (evidence.directory / mode / "stale-input-1.ndjson").read_text().splitlines()[1:]]
@@ -210,9 +222,9 @@ def closed_loop(evidence):
 TASKS = {
     "closed-loop": (closed_loop, ("LOOP-POSE", "LOOP-LIMIT", "LOOP-RATE", "LOOP-DROPPED-STOP", "LOOP-RECENTER",
                                   "LOOP-FAULT", "LOOP-DISARM", "LOOP-REPLAY", "LOOP-NEGATIVE", "LOOP-PLANT",
-                                  "LOOP-SENSOR", "LOOP-BUILD")),
+                                  "LOOP-SENSOR", "LOOP-BUILD", "GUARD-REVERSED", "GUARD-NORMAL")),
     "core": (core, ("CORE-UNITS", "CORE-ARM", "CORE-SAMPLE", "CORE-TIME", "CORE-FAULT", "CORE-LEASE", "CORE-COMMAND",
-                    "CORE-PID", "CORE-TRAJECTORY", "CORE-UPDATE", "CORE-REPLAY", "CORE-DRIVE", "CORE-BUILD",
+                    "CORE-PID", "CORE-TRAJECTORY", "CORE-UPDATE", "CORE-PROTECTION", "CORE-REPLAY", "CORE-DRIVE", "CORE-BUILD",
                     "CORE-PORTABLE", "CORE-NEGATIVE", "CORE-EVIDENCE")),
     "profiles": (profiles, ("PROFILE-DESCRIPTOR", "PROFILE-REJECT", "PROFILE-OUTPUT", "PROFILE-DECISIONS",
                             "PROFILE-BUILD", "PROFILE-MAP", "PROFILE-BUDGET", "PROFILE-LIMIT", "PROFILE-NEGATIVE")),

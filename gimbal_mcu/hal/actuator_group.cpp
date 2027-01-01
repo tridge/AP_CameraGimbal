@@ -34,6 +34,7 @@ bool Actuator_Group::accepts(uint8_t axis, const Axis_Output &demand) const
     case Drive_Kind::TORQUE: value = demand.torque_nm; break;
     case Drive_Kind::ANGULAR_RATE: value = demand.rate_rads; break;
     case Drive_Kind::POSITION: value = demand.position_rad; break;
+    case Drive_Kind::VOLTAGE: value = demand.voltage_v; break;
     case Drive_Kind::NONE: return false;
     }
     return value >= limits.demand_min && value <= limits.demand_max;  // false for NaN

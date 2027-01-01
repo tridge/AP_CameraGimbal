@@ -1,4 +1,4 @@
-"""Python view of Gimbal::Controller built for the sim_a8 profile."""
+"""Python view of Gimbal::Controller built for one simulated A8 board."""
 import ctypes as ct
 import os
 from pathlib import Path
@@ -11,10 +11,12 @@ CAMERA = 1  # Source::CAMERA
 HOLD, ANGLE, RATE, RECENTER, KEEP_ALIVE = range(5)
 STATES = ("BOOT", "CHECKS", "READY", "ACTIVE", "FAULT", "UPDATE_PENDING")
 FAULTS = ("CONFIG", "TIME_REVERSED", "TIME_EARLY", "DEADLINE_MISSED", "SAMPLE_FUTURE", "SAMPLE_REVERSED",
-          "SAMPLE_STALE", "AXIS_INVALID", "NON_FINITE", "OUT_OF_TRAVEL", "OVERSPEED", "DRIVE", "CONTROL")
+          "SAMPLE_STALE", "AXIS_INVALID", "NON_FINITE", "OUT_OF_TRAVEL", "OVERSPEED", "DRIVE", "CONTROL",
+          "OPPOSED", "STALLED", "TRACKING", "SENSOR_MISMATCH")
 RESULTS = ("NONE", "ACCEPTED", "NOT_ACTIVE", "BAD_SOURCE", "FUTURE", "EXPIRED", "REPLAYED", "BAD_LIFETIME",
            "LEASE_HELD", "BAD_MODE", "BAD_FRAME", "BAD_AXES", "BAD_TARGET")
 STOPS = ("NONE", "DISARMED", "LEASE_EXPIRED", "FAULT", "UPDATE")
+VOLTAGE = 4  # Drive_Kind::VOLTAGE
 Vector = ct.c_float * 3
 
 
@@ -34,14 +36,15 @@ class Command(ct.Structure):
 
 
 class AxisOutput(ct.Structure):
-    _fields_ = [("kind", ct.c_uint8), ("torque_nm", ct.c_float), ("rate_rads", ct.c_float), ("position_rad", ct.c_float)]
+    _fields_ = [("kind", ct.c_uint8), ("torque_nm", ct.c_float), ("rate_rads", ct.c_float), ("position_rad", ct.c_float),
+                ("voltage_v", ct.c_float)]
 
 
 class Output(ct.Structure):
     _fields_ = [("enabled_axes", ct.c_uint8), ("axis", AxisOutput * 3), ("state", ct.c_uint8),
                 ("fault_bits", ct.c_uint32), ("primary_fault", ct.c_uint8), ("fault_time_us", ct.c_uint64),
                 ("stop_reason", ct.c_uint8), ("command_result", ct.c_uint8), ("lease_source", ct.c_uint8),
-                ("saturated_axes", ct.c_uint8), ("setpoint_rad", Vector), ("setpoint_rads", Vector)]
+                ("saturated_axes", ct.c_uint8), ("setpoint_rad", Vector), ("setpoint_rads", Vector), ("unproven_axes", ct.c_uint8)]
 
 
 library = ct.CDLL(str(LIBRARY))
@@ -57,6 +60,12 @@ library.gimbal_step.argtypes = [ct.c_void_p, ct.c_uint64, ct.POINTER(Sample), ct
 library.gimbal_step.restype = None
 library.gimbal_limits.argtypes = [ct.c_uint8, Vector, ct.POINTER(ct.c_uint32)]
 library.gimbal_limits.restype = None
+
+library.gimbal_board.restype = ct.c_char_p
+BOARD = library.gimbal_board().decode()
+_gains = (Vector * 3)()
+library.gimbal_default_gains(_gains)
+DEFAULT_GAINS = {name: tuple(axis) for name, axis in zip(AXES, _gains)}
 
 _sizes = (ct.c_size_t * 4)()
 library.gimbal_sizes(_sizes)
