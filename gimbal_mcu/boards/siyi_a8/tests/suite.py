@@ -288,7 +288,13 @@ def usb_capability():
     folder = f"no-driver-{os.getpid()}"
     try:
         VARIANTS[folder] = "-DSIYI_A8_USB_LOADER_ENTRY=1"
-        result = build(folder, CHECKED)
+        source = BUILD / folder / "source"
+        shutil.copytree(CHECKED, source, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        driver = source / "boards/siyi_a8/usb.cpp"
+        entry = 'extern "C" void usb_loader_entry('
+        need(driver.read_text().count(entry) == 1, "the driver has no single entry to remove")
+        driver.write_text(driver.read_text().replace(entry, 'extern "C" void usb_entry_removed('))
+        result = build(folder, source)
         need(result.returncode != 0 and "usb_loader_entry" in result.stderr,
              "an image that claims the USB path links without a USB driver")
     finally:
