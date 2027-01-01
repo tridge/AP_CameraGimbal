@@ -333,7 +333,7 @@ def overrun():
 
 # Shared records and the interrupt priority of each side. A word that one side writes and the
 # other only reads whole is not listed: control_wanted, overruns, motor_trip_reasons, stage.
-MAIN, CONTROL, SENSOR = 256, PRIORITY[PENDSV], PRIORITY[SPI]
+MAIN, CONTROL, SENSOR = 256, PENDSV, SPI
 SHARED = {"command": CONTROL, "vehicle": CONTROL, "has_command": CONTROL, "disarm_wanted": CONTROL, "reserved": CONTROL,
           "published": CONTROL, "output": CONTROL, "pointing_memory": CONTROL, "latest": SENSOR, "frames": SENSOR}
 
@@ -363,7 +363,7 @@ def shared_data():
         level = min((PRIORITY.get(s[0], -1) for s in m.stack), default=MAIN)
         level = min(level, u.reg_read(UC_ARM_REG_BASEPRI) or MAIN)
         seen.setdefault(name, set()).add((number, kind == UC_MEM_WRITE))
-        if level > SHARED[name]:
+        if level > PRIORITY[SHARED[name]]:
             wrong.setdefault((name, number), hex(u.reg_read(UC_ARM_REG_PC)))
     for name in SHARED:
         start_, size = where[name]

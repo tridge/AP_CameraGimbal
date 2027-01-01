@@ -1,4 +1,10 @@
 // IMU and three absolute encoders on SPI2, read by DMA once per tick.
+//
+// Only the sensor interrupt touches the bus: the tick asks it to begin a round, so neither can
+// cut into the other's chip selects. An encoder reply has no parity or status that we know of,
+// and a lost or extra byte would shift every later angle. So each round starts with an empty
+// receiver, counts every byte, and ends by reading the IMU's fixed identity. A round that
+// fails any of these gives no frame at all.
 // Encoder registers are never written: they hold the electrical zero of this unit
 // [electrical_offset_encoder]. The only word sent to an encoder is the 0x0000 angle read.
 #include <string.h>
@@ -17,12 +23,14 @@ struct Device {
 };
 
 // [imu.chip_select] [angle.chip_select]. First the IMU power register, which stock also
-// checks before each sample (board-check item 8), then the sample, then enum Encoder.
+// checks before each sample (board-check item 8), then the sample, then enum Encoder, and
+// last the identity.
 constexpr Device DEVICES[] = {
-    {GPIOC, 10, 2}, {GPIOC, 10, 15}, {GPIOB, 3, 2}, {GPIOB, 4, 2}, {GPIOB, 5, 2}};
-constexpr uint8_t DEVICE_COUNT = 5;
+    {GPIOC, 10, 2}, {GPIOC, 10, 15}, {GPIOB, 3, 2}, {GPIOB, 4, 2}, {GPIOB, 5, 2}, {GPIOC, 10, 2}};
+constexpr uint8_t DEVICE_COUNT = 6, IDENTITY = 5;
 constexpr uint8_t SAMPLE = 1, FIRST_ENCODER = 2;
 constexpr uint8_t IMU_POWER = 0x4E, IMU_POWER_ON = 0x0F;
+constexpr uint8_t IMU_WHO_AM_I = 0x75, IMU_ID = 0x3D;  // [imu.who_am_i]
 constexpr uint8_t IDLE = 0xFF;
 constexpr uint8_t STUCK_LIMIT = 20;
 constexpr uint32_t IMU_STALE_US = 1000000;
@@ -33,14 +41,19 @@ constexpr uint32_t RX = dma1_channel(4), TX = dma1_channel(5);
 const uint8_t IMU_COMMAND[15] = {0x80 | 0x1D};
 const uint8_t ENCODER_COMMAND[2] = {0, 0};
 const uint8_t POWER_CHECK[2] = {0x80 | IMU_POWER, 0};
+const uint8_t IDENTITY_CHECK[2] = {0x80 | IMU_WHO_AM_I, 0};
 const uint8_t POWER_REPAIR[2] = {IMU_POWER, IMU_POWER_ON};
 
-volatile uint8_t active = IDLE;
+volatile uint8_t active = IDLE;  // written by the sensor interrupt only
+volatile bool round_wanted;
+bool intact;  // no byte too many or too few in this round
 uint8_t receive[DEVICE_COUNT][16];
 Sensor_Frame frames[2];
 volatile uint8_t newest;
-volatile uint32_t completed;
+volatile uint32_t completed;  // rounds, with or without a frame
+volatile uint32_t accepted;   // frames
 volatile uint32_t timeouts;
+volatile uint32_t rejected;
 uint8_t stuck[ENCODER_COUNT];
 uint8_t last_imu[14];
 uint64_t imu_changed_us;
@@ -66,10 +79,11 @@ void transfer(uint8_t index)
     reg32(RX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_DONE_IRQ;
     reg32(TX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_TO_PERIPHERAL;
     reg32(RX + DMA_MEMORY) = reinterpret_cast<uint32_t>(receive[index]);
-    const uint8_t *command = index >= FIRST_ENCODER ? ENCODER_COMMAND
-                             : index == SAMPLE      ? IMU_COMMAND
-                             : repairing            ? POWER_REPAIR
-                                                    : POWER_CHECK;
+    const uint8_t *command = index == IDENTITY        ? IDENTITY_CHECK
+                             : index >= FIRST_ENCODER ? ENCODER_COMMAND
+                             : index == SAMPLE        ? IMU_COMMAND
+                             : repairing              ? POWER_REPAIR
+                                                      : POWER_CHECK;
     reg32(TX + DMA_MEMORY) = reinterpret_cast<uint32_t>(command);
     reg32(RX + DMA_COUNT) = device.length;
     reg32(TX + DMA_COUNT) = device.length;
@@ -79,13 +93,44 @@ void transfer(uint8_t index)
         DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_TO_PERIPHERAL | DMA_ENABLE;
 }
 
+bool byte_waiting()
+{
+    return (reg32(SPI2_STS) & SPI_RX_READY) != 0;
+}
+
+// Cuts off an old round, if any, and starts a new one with an empty receiver.
+void begin_round()
+{
+    reg32(RX + DMA_CTRL) = 0;
+    reg32(TX + DMA_CTRL) = 0;
+    reg32(DMA1 + DMA_CLEAR) = dma_flags(4) | dma_flags(5);
+    if (active != IDLE) {
+        // Stock waits for ever here with the last motor vector applied. This abort is
+        // the bound: a transfer may never outlive one tick.
+        deselect_all();
+        timeouts = timeouts + 1;
+    }
+    reg32(SPI2_CTRL1) = SPI_RUN & ~0x40U;
+    reg32(SPI2_CTRL1) = SPI_RUN;
+    reg_touch(SPI2_DAT);
+    receive[IDENTITY][1] = 0;
+    intact = !byte_waiting();
+    transfer(0);
+}
+
 int16_t big_endian(const uint8_t *p)
 {
     return static_cast<int16_t>(p[0] << 8 | p[1]);
 }
 
-void finish()
+// False if the round cannot be trusted. The last frame then stays as it is.
+bool finish()
 {
+    completed = completed + 1;
+    if (!intact || receive[IDENTITY][1] != IMU_ID) {
+        rejected = rejected + 1;
+        return false;
+    }
     const uint64_t now = time_us();
     Sensor_Frame &frame = frames[newest ^ 1];
     frame.time_us = now;
@@ -123,7 +168,8 @@ void finish()
         frame.encoder_valid[i] = stuck[i] < STUCK_LIMIT;
     }
     newest = newest ^ 1;
-    completed = completed + 1;
+    accepted = accepted + 1;
+    return true;
 }
 
 // Polled byte exchange for setup only. Returns false on timeout.
@@ -174,7 +220,7 @@ bool imu_modify(uint8_t address, uint8_t clear, uint8_t set)
 bool imu_setup()
 {
     uint8_t id = 0;
-    if (!imu_write(0x76, 0) || !imu_read(0x75, id) || id != 0x3D || !imu_write(0x11, 1)) {
+    if (!imu_write(0x76, 0) || !imu_read(IMU_WHO_AM_I, id) || id != IMU_ID || !imu_write(0x11, 1)) {
         return false;
     }
     delay_us(100000);
@@ -208,24 +254,10 @@ void sensors_init()
     reg32(NVIC_ISER) = 1U << IRQ_SPI_DMA;
 }
 
-bool sensors_start()
+void sensors_start()
 {
-    bool on_time = true;
-    if (active != IDLE) {
-        // Stock waits for ever here with the last motor vector applied. This abort is
-        // the bound: a transfer may never outlive one tick.
-        reg32(RX + DMA_CTRL) = 0;
-        reg32(TX + DMA_CTRL) = 0;
-        reg32(DMA1 + DMA_CLEAR) = dma_flags(4) | dma_flags(5);
-        deselect_all();
-        reg32(SPI2_CTRL1) = SPI_RUN & ~0x40U;
-        reg32(SPI2_CTRL1) = SPI_RUN;
-        reg_touch(SPI2_DAT);
-        timeouts = timeouts + 1;
-        on_time = false;
-    }
-    transfer(0);
-    return on_time;
+    round_wanted = true;
+    reg32(NVIC_SET_PENDING) = 1U << IRQ_SPI_DMA;
 }
 
 bool sensors_running()
@@ -243,9 +275,14 @@ uint32_t sensors_completed()
     return completed;
 }
 
+uint32_t sensors_accepted()
+{
+    return accepted;
+}
+
 uint32_t sensors_timeouts()
 {
-    return timeouts;
+    return timeouts + rejected;
 }
 
 bool imu_identified()
@@ -259,10 +296,16 @@ using namespace Siyi_A8;
 
 extern "C" void spi_dma_irq()
 {
+    if (round_wanted) {
+        round_wanted = false;
+        begin_round();
+        return;
+    }
     reg32(DMA1 + DMA_CLEAR) = dma_flags(4) | dma_flags(5);
     if (active == IDLE || reg32(RX + DMA_COUNT) != 0) {
         return;  // completion of an aborted transfer
     }
+    intact = intact && reg32(TX + DMA_COUNT) == 0 && !byte_waiting();
     reg32(RX + DMA_CTRL) = 0;
     reg32(TX + DMA_CTRL) = 0;
     select(DEVICES[active], false);
@@ -271,6 +314,7 @@ extern "C" void spi_dma_irq()
         return;
     }
     active = IDLE;
-    finish();
-    sensors_ready_irq();
+    if (finish()) {
+        sensors_ready_irq();
+    }
 }

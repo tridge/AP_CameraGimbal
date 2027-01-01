@@ -75,11 +75,12 @@ inline uint32_t mask_shared()
     __asm volatile("mrs %0, basepri\n msr basepri, %1\n isb" : "=&r"(previous) : "r"(0x40) : "memory");
     return previous;
 }
+constexpr uint32_t CONTROL_PRIORITY = 0x80;  // below the sensors at 0x40, above USB at 0xC0
 // Holds back control (and USB) only. The sensor and motor interrupts go on.
 inline uint32_t hold_control()
 {
     uint32_t previous;
-    __asm volatile("mrs %0, basepri\n msr basepri_max, %1\n isb" : "=&r"(previous) : "r"(0xC0) : "memory");
+    __asm volatile("mrs %0, basepri\n msr basepri_max, %1\n isb" : "=&r"(previous) : "r"(CONTROL_PRIORITY) : "memory");
     return previous;
 }
 inline void unmask_shared(uint32_t previous)
@@ -102,12 +103,13 @@ struct Sensor_Frame {
 void sensors_init();
 // Tick interrupt. Starts a read of the IMU and all encoders. Returns false if the previous read
 // had not finished, after aborting it.
-bool sensors_start();
-void sensors_ready_irq();      // in main.cpp, called from the sensor interrupt for every read
+void sensors_start();          // tick only
+void sensors_ready_irq();      // in main.cpp, called from the sensor interrupt for every frame
 bool sensors_running();
 const Sensor_Frame &sensors_latest();  // control tick, or under mask_shared()
-uint32_t sensors_completed();
-uint32_t sensors_timeouts();
+uint32_t sensors_completed();  // rounds, good or not
+uint32_t sensors_accepted();   // rounds that gave a frame
+uint32_t sensors_timeouts();   // rounds cut off late or rejected
 bool imu_identified();
 
 // Serial ports. A fault stays in its port: the port is restarted a few times, then marked
@@ -145,6 +147,12 @@ struct Joint_Calibration {
     float zero_counts;
     bool valid;
 };
+// How old a time is. An interrupt may have stored it after the caller looked at the clock.
+constexpr uint64_t age_us(uint64_t now, uint64_t then)
+{
+    return now > then ? now - then : 0;
+}
+
 constexpr uint32_t GYRO_TABLE_SIZE = 65;  // whole degrees from 0
 struct Imu_Record {
     float gyro_table[GYRO_TABLE_SIZE][3];
@@ -175,6 +183,7 @@ void motor_init();
 void motor_off();           // any context. Counts as a trip if they were driven
 void motor_stop();          // main loop, on request. Off, and no fault
 bool motor_active();
+void motor_frame_lost();  // tick, when too many frames in a row are missing
 // Sensor interrupt, for every new frame. It interrupts control, so it uses the last complete
 // demand, and turns the drives off when that gets old. Nothing else drives a motor.
 void motor_tick(const Sensor_Frame &frame, bool healthy);

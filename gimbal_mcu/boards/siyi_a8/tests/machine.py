@@ -31,7 +31,7 @@ PHASES = [(0x40000838, "B", 7), (0x4000083C, "B", 8), (0x40000840, "B", 9),
 COMPARES = [p[0] for p in PHASES]
 CALIBRATION_RANGE = range(0x0807D800, 0x0807F800)
 TICK, SPI, PENDSV, HARDFAULT = 15, 30, 14, 3
-PRIORITY = {TICK: 0x00, SPI: 0x40, PENDSV: 0xC0}
+PRIORITY = {TICK: 0x00, SPI: 0x40, PENDSV: 0xC0}  # as documented. Runs use the registers
 REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_LR,
         UC_ARM_REG_PC)
 FLOATS = [getattr(__import__("unicorn.arm_const", fromlist=["x"]), f"UC_ARM_REG_S{i}") for i in range(32)]
@@ -98,6 +98,8 @@ class Machine:
         self.flags = 0
         self.crystal = True
         self.spi_hang = False
+        self.hang_step = None     # (chip, receive buffer) of a transfer that never ends
+        self.hide_extra = False   # a byte too many is not reported by the status register
         self.imu = {0x75: 0x3D}
         self.imu_noise = True
         self.temperature = 30.0
@@ -183,6 +185,8 @@ class Machine:
         self.pending = set()
         self.stack = []          # (exception number, sp, floats)
         self.events = []         # (time, action)
+        self.spi_full = self.spi_slipped = self.dma_done = False
+        self.extra = bytearray()  # bytes that wait in the SPI receiver without having been asked for
         self.next_tick = None
         self.reset_cause = None
         self.stop_reason = None
@@ -304,11 +308,13 @@ class Machine:
             self.w32(a, int(self.flash_busy))
             self.time += 1.2 if self.flash_busy else 0  # ten cycles a poll at 8 MHz
         elif a == 0x40003808:
-            self.w32(a, 3)
+            self.w32(a, 2 | (self.spi_full and not self.hide_extra))
         elif a in (0x40004800, 0x40005000):
             self.w32(a, self.serial_error.get(3 if a == 0x40004800 else 5, 0))
         elif a == 0x4000380C:
             self.w32(a, self.spi_rx)
+            self.spi_full = False
+            self.extra.clear()
         elif a in (0x40020858, 0x40020C58):
             self.w32(a, 0x20)
         elif a in (0x40020808, 0x40020C08):
@@ -348,6 +354,12 @@ class Machine:
             self._erase()
         elif a == 0x4000380C:
             self._spi_byte(value & 0xFF)
+        elif a == 0x40003800 and not value & 0x40:
+            self.spi_slipped = False
+            if self.r32(0x40020044) & 1:
+                self.violations.append(("SPI switched off under its DMA", hex(u.reg_read(UC_ARM_REG_PC))))
+        elif a == 0x40020004 and value & 0xF000:
+            self.dma_done = False
         elif a == 0x40020058 and value & 1:
             self._spi_dma()
         elif a == 0x40020044 and not value & 1:
@@ -365,6 +377,8 @@ class Machine:
             bank = 1 if a < 0x40020C00 else 2
             self.w32(a - 8 + 0x4C, self.adc[bank, self.r32(a - 8 + 0x34) & 31])
             self.w32(a - 8, 2)
+        elif a == 0xE000E200 and value & 1 << 14:
+            self.pending.add(SPI)
         elif a == 0xE000E010 and value & 1:
             self.next_tick = self.time + self._tick_us()
         elif a == 0xE000ED04 and value & 1 << 28:
@@ -376,6 +390,8 @@ class Machine:
     def _select(self):
         b, c = self.r32(GPIO["B"] + 12), self.r32(GPIO["C"] + 12)
         low = [i for i, x in enumerate((c >> 10, b >> 3, b >> 4, b >> 5)) if not x & 1]
+        if len(low) > 1 and self.next_tick is not None:
+            self.violations.append(("two chips selected", low, hex(self.uc.reg_read(UC_ARM_REG_PC))))
         now = low[0] if len(low) == 1 else None
         if now != self.spi_selected:
             self.spi_selected, self.spi_step = now, 0
@@ -397,6 +413,12 @@ class Machine:
                 self.violations.append(("non-zero byte sent to an encoder", out))
             word = self.encoders[self.spi_selected - 1] << 4 if self.encoders else 0xFFFF
             self.spi_rx = word >> (0 if step & 1 else 8) & 0xFF
+        self.spi_full = True
+        if self.spi_slipped:
+            self.spi_rx = self.spi_rx << 1 & 0xFF | 1
+        if self.extra:  # the receiver hands out the oldest byte first
+            self.extra.append(self.spi_rx)
+            self.spi_rx = self.extra.pop(0)
 
     def _imu_sample(self):
         raw = round((self.temperature - 25) * 132.48)
@@ -409,7 +431,8 @@ class Machine:
             self.imu[0x1D + 2 * i], self.imu[0x1E + 2 * i] = b
 
     def _spi_dma(self):
-        if self.spi_hang:
+        if self.spi_hang or self.spi_selected is not None and self.hang_step == (self.spi_selected, self.r32(0x40020050)):
+            self.spi_slipped = True  # cut off within a byte
             return
         count, rx, tx = self.r32(0x40020048), self.r32(0x40020050), self.r32(0x40020064)
 
@@ -421,6 +444,8 @@ class Machine:
             self.uc.mem_write(rx, bytes(data))
             self.w32(0x40020048, 0)
             self.w32(0x4002005C, 0)
+            self.spi_full = bool(self.extra)
+            self.dma_done = True
             self.pending.add(SPI)
         self.events.append((self.time + 0.5 * count, done, "spi"))
 
@@ -451,6 +476,8 @@ class Machine:
     def _leave(self):
         u = self.uc
         number, sp, floats, fpscr, frame = self.stack.pop()
+        if number == SPI and self.dma_done:
+            self.pending.add(SPI)  # the channel still asks
         values = struct.unpack("<8I", u.mem_read(frame, 32))
         u.reg_write(UC_ARM_REG_IPSR, self.stack[-1][0] if self.stack else 0)
         for r, v in zip(FLOATS, floats):
@@ -474,6 +501,8 @@ class Machine:
             self.next_tick += self._tick_us()
         if self.uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
             return False
+        PRIORITY.update({TICK: self.uc.mem_read(0xE000ED23, 1)[0], PENDSV: self.uc.mem_read(0xE000ED22, 1)[0],
+                         SPI: self.uc.mem_read(0xE000E40E, 1)[0]})
         level = min((PRIORITY.get(s[0], -1) for s in self.stack), default=256)
         level = min(level, self.uc.reg_read(UC_ARM_REG_BASEPRI) or 256)
         ready = min(self.pending, key=PRIORITY.get, default=None)

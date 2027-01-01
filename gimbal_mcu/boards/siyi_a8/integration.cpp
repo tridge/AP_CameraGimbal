@@ -78,8 +78,8 @@ Link &link = *reinterpret_cast<Link *>(link_memory);
 char build_text[APCAM_GMCU_VERSION + 1];
 Gimbal::Command waiting;
 bool has_waiting;
-uint64_t attitude_us, updated_us, overrun_us;
-uint32_t last_overruns;
+uint64_t attitude_us, updated_us, missed_us;
+uint32_t last_missed;
 
 // Different after every reset. The low 9 bits are the boot guard's place in its page, which
 // moves with each start. The rest mixes RAM that is random after power loss and carries the
@@ -106,11 +106,12 @@ uint8_t link_health(Status_Health health)
 
 Status status_now(uint64_t now_us)
 {
-    if (control_overruns() != last_overruns) {
-        last_overruns = control_overruns();
-        overrun_us = now_us;
+    const uint32_t missed = control_overruns() + sensors_timeouts();
+    if (missed != last_missed) {
+        last_missed = missed;
+        missed_us = now_us;
     }
-    const bool late = overrun_us != 0 && now_us - overrun_us < 1000000;
+    const bool late = missed_us != 0 && age_us(now_us, missed_us) < 1000000;
     Status status = control_status();
     const Board_Health board = board_health_latest();
     status.link_health[APCAM_GMCU_LINK_EXTERNAL] = link_health(board.external_link);

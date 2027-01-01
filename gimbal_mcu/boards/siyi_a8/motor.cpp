@@ -38,6 +38,10 @@ void motor_stop()
 {
 }
 
+void motor_frame_lost()
+{
+}
+
 bool motor_active()
 {
     return false;
@@ -85,13 +89,14 @@ enum Request : uint32_t { STOP = 0, FIXED = 1, CONTROLLER = 2 };
 enum Trip : uint32_t {
     TRIP_PERMIT = 1,
     TRIP_CLOCK = 2,
-    TRIP_UNHEALTHY = 4,
+    TRIP_UNHEALTHY = 4,     // switched off by the tick
     TRIP_ENCODER = 8,
     TRIP_SUPPLY = 16,
     TRIP_CURRENT = 32,
     TRIP_DEMAND = 64,
     TRIP_EXPIRED = 128,
     TRIP_CONTROL_LATE = 256,  // control has not finished a step for 1 ms
+    TRIP_FRAME_LOST = 1024,   // sensor frames late or damaged, see RULES.lost_frames_max
     TRIP_STOPPED = 512,       // the controller itself stopped. No fault of the drive
 };
 
@@ -173,8 +178,8 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     // a saturated or old one. The supply never scales the demand: stock assumes 9 V.
     const Adc_Frame &adc = adc_latest();
     const uint64_t now = time_us();
-    const bool missing = adc.time_us == 0 || now - adc.time_us > 200000;
-    if (missing ? adc.time_us == 0 || now - adc.time_us > RULES.readings_max_age_us
+    const bool missing = adc.time_us == 0 || age_us(now, adc.time_us) > 200000;
+    if (missing ? adc.time_us == 0 || age_us(now, adc.time_us) > RULES.readings_max_age_us
                 : adc.supply_raw == 0 || adc.supply_raw >= 4090 || !(adc.supply_v > 10.0f)) {
         trips |= TRIP_SUPPLY;
     }
@@ -263,6 +268,15 @@ void motor_stop()
     unmask_shared(mask);
 }
 
+// A start that this cuts into sees off_calls change and ends off, as UNHEALTHY.
+void motor_frame_lost()
+{
+    if (stage == Stage::ACTIVE) {
+        motor_trip_reasons = TRIP_FRAME_LOST;
+    }
+    motor_off();
+}
+
 void motor_demand(const Motor_Demand &demand)
 {
     const uint32_t mask = mask_shared();
@@ -285,6 +299,7 @@ bool motor_tripped()
 
 void motor_tick(const Sensor_Frame &frame, bool healthy)
 {
+    const uint32_t off_before = off_calls;  // first, so that no switch-off goes unseen
     const uint32_t wanted = request();
     if (wanted != FIXED && wanted != CONTROLLER) {
         if (stage != Stage::RELEASED) {
@@ -304,7 +319,6 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
         }
         return;
     }
-    const uint32_t off_before = off_calls;
     if (follow && !latest.enabled) {
         if (stage == Stage::ACTIVE) {
             motor_off();

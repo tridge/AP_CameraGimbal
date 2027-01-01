@@ -22,6 +22,7 @@ from pathlib import Path
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UcError
 from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_SP
 
+import bus_cases
 import whole_path
 from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINED, STATE, Machine, PowerCut, \
     flash_image, symbols
@@ -1286,8 +1287,8 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
     serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, host_logic)}
-CASES.update({name: (function,) for name, function in whole_path.CASES.items()})
-whole_path.S = sys.modules[__name__]
+CASES.update({name: (function,) for part in (whole_path, bus_cases) for name, function in part.CASES.items()})
+whole_path.S = bus_cases.S = sys.modules[__name__]
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
     for _how in ("crash", "hang"):
         CASES[f"early-{_how}-{_place}"] = (early_crash, _place, _how)
@@ -1338,7 +1339,7 @@ MUTANTS = {
     "fault-keeps-vector": ("injected-faults", "unlocked", B + "startup.cpp", OFF, "    heater_output_kill();"),
     "fault-keeps-heater": ("injected-faults", "unlocked", B + "startup.cpp", OFF, "    motor_off();"),
     "fault-loops": ("injected-faults", "unlocked", B + "startup.cpp", "    reg32(SCB_AIRCR) = AIRCR_RESET;", ""),
-    "bus-timeout-ignored": ("stalls", "unlocked", B + "main.cpp", "if (!sensors_start())", "if (sensors_start(), false)"),
+    "bus-timeout-ignored": ("stalls", "unlocked", B + "main.cpp", "            motor_frame_lost();\n", ""),
     "no-stall-check": ("stalls", "unlocked", B + "main.cpp", "CONTROL_STALL_US = 2000", "CONTROL_STALL_US = 900000000"),
     "always-feed": ("watchdog-alone", "path", B + "main.cpp", "if (verdict.feed)", "if (true)"),
     "stock-heater-cut-off": ("heater-overrun", "path", D + "heater_control.cpp",
@@ -1350,6 +1351,48 @@ MUTANTS = {
     "pwm-mode-1": ("motor-config", "unlocked", B + "motor.cpp", "timer_setup(TIM3, 0, 0x7878", "timer_setup(TIM3, 0, 0x6868"),
     "swapped-phase": ("motor-equal-0", "unlocked", B + "motor.cpp", PHASE_BC.format("b", "c"), PHASE_BC.format("c", "b")),
     "rounded-compare": ("motor-equal-0", "unlocked", D + "commutation.cpp", "four_counts / 4.0f)", "four_counts / 4.0f + 0.5f)"),
+    "axis-order": ("path-levels-and-points", "unlocked", B + "control.cpp", "{ENCODER_ROLL, ENCODER_PITCH, ENCODER_YAW}", "{ENCODER_PITCH, ENCODER_ROLL, ENCODER_YAW}"),
+    "voltage-sign": ("path-levels-and-points", "unlocked", B + "control.cpp", "Pointing::q_voltage(i, output.axis[i].voltage_v)", "-Pointing::q_voltage(i, output.axis[i].voltage_v)"),
+    "small-stack": ("path-levels-and-points", "unlocked", B + "siyi_a8.ld", "_stack_size = 0x4000", "_stack_size = 0x2800"),
+    "disarm-after-step": ("path-disarm", "unlocked", B + "control.cpp", "    if (disarm_wanted) {\n        pointing.disarm();\n", "    if (disarm_wanted) {\n"),
+    "disarm-not-at-once": ("path-disarm", "unlocked", B + "integration.cpp", "        control_disarm();\n", ""),
+    "overrun-not-counted": ("path-overrun", "unlocked", B + "main.cpp", "        overruns = overruns + 1;\n", ""),
+    "late-control-drives-on": ("path-overrun", "unlocked", B + "motor.cpp", "DEMAND_TICKS_MAX = 4", "DEMAND_TICKS_MAX = 4000"),
+    "demand-torn": ("path-shared-data", "unlocked", B + "motor.cpp", "    const uint32_t mask = mask_shared();\n    latest = demand;", "    const uint32_t mask = hold_control();\n    latest = demand;"),
+    "hold-too-weak": ("path-shared-data", "unlocked", B + "board.h", "\"r\"(CONTROL_PRIORITY)", "\"r\"(0xC0)"),
+    "frame-torn": ("path-shared-data", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();", "const uint32_t mask = hold_control();"),
+    "save-while-driving": ("path-settings", "unlocked", B + "control.cpp", "    reserved = idle;\n    return idle;", "    reserved = idle;\n    return true;"),
+    "save-not-verified": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "!= checksum(number, data)", "== 0xFFFFFFFF"),
+    "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (SLOTS", "    next_slot = newest;\n    if (SLOTS"),
+    "link-health-lost": ("path-reports", "path", B + "integration.cpp", "link_health(board.external_link)", "link_health(board.usb)"),
+    "boot-id-constant": ("path-reports", "path", B + "integration.cpp", "    config.boot_id = boot_id();", "    config.boot_id = boot_id() & 0;"),
+    "flight-rules-on-bench": ("path-rules", "unlocked", B + "rules.h", "SIYI_A8_FLIGHT_RULES ? FLIGHT_RULES : BENCH_RULES", "true ? FLIGHT_RULES : BENCH_RULES"),
+    "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "SIYI_A8_FLIGHT_RULES ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
+    "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
+    "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "!intact"),
+    "extra-byte-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "receive[IDENTITY][1] != IMU_ID"),
+    "round-not-flushed": ("damaged-frames", "unlocked", B + "sensors.cpp", "    reg_touch(SPI2_DAT);\n    receive", "    receive"),
+    "round-not-resynchronised": ("damaged-frames", "unlocked", B + "sensors.cpp", "    reg32(SPI2_CTRL1) = SPI_RUN & ~0x40U;\n    reg32(SPI2_CTRL1) = SPI_RUN;\n    reg_touch(SPI2_DAT);\n    receive", "    reg_touch(SPI2_DAT);\n    receive"),
+    "abort-keeps-select": ("damaged-frames", "unlocked", B + "sensors.cpp", "        deselect_all();\n        timeouts", "        timeouts"),
+    "abort-keeps-dma": ("damaged-frames", "unlocked", B + "sensors.cpp", "void begin_round()\n{\n    reg32(RX + DMA_CTRL) = 0;\n", "void begin_round()\n{\n"),
+    "spurious-not-refused": ("damaged-frames", "unlocked", B + "sensors.cpp", "active == IDLE || reg32(RX + DMA_COUNT) != 0", "active == IDLE"),
+    "sensor-flags-kept": ("damaged-frames", "unlocked", B + "sensors.cpp", "    }\n    reg32(DMA1 + DMA_CLEAR) = dma_flags(4) | dma_flags(5);\n    if (active == IDLE", "    }\n    if (active == IDLE"),
+    "tick-drives-the-bus": ("tick-preempts", "unlocked", B + "sensors.cpp", "    round_wanted = true;\n    reg32(NVIC_SET_PENDING) = 1U << IRQ_SPI_DMA;", "    begin_round();"),
+    "no-look-before": ("off-wins", "unlocked", B + "motor.cpp", "if (off_calls == off_before) {", "if (true) {"),
+    "no-look-after": ("off-wins", "unlocked", B + "motor.cpp", "if (off_calls != off_before) {", "if (false) {"),
+    "late-first-look": ("off-wins", "unlocked", B + "motor.cpp", "    Compares compares;\n", "    const_cast<uint32_t &>(off_before) = off_calls;\n    Compares compares;\n"),
+    "heater-sample-newer": ("heater-sample", "heater", B + "main.cpp", "void heater_step()\n{\n    const Sensor_Frame frame = copy_frame();\n    const uint64_t now = time_us();", "void heater_step()\n{\n    const uint64_t now = time_us();\n    const Sensor_Frame frame = copy_frame();"),
+    "time-no-retry": ("clock-reading", "unlocked", B + "clock.cpp", "while (seen != ticks);", "while (seen != seen + 0 * ticks);"),
+    "raise-on-same-stack": ("fault-stack", "unlocked", B + "startup.cpp", "\"mov r6, #0\\n\"\n        \"ldr sp, =_fault_stack_top\\n\"", "\"mov r6, #0\\n\""),
+    "fault-on-same-stack": ("fault-stack", "unlocked", B + "startup.cpp", "\"mrs r5, ipsr\\n\"\n        \"ldr sp, =_fault_stack_top\\n\"", "\"mrs r5, ipsr\\n\""),
+    "no-carrier-wait": ("fault-stack", "unlocked", B + "startup.cpp", "i < 3000", "i < 1"),
+    "tick-low-priority": ("registers-as-stock", "flight", B + "clock.cpp", "(0x00U << 24)", "(0xC0U << 24)"),
+    "control-high-priority": ("registers-as-stock", "flight", B + "clock.cpp", "(CONTROL_PRIORITY << 16)", "(0x00U << 16)"),
+    "sensor-priority-zero": ("registers-as-stock", "flight", B + "sensors.cpp", "IRQ_SPI_DMA) = 0x40;", "IRQ_SPI_DMA) = 0x00;"),
+    "apb1-too-fast": ("registers-as-stock", "flight", B + "registers.h", "0x08052500", "0x08052400"),
+    "adc-divider": ("registers-as-stock", "flight", B + "registers.h", "0x00023804", "0x00023800"),
+    "no-wait-states": ("registers-as-stock", "flight", B + "registers.h", "FLASH_AC_144MHZ = 0x94", "FLASH_AC_144MHZ = 0x90"),
+    "spi-too-fast": ("registers-as-stock", "flight", B + "registers.h", "SPI_RUN = 0x347", "SPI_RUN = 0x367"),
     "second-writer": ("motor-one-writer", "unlocked", B + "motor.cpp", "    reg32(TIM3 + TIM_CC4) = 9;",
                       "    reg32(TIM3 + TIM_CC4) = 9;\n    reg32(TIM3 + TIM_CC1) = PHASE_OFF;"),
 }

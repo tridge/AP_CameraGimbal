@@ -54,7 +54,7 @@ Pointing_Input read_input(uint64_t now_us, const Sensor_Frame &frame)
 {
     Pointing_Input in{};
     in.time_us = now_us;
-    const bool fresh = now_us - frame.time_us < 2 * clock_state.tick_us;
+    const bool fresh = age_us(now_us, frame.time_us) < 2 * clock_state.tick_us;
     for (uint8_t i = 0; i < 3; i++) {
         in.imu.accel[i] = frame.accel_raw[i];
         in.imu.gyro[i] = frame.gyro_raw[i];
@@ -191,6 +191,7 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
 
 Controller_Status integration_status()
 {
+    const Hold hold;
     return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(accepted ? 0 : 1), output.fault_bits};
 }
 

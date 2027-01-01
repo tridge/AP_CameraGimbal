@@ -13,7 +13,7 @@ namespace Siyi_A8 {
 
 struct Rules {
     const char *name;
-    uint32_t late_transfers_max;   // in a row, with the last motor vector held meanwhile
+    uint32_t lost_frames_max;      // late or damaged, in a row. The last motor vector is held meanwhile
     uint32_t readings_max_age_us;  // without supply and current readings the motors stop
     bool needs_request;            // a debugger must ask for every start, also after a reset
 };

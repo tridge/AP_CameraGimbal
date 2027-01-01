@@ -31,7 +31,7 @@ volatile uint32_t control_wanted, control_finished, overruns;
 // Tick interrupt state
 uint32_t seen_control, seen_main, seen_sensors;
 uint32_t control_quiet_us, main_quiet_us, sensor_quiet_us;
-uint32_t late_transfers;  // in a row
+uint32_t seen_frames, lost_frames;  // the second in a row
 
 // Time since a counter last moved.
 uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
@@ -42,7 +42,8 @@ uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
 }
 
 // Control that is still busy is not asked again: it skips this frame, which leaves the main
-// loop time to run. The late tick and the sensor interrupt never both ask for one frame.
+// loop time to run. The tick may cut
+// into the sensor interrupt here: then both ask for the same run.
 void request_control()
 {
     if (control_finished != control_wanted) {
@@ -61,9 +62,10 @@ Sensor_Frame copy_frame()
     return frame;
 }
 
-void heater_step(uint64_t now)
+void heater_step()
 {
     const Sensor_Frame frame = copy_frame();
+    const uint64_t now = time_us();  // after the copy, or the frame could be newer than now
     const float degc = static_cast<float>(frame.temperature_raw) / 132.48f + 25.0f;
     heater_output_set(heater.update(now, frame.time_us, frame.temperature_raw, degc,
                                     frame.imu_valid && calibration.heater_setting_valid));
@@ -74,7 +76,7 @@ void heater_step(uint64_t now)
 bool supply_good(uint64_t now)
 {
     const Adc_Frame &adc = adc_latest();
-    return adc.time_us != 0 && now - adc.time_us < 200000 && adc.supply_v > 10.0f;
+    return adc.time_us != 0 && age_us(now, adc.time_us) < 200000 && adc.supply_v > 10.0f;
 }
 #endif
 
@@ -116,14 +118,16 @@ void tick_irq()
     if (!stack_intact()) {
         fault_raise(CAUSE_STACK_OVERFLOW);
     }
-    if (sensors_start()) {
-        late_transfers = 0;
+    if (sensors_accepted() != seen_frames || tick_count() == 1) {
+        seen_frames = sensors_accepted();
+        lost_frames = 0;
     } else {
-        if (++late_transfers > RULES.late_transfers_max) {
-            motor_off();
+        if (++lost_frames > RULES.lost_frames_max) {
+            motor_frame_lost();
         }
         request_control();  // on a stale frame, which it can tell
     }
+    sensors_start();
     const uint32_t control_limit = clock_state.crystal_ok ? CONTROL_STALL_US : SLOW_CONTROL_STALL_US;
     if (quiet_time(control_ticks, seen_control, control_quiet_us) >= control_limit) {
         fault_raise(CAUSE_CONTROL_STALL);
@@ -167,7 +171,7 @@ void main_loop()
     uint64_t next_check = time_us() + CHECK_US;
     uint32_t steps = 0;
     uint32_t blink = 0;
-    uint32_t last_timeouts = 0;
+    uint32_t last_lost = 0;
     bool marked = false;
     supervisor.init({ticks_per_check / 2, ticks_per_check / 2, ALL_STEPS, HEALTHY_US},
                     progress(0), time_us());
@@ -185,13 +189,13 @@ void main_loop()
         const uint64_t now = time_us();
         if (now >= next_check) {
             next_check = now + CHECK_US;
-            heater_step(now);
+            heater_step();
             steps |= STEP_HEATER;
 
             // A late transfer delays the healthy mark. Only lost sensor progress stops feeding.
             Gimbal::Progress seen = progress(steps);
-            if (sensors_timeouts() != last_timeouts) {
-                last_timeouts = sensors_timeouts();
+            if (sensors_timeouts() != last_lost) {
+                last_lost = sensors_timeouts();
                 seen.disturbed = true;
             }
             const Gimbal::Verdict verdict = supervisor.check(seen, now);
