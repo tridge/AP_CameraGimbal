@@ -37,6 +37,17 @@ def wait_for(check, message, timeout=5):
         time.sleep(0.05)
 
 
+def autopilot_heartbeat():
+    """MAVLink 2 heartbeat of a copter, system 1. The camera is silent before it hears one."""
+    body = bytes((9, 0, 0, 0, 1, 1, 0, 0, 0)) + bytes((0, 0, 0, 0, 2, 3, 0, 4, 3))
+    crc = 0xFFFF
+    for byte in body + b"\x32":
+        byte ^= crc & 0xFF
+        byte = (byte ^ byte << 4) & 0xFF
+        crc = crc >> 8 ^ byte << 8 ^ byte << 3 ^ byte >> 4
+    return b"\xfd" + body + crc.to_bytes(2, "little")
+
+
 class Rig:
     def __init__(self, build, work, replacement):
         self.build, self.work, self.replacement = build, work, replacement
@@ -48,13 +59,14 @@ class Rig:
         self.camera_port = reserve_port(socket.SOCK_DGRAM)
         self.rtsp_port = reserve_port(socket.SOCK_STREAM, span=2)
         self.port = reserve_port(socket.SOCK_STREAM)
+        self.mavlink_port = reserve_port(socket.SOCK_STREAM)
         self.processes = {}
         self.request_number = int(time.time()) % 1000000
         self.env = {
             **os.environ,
             "CAMERA_APP_BACKEND": "a8", "CAMERA_APP_UART": f"udp://127.0.0.1:{self.gimbal_port}",
             "CAMERA_APP_PORT": str(self.camera_port), "CAMERA_APP_RTSP_PORT": str(self.rtsp_port),
-            "CAMERA_APP_MAVLINK_TCP_PORT": "0", "CAMERA_APP_MAVLINK_UDP_PORT": "0",
+            "CAMERA_APP_MAVLINK_TCP_PORT": str(self.mavlink_port), "CAMERA_APP_MAVLINK_UDP_PORT": "0",
             "CAMERA_APP_CONFIG": str(self.runtime / "app/camera.ini"),
             "CAMERA_APP_READY_PATH": str(self.ready),
             "CAMERA_APP_RECORD_STATE": str(work / "recording.state"),
@@ -133,6 +145,20 @@ class Rig:
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
+    def gimbal_heartbeat(self, state, timeout=5):
+        """Wait for a MAVLink 2 heartbeat of a gimbal (type 26) with this MAV_STATE."""
+        data, deadline = b"", time.monotonic() + timeout
+        with socket.create_connection(("127.0.0.1", self.mavlink_port), timeout=timeout) as link:
+            link.settimeout(0.5)
+            while time.monotonic() < deadline:
+                link.sendall(autopilot_heartbeat())
+                with contextlib.suppress(TimeoutError):
+                    data += link.recv(4096)
+                for at in range(len(data) - 20):
+                    if data[at] == 0xFD and data[at + 7:at + 10] == bytes(3) and data[at + 14] == 26 and data[at + 17] == state:
+                        return True
+        return False
+
     def status(self):
         code, data = self.get("/gimbal/status.json")
         assert code == 200
@@ -185,6 +211,12 @@ def test_status(rig):
         wait_for(lambda: (rig.status()["refusal"], rig.status()["yielding"]) == (name, yielding), "flags not shown")
         assert rig.status()["stop_reason"] == "none" and rig.status()["control_owner"] == "none"
     rig.control(refusal=0, yielding=False)
+    answers = wait_for(lambda: rig.journal("answered"), "6B/64 was not answered")
+    assert all(item["answered"] for item in answers), "answered with another boot_id"
+    assert rig.gimbal_heartbeat(4), "the gimbal's heartbeat is not active"
+    rig.control(health=2, horizon=True)
+    wait_for(lambda: rig.status()["health"] == "degraded", "a doubtful horizon is not shown")
+    assert rig.gimbal_heartbeat(5), "the camera does not pass on a doubtful horizon"
     rig.control(state="fault", health=3, faults=(1 << 10) | (1 << 20), owner="diagnostic")
     data = wait_for(lambda: (s := rig.status())["state"] == "fault" and s, "fault not reported")
     assert data["faults"] == ["overspeed", "bit_20"] and data["health"] == "failed"

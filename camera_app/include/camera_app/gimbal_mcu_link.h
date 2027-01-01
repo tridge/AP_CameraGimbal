@@ -20,6 +20,12 @@ public:
     // All zero until the MCU has sent it. Meaningful while fresh().
     const apcam_gmcu_health_report &health() const { return health_; }
 
+    // As in the MCU's own MAVLink heartbeat: a fault, or a horizon that may be off.
+    bool critical(uint64_t now) const
+    {
+        return fresh(now) && (status_.state == APCAM_GMCU_FAULT || (health_.attitude & APCAM_GMCU_HORIZON_DEGRADED));
+    }
+
     // A source outside Linux holds the MCU's motion lease, and would keep it.
     bool owned_elsewhere(uint64_t now) const
     {
@@ -97,7 +103,10 @@ public:
     void update(uint64_t now, bool pose_fresh, send_fn send, void *send_opaque, done_fn done, void *done_opaque)
     {
         // Other firmware was installed: the pose arrives but STATUS no longer does.
-        if (known_ && pose_fresh && now - status_ms_ > FORGET_MS) known_ = false;
+        if (known_ && pose_fresh && now - status_ms_ > FORGET_MS) {
+            known_ = false;
+            health_ = {};
+        }
         update_disarm(now, send, send_opaque, done, done_opaque);
         if (health_unanswered_) {
             // The MCU allows no motion before this.

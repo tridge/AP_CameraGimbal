@@ -67,6 +67,8 @@
  *                          0 if not fitted.
  *      u8  uncalibrated    bit per axis (0 roll, 1 pitch, 2 yaw) without a usable stored
  *                          calibration. Such an axis keeps the state at checks.
+ *      u8  attitude        bit 0 roll and pitch are usable but may be off, because gravity
+ *                          could not be trusted for a while. Health is then degraded too.
  *      u32 boot_id         as in STATUS
  *    Linux answers each with 64, flags 09:
  *      u32 boot_id         from the message
@@ -115,7 +117,8 @@ enum apcam_gmcu_result : uint8_t {
 #define APCAM_GMCU_VERSION 24U
 #define APCAM_GMCU_LINKS 4U
 #define APCAM_GMCU_STATUS_SIZE 44U
-#define APCAM_GMCU_HEALTH_SIZE 10U
+#define APCAM_GMCU_HEALTH_SIZE 11U
+#define APCAM_GMCU_HORIZON_DEGRADED 1U
 #define APCAM_GMCU_HEALTH_ANSWER_SIZE 4U
 #define APCAM_GMCU_READ_SIZE 17U
 #define APCAM_GMCU_READ_REPLY_SIZE 43U
@@ -130,7 +133,7 @@ struct apcam_gmcu_status {
     char version[APCAM_GMCU_VERSION + 1];
 };
 struct apcam_gmcu_health_report {
-    uint8_t link_health[APCAM_GMCU_LINKS], uncalibrated;
+    uint8_t link_health[APCAM_GMCU_LINKS], uncalibrated, attitude;
     uint32_t boot_id;
 };
 struct apcam_gmcu_param {
@@ -184,7 +187,8 @@ static inline bool apcam_gmcu_parse_health(const uint8_t *p, size_t length, apca
     if (length != APCAM_GMCU_HEALTH_SIZE || p[0] != APCAM_GMCU_LAYOUT) return false;
     memcpy(out->link_health, p + 1, APCAM_GMCU_LINKS);
     out->uncalibrated = p[5];
-    out->boot_id = apcam_gmcu_get_u32(p + 6);
+    out->attitude = p[6];
+    out->boot_id = apcam_gmcu_get_u32(p + 7);
     return true;
 }
 static inline bool apcam_gmcu_parse_param(const uint8_t *p, size_t length, apcam_gmcu_param *out)

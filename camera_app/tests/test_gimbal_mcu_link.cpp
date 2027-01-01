@@ -214,7 +214,7 @@ static void test_health()
     status(m);
     link.update(m.now, true, send, &out, nullptr, nullptr);
     assert(!out.count && !link.health().uncalibrated);
-    uint8_t p[APCAM_GMCU_HEALTH_SIZE] = {APCAM_GMCU_LAYOUT, 1, 2, 3, 0, 5, 9, 8, 7, 6};
+    uint8_t p[APCAM_GMCU_HEALTH_SIZE] = {APCAM_GMCU_LAYOUT, 1, 2, 3, 0, 5, APCAM_GMCU_HORIZON_DEGRADED, 9, 8, 7, 6};
     link.receive(APCAM_GMCU_HEALTH, p, sizeof(p) - 1, m.now);
     p[0] = 2;
     link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
@@ -225,8 +225,15 @@ static void test_health()
     link.update(m.now, true, send, &out, nullptr, nullptr);
     link.update(m.now, true, send, &out, nullptr, nullptr);
     assert(out.count == 1 && out.command == APCAM_GMCU_HEALTH && out.length == APCAM_GMCU_HEALTH_ANSWER_SIZE);
-    assert(!memcmp(out.payload, p + 6, 4) && link.health().boot_id == 0x06070809);
+    assert(!memcmp(out.payload, p + 7, 4) && link.health().boot_id == 0x06070809);
     assert(link.health().link_health[APCAM_GMCU_LINK_ADC] == APCAM_GMCU_HEALTH_FAILED && link.health().uncalibrated == 5);
+    // For the gimbal's heartbeat: only while it is known and fresh.
+    assert(link.critical(m.now) && !link.critical(m.now + 60000));
+    p[6] = 0;
+    link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
+    assert(!link.critical(m.now));
+    status(m, APCAM_GMCU_FAULT);
+    assert(link.critical(m.now));
 }
 
 static void test_flags()

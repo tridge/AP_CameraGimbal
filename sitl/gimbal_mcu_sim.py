@@ -22,7 +22,7 @@ try:
 except ImportError:
     import gimbal_sim as stock
 
-STATUS, PARAM_READ, PARAM_WRITE, DISARM = 0x60, 0x61, 0x62, 0x63
+STATUS, PARAM_READ, PARAM_WRITE, DISARM, HEALTH = 0x60, 0x61, 0x62, 0x63, 0x64
 CONTROL_FREE, HAS_DISARM, UNSAVED, REDUCED, REFUSAL_SHIFT = 1, 2, 4, 8, 4
 STATES = ("boot", "checks", "ready", "active", "fault", "update_pending")
 OWNERS = ("none", "camera", "vehicle", "web", "diagnostic")
@@ -107,7 +107,8 @@ class ReplacementGimbal(stock.Gimbal):
                               self.control.get("health", 1), len(PARAMETERS), int(self.disarmed), flags,
                               self.control.get("faults", 0),
                               self.boot_id, int((now - self.started) * 1000) & 0xFFFFFFFF, VERSION.encode())
-        return (self.frame(0x08, STATUS, payload),)
+        health = struct.pack("<7BI", 1, 1, 1, 1, 1, 0, 1 if self.control.get("horizon") else 0, self.boot_id)
+        return (self.frame(0x08, STATUS, payload), self.frame(0x08, HEALTH, health))
 
     def frame(self, flags, command, payload):
         self.sequence = (self.sequence + 1) & 0xFFFF
@@ -125,9 +126,12 @@ class ReplacementGimbal(stock.Gimbal):
     def handle_private(self, data):
         self.read_control()
         _flags, _sequence, source, destination, link, command, payload = stock.parse_a8_private(data)
-        if (link != stock.PRIVATE_LINK or command not in (PARAM_READ, PARAM_WRITE, DISARM) or
+        if (link != stock.PRIVATE_LINK or command not in (PARAM_READ, PARAM_WRITE, DISARM, HEALTH) or
                 source != stock.A8_CAMERA_CPU or destination != stock.GIMBAL_MCU):
             return super().handle_private(data)
+        if command == HEALTH:
+            self.log(answered=struct.unpack("<I", payload)[0] == self.boot_id)
+            return None
         if self.control.get("deaf") or (command == DISARM and self.control.get("old")):
             return None
         if command == PARAM_READ:

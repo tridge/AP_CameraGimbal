@@ -13,6 +13,7 @@
 #endif
 
 #include "camera_app/backend.h"
+#include "camera_app/gimbal_mcu_link.h"
 #include "camera_app/camera_definition.h"
 #include "camera_app/camera_ftp.h"
 #include "camera_app/directories.h"
@@ -597,6 +598,10 @@ static void pack_heartbeat(struct ca_mavlink_server *server,
     heartbeat.autopilot = MAV_AUTOPILOT_INVALID;
     heartbeat.system_status = MAV_STATE_ACTIVE;
     heartbeat.type = type;
+#if APCAM_HAVE_GIMBAL_MCU
+    if (type == MAV_TYPE_GIMBAL && ca_backend_gimbal_mcu(server->backend)->critical(monotonic_ms()))
+        heartbeat.system_status = MAV_STATE_CRITICAL;
+#endif
     (void)mavlink_msg_heartbeat_encode_status(server->system_id, component_id,
                                               &server->encode_status,
                                               message, &heartbeat);

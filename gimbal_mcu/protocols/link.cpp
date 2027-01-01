@@ -366,7 +366,8 @@ void Link::send_health(uint64_t now_us)
     out[0] = APCAM_GMCU_LAYOUT;
     memcpy(out + 1, status_.link_health, APCAM_GMCU_LINKS);
     out[1 + APCAM_GMCU_LINKS] = status_.uncalibrated_axes;
-    put_u32(out + 2 + APCAM_GMCU_LINKS, config_.boot_id);
+    out[2 + APCAM_GMCU_LINKS] = status_.horizon_degraded ? APCAM_GMCU_HORIZON_DEGRADED : 0;
+    put_u32(out + 3 + APCAM_GMCU_LINKS, config_.boot_id);
     send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_HEALTH, out, sizeof(out), now_us);
 }
 
