@@ -180,10 +180,13 @@ def test_status(rig):
 
 def test_parameters(rig):
     code, data = rig.get("/gimbal/parameters.json")
-    assert code == 200 and data["available"] and len(data["parameters"]) == 6, data
+    assert code == 200 and data["available"] and len(data["parameters"]) == 24, data
     assert rig.parameter("yaw_rate_max") == {
         "name": "yaw_rate_max", "type": "float", "value": 60, "default": 60,
-        "min": 5, "max": 60, "unit": "deg/s", "writable": True}
+        "min": 1, "max": 60, "unit": "deg/s", "writable": True}
+    code, reply = rig.save("yaw_rate_max", 50)
+    assert code == 409 and rig.parameter("yaw_rate_max")["value"] == 60, ("saved while armed", reply)
+    rig.control(state="ready")
     moves, writes = len(rig.journal("motion")), len(rig.journal("stored"))
     code, reply = rig.save("yaw_rate_max", "42.1", 77)
     assert code == 200 and reply["ok"] and reply["changed"] and reply["parameter"]["value"] == 42.1, reply
@@ -198,8 +201,8 @@ def test_parameters(rig):
     for name, value, number, status, code in (
             ("yaw_rate_max", 61, None, 400, "out_of_range"), ("yaw_rate_max", "nan", None, 400, "invalid_value"),
             ("yaw_rate_max", "", None, 400, "invalid_value"), ("yaw_rate_max", "12x", None, 400, "invalid_value"),
-            ("yaw_rate_max", "1e99", None, 400, "invalid_value"), ("yaw_reversed", 0.5, None, 400, "invalid_value"),
-            ("cal_yaw_offset", 3, None, 409, "read_only"), ("absent", 3, None, 404, "unknown_parameter"),
+            ("yaw_rate_max", "1e99", None, 400, "invalid_value"), ("yaw_reversed", 1, None, 404, "unknown_parameter"),
+            ("yaw_kp", 3, None, 409, "read_only"), ("absent", 3, None, 404, "unknown_parameter"),
             ("yaw_rate_max", 20, 77, 409, "request_reused"), ("yaw_rate_max", 20, 0, 400, "invalid_request"),
             ("yaw_rate_max", 20, "-1", 400, "invalid_request"), ("a" * 17, 20, None, 400, "invalid_request")):
         reply = rig.save(name, value, number)
@@ -209,19 +212,19 @@ def test_parameters(rig):
     assert rig.parameter("yaw_rate_max")["value"] == 30 and len(rig.journal("stored")) == writes + 2
 
     # The first reply is lost: the same write is asked again and stored once.
-    rig.control(drop_replies=1)
-    code, reply = rig.save("smoothing", 0.1)
-    assert code == 200 and reply["parameter"]["value"] == 0.1, reply
+    rig.control(state="ready", drop_replies=1)
+    code, reply = rig.save("yaw_accel_max", 500)
+    assert code == 200 and reply["parameter"]["value"] == 500, reply
     assert len(rig.journal("stored")) == writes + 3
-    rig.control(storage_fails=True)
-    code, reply = rig.save("smoothing", 0.5)
+    rig.control(state="ready", storage_fails=True)
+    code, reply = rig.save("yaw_accel_max", 600)
     assert code == 500 and reply["error"] == "not_saved", reply
-    rig.control(deaf=True)
-    code, reply = rig.save("smoothing", 0.5)
+    rig.control(state="ready", deaf=True)
+    code, reply = rig.save("yaw_accel_max", 600)
     assert code == 504 and reply["error"] == "no_answer", reply
     rig.control()
     time.sleep(0.2)
-    assert rig.parameter("smoothing")["value"] == 0.1
+    assert rig.parameter("yaw_accel_max")["value"] == 500
     assert len(rig.journal("motion")) == moves, "a setting caused a motion command"
 
 
@@ -279,7 +282,10 @@ def test_motion(rig):
 
 
 def test_reconnection(rig):
-    assert rig.save("yaw_reversed", 1)[0] == 200
+    rig.control(state="ready")
+    assert rig.save("pitch_accel_max", 400)[0] == 200
+    rig.control()
+    wait_for(lambda: rig.status()["state"] == "active", "state not reported")
     lease = rig.acquire()
     assert rig.drive("right", lease, value=30, seq=1)[0] == 200
     boot = rig.status()["boot_id"]
@@ -288,26 +294,26 @@ def test_reconnection(rig):
     assert data["gimbal_version"] == "sitl-mcu 1.0" and data["age_ms"] > 1000 and data["state"] == "active"
     wait_for(lambda: rig.status()["pose"]["freshness"] == "stale", "pose did not become stale")
     assert rig.drive("right", lease, value=30, seq=2)[1]["error"] == "stale"
-    for code, reply in (rig.save("smoothing", 0.7), rig.get("/gimbal/parameters.json")):
+    for code, reply in (rig.save("yaw_accel_max", 700), rig.get("/gimbal/parameters.json")):
         assert code == 503 and reply["error"] == "stale", reply
     moves = len(rig.moves())
     rig.start("gimbal")
     data = wait_for(lambda: (s := rig.status())["freshness"] == "fresh" and s, "status did not return")
     time.sleep(0.5)
     assert data["boot_id"] != boot and len(rig.moves()) == moves, "reconnection replayed motion"
-    assert rig.parameter("yaw_reversed")["value"] == 1 and rig.parameter("smoothing")["value"] == 0.1
+    assert rig.parameter("pitch_accel_max")["value"] == 400 and rig.parameter("yaw_accel_max")["value"] == 500
     rig.drive("release", lease)
     for name in ("camera", "web"):
         rig.stop(name)
     rig.start("camera")
     rig.start("web")
     wait_for(lambda: rig.status()["freshness"] == "fresh", "status did not return after the camera restarted")
-    assert rig.parameter("yaw_reversed")["value"] == 1 and len(rig.moves()) == moves
+    assert rig.parameter("pitch_accel_max")["value"] == 400 and len(rig.moves()) == moves
     rig.stop("camera")
     data = rig.status()
     assert not data["camera_running"] and data["freshness"] == data["pose"]["freshness"] == "unavailable", data
     assert data["gimbal_version"] is data["state"] is data["control_owner"] is data["faults"] is None
-    assert rig.save("smoothing", 0.7)[1]["error"] == "camera_unavailable"
+    assert rig.save("yaw_accel_max", 700)[1]["error"] == "camera_unavailable"
     rig.start("camera")
     wait_for(lambda: rig.status()["freshness"] == "fresh", "status did not return")
 
@@ -358,6 +364,7 @@ def test_browser(rig):
         rig.start("web")
         expect_text(page, "#gimbal-freshness", "current")
 
+        rig.control(state="ready")
         page.goto(url + "/parameters")
         page.click("#gimbal-parameters summary")
         field = page.locator(".field", has=page.locator("#gimbal-param-pitch_rate_max"))
@@ -369,7 +376,7 @@ def test_browser(rig):
         field.locator("button").click()
         expect_text(page, ".field:has(#gimbal-param-pitch_rate_max) output", "within the limits")
         assert rig.parameter("pitch_rate_max")["value"] == 25
-        assert page.locator("#gimbal-param-cal_yaw_offset").is_disabled()
+        assert page.locator("#gimbal-param-yaw_kp").is_disabled()
         # Only the reply is lost: the page retries and the setting is stored once.
         writes, lost = len(rig.journal("stored")), []
         def lose_reply(route):
@@ -388,6 +395,8 @@ def test_browser(rig):
         page.click("#gimbal-parameters summary")
         expect(page.locator("#gimbal-param-pitch_rate_max")).to_have_value("45")
 
+        rig.control()
+        wait_for(lambda: rig.status()["state"] == "active", "state not reported")
         page.goto(url + "/live", wait_until="domcontentloaded")
         expect_text(page, "#gimbal-control", "Control owner: none")
         page.check("#manual-enable")

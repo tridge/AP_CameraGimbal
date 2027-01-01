@@ -706,6 +706,10 @@ gimbal-mcu-renode-plant-test:
 gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m unittest -v gimbal_mcu.test_simulation
 
+.PHONY: gimbal-mcu-protocol-test
+gimbal-mcu-protocol-test:
+	gimbal_mcu/tests/run_protocol_tests.sh
+
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@

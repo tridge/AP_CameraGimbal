@@ -27,15 +27,25 @@ STATES = ("boot", "checks", "ready", "active", "fault", "update_pending")
 OWNERS = ("none", "camera", "vehicle", "web", "diagnostic")
 STORED, UNKNOWN, OUT_OF_RANGE, BUSY, STORAGE, READ_ONLY = range(6)
 VERSION = "sitl-mcu 1.0"
+# The settings of gimbal_mcu/protocols/core_settings.cpp with the sim_a8 profile.
+# gimbal_mcu/tests/check_sim_settings.py fails if the two tables differ.
 # name: type (1 integer), writable, default, minimum, maximum, unit
-PARAMETERS = {
-    "pitch_rate_max": (0, 1, 60, 5, 60, "deg/s"),
-    "yaw_rate_max": (0, 1, 60, 5, 60, "deg/s"),
-    "pitch_reversed": (1, 1, 0, 0, 1, ""),
-    "yaw_reversed": (1, 1, 0, 0, 1, ""),
-    "smoothing": (0, 1, 0.25, 0, 1, "s"),
-    "cal_yaw_offset": (0, 0, 1.5, -180, 180, "deg"),
-}
+
+
+def axis_settings(axis, low, high, kd):
+    gains = {"kp": 0.16, "ki": 0.005, "kd": kd}
+    return {
+        f"{axis}_rate_max": (0, 1, 60, 1, 60, "deg/s"),
+        f"{axis}_accel_max": (0, 1, 1145.916, 10, 1145.916, "deg/s2"),
+        f"{axis}_min": (0, 0, low, -360, 360, "deg"),
+        f"{axis}_max": (0, 0, high, -360, 360, "deg"),
+        f"{axis}_centre": (0, 0, 0, -360, 360, "deg"),
+        **{f"{axis}_{name}": (0, 0, gain, gain, gain, "") for name, gain in gains.items()},
+    }
+
+
+PARAMETERS = {**axis_settings("roll", -30, 30, 0.005), **axis_settings("pitch", -90, 25, 0.009),
+              **axis_settings("yaw", -135, 135, 0.009)}
 
 
 def f32(value):
@@ -98,10 +108,7 @@ class ReplacementGimbal(stock.Gimbal):
             self.log(motion=opcode, payload=payload.hex(), accepted=accepted)
             if not accepted:
                 return None
-        reply = super().handle_siyi(packet)
-        if opcode == 0x07 and self.values["yaw_reversed"]:
-            self.commanded_rates = (self.commanded_rates[0], -self.commanded_rates[1])
-        return reply
+        return super().handle_siyi(packet)
 
     def handle_private(self, data):
         self.read_control()
@@ -147,9 +154,10 @@ class ReplacementGimbal(stock.Gimbal):
         kind, writable, _default, low, high, _unit = PARAMETERS[name]
         if not writable:
             return READ_ONLY
-        if not math.isfinite(value) or not low <= value <= high or (kind == 1 and value != int(value)):
+        if not math.isfinite(value) or not f32(low) <= value <= f32(high) or (kind == 1 and value != int(value)):
             return OUT_OF_RANGE
-        if self.target or any(self.commanded_rates):
+        # A change restarts the controller, so the MCU refuses it while armed or in fault.
+        if self.control.get("state", "active") in ("active", "fault", "update_pending"):
             return BUSY
         if value == self.values[name]:
             return STORED
