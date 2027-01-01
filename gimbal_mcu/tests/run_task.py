@@ -27,7 +27,7 @@ MUTATIONS = (
     ("lease_never_expires", "controller.cpp", "now_us - lease_start_us_ >= profile_.lease_us", "false"),
     ("takeover_without_flag", "controller.cpp", "!command.takeover ||", "false ||"),
     ("old_command_accepted", "controller.cpp", "command.receipt_us < last_receipt_us_", "false"),
-    ("yield_jumps", "trajectory.cpp", "clamp(excess, -step, step)", "excess"),
+    ("yield_jumps", "trajectory.cpp", "clamp(excess, -step, step)", "clamp(excess, -1.0e6f * step, 1.0e6f * step)"),
     ("expiry_ramps_down", "trajectory.cpp", "        if (!returning_) {\n            setpoint_rads_ = 0.0f;\n        }\n", ""),
     ("unused_drive_ignored", "controller.cpp", "    if (sample.drive_fault_axes) {\n        faults", "    if (sample.drive_fault_axes & present_axes_) {\n        faults"),
     ("uncalibrated_arms", "controller.cpp", "state_ == State::CHECKS && !uncalibrated_axes_", "state_ == State::CHECKS"),
