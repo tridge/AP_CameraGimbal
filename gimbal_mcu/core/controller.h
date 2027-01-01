@@ -35,8 +35,12 @@ public:
 
     // Advance one tick. A null command means no new request. Output is always written
     // and begins inhibited. Any failure on a present axis inhibits all axes this tick.
-    // Earth-frame commands are refused: no profile has verified joint kinematics yet.
-    void step(uint64_t now_us, const Sample &sample, const Command *command, Output &output);
+    // With a pointing demand, its voltages replace the joint algorithm's and its verdict
+    // decides on earth targets. Without one every earth target is refused.
+    void step(uint64_t now_us, const Sample &sample, const Command *command, Output &output,
+              const Pointing_Demand *pointing = nullptr);
+    float demand_limit(uint8_t axis) const { return axis_[axis].monitor.demand_limit(); }
+    uint64_t motion_expiry_us() const { return motion_expiry_us_; }
 
     State state() const { return state_; }
     const Counters &counters() const { return counters_; }
@@ -77,6 +81,7 @@ private:
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};
     Mode mode_[AXIS_COUNT]{};
+    const Pointing_Demand *pointing_{};  // only during step()
     uint8_t present_axes_{};
     bool configured_{};
     bool has_sample_{};

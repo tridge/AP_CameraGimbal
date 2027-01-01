@@ -31,7 +31,7 @@ class Sample(ct.Structure):
 
 class Command(ct.Structure):
     _fields_ = [("receipt_us", ct.c_uint64), ("expiry_us", ct.c_uint64), ("angle_rad", Vector), ("rate_rads", Vector),
-                ("source", ct.c_uint8), ("mode", ct.c_uint8), ("frame", ct.c_uint8), ("axes", ct.c_uint8),
+                ("source", ct.c_uint8), ("mode", ct.c_uint8), ("earth_axes", ct.c_uint8), ("axes", ct.c_uint8),
                 ("takeover", ct.c_bool)]
 
 

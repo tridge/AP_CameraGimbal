@@ -1,7 +1,7 @@
 // Translates between the protocol records and the controller's records.
 #pragma once
 
-#include "../core/types.h"
+#include "../core/pointing.h"
 #include "types.h"
 
 namespace Gimbal {
@@ -10,8 +10,7 @@ namespace Protocol {
 static_assert(ROLL_AXIS == Gimbal::ROLL && PITCH_AXIS == Gimbal::PITCH && YAW_AXIS == Gimbal::YAW,
               "both layers must order the axes alike");
 
-// Joint and earth targets cannot be mixed in one controller command. Any earth axis
-// makes the whole command earth-frame, which the controller may refuse.
+// Each axis keeps its own frame. Who steps the controller decides whether it can serve them.
 inline Gimbal::Command controller_command(const Motion_Command &in)
 {
     Gimbal::Command out{};
@@ -29,7 +28,7 @@ inline Gimbal::Command controller_command(const Motion_Command &in)
     case Motion::RATE: out.mode = Mode::RATE; break;
     case Motion::CENTER: out.mode = Mode::RECENTER; break;
     }
-    out.frame = in.earth_axes ? Frame::EARTH : Frame::JOINT;
+    out.earth_axes = in.earth_axes;
     out.axes = in.axes;
     out.takeover = false;  // ownership changes are the integrator's decision
     return out;
@@ -39,6 +38,32 @@ static_assert(static_cast<uint8_t>(State::UPDATE_PENDING) == APCAM_GMCU_UPDATE_P
                   static_cast<uint8_t>(Source::DIAGNOSTIC) == APCAM_GMCU_OWNER_DIAGNOSTIC &&
                   static_cast<uint8_t>(Mode::RECENTER) == 3,
               "6B/60 uses the controller's own numbers");
+
+inline Gimbal::Attitude aircraft_attitude(const Vehicle_Attitude &in)
+{
+    Gimbal::Attitude out{};
+    out.time_us = in.receipt_us;
+    for (uint8_t i = 0; i < 4; i++) {
+        out.quaternion_wxyz[i] = in.quaternion_wxyz[i];
+    }
+    out.valid = in.valid;
+    return out;
+}
+
+// Replaces the joint pose with the stabilised one. The pose is withheld until the
+// attitude and the mounting are known.
+inline void add_pointing(const Pointing_Status &in, uint64_t pose_us, Status &out)
+{
+    for (uint8_t i = 0; i < AXES; i++) {
+        out.angle_rad[i] = in.angle_rad[i];
+        out.rate_rads[i] = in.rate_rads[i];
+    }
+    out.pose_us = pose_us;
+    out.pose_valid = in.aligned;
+    out.mounting = static_cast<Mounting>(in.mount);
+    out.earth_axes = (1U << ROLL_AXIS) | (1U << PITCH_AXIS);
+    out.motion_mode = in.yaw_mode == Yaw_Mode::LOCK ? 0 : 1;
+}
 
 // Describes the controller after each step. It remembers the accepted motion mode, which
 // the controller's output does not carry.

@@ -28,9 +28,6 @@ enum class Mode : uint8_t {
     KEEP_ALIVE,  // extend the owner's lease, never its motion
 };
 
-// Joint coordinates only. Earth frame needs aircraft attitude, see Controller::step.
-enum class Frame : uint8_t { JOINT, EARTH };
-
 enum class Drive_Kind : uint8_t { NONE, TORQUE, ANGULAR_RATE, POSITION, VOLTAGE };
 
 // Bits latched in Output::fault_bits. The lowest set bit has the highest priority.
@@ -77,6 +74,8 @@ enum class Command_Result : uint8_t {
     BAD_FRAME,
     BAD_AXES,
     BAD_TARGET,
+    NO_ATTITUDE,  // earth target while the camera's attitude is unknown or not yet aligned
+    NO_HEADING,   // fixed heading wanted without a fresh vehicle heading
 };
 
 struct Attitude {
@@ -101,7 +100,10 @@ struct Command {
     float rate_rads[AXIS_COUNT];
     Source source;
     Mode mode;
-    Frame frame;
+    // Axes whose target is fixed to the earth: roll and pitch to the horizon, yaw to north
+    // for an angle and to the present heading for a rate or hold. The others are joint
+    // targets, so yaw follows the vehicle. Needs Pointing, a bare Controller refuses them.
+    uint8_t earth_axes;
     uint8_t axes;   // unselected axes hold
     bool takeover;  // replace another source's active lease
 };
@@ -130,6 +132,14 @@ struct Output {
     float setpoint_rad[AXIS_COUNT];
     float setpoint_rads[AXIS_COUNT];
     uint8_t unproven_axes;  // still limited by the start-up check
+};
+
+// What a stabiliser wants this tick, in the controller's joint signs. See Pointing.
+struct Pointing_Demand {
+    Command_Result frame_result;  // verdict on the frames of this tick's command
+    float voltage_v[AXIS_COUNT];
+    float error_rad[AXIS_COUNT];     // what is left to do, for the axis monitors
+    float setpoint_rad[AXIS_COUNT];  // joint angle being aimed at
 };
 
 // Counters stop at their maximum instead of wrapping.

@@ -750,6 +750,11 @@ gimbal-mcu-profiles-test:
 gimbal-mcu-closed-loop-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m gimbal_mcu.tests.run_task closed-loop
 
+# Estimator, kinematics and stabilising control, compared with the stock control task.
+.PHONY: gimbal-mcu-stabiliser-test
+gimbal-mcu-stabiliser-test:
+	python3 -B -m gimbal_mcu.tests.run_stabiliser
+
 # Simulation-only USB/MCU update study (task 9). The unit tests exercise the
 # recovered loader protocol, full image validation and disconnect recovery
 # against an in-process loader model; there is no serial or USB transport.

@@ -428,8 +428,11 @@ static void expect_attitude(const uint8_t *frame, size_t size, double roll, doub
     rig.external(frame, size);
     Motion_Command command{};
     CHECK(rig.motion(command) && command.motion == Motion::ANGLE && command.axes == ALL_AXES_MASK);
-    CHECK(close_to(command.angle_rad[0], rad(roll), 1e-5) && close_to(command.angle_rad[1], rad(pitch), 1e-5) &&
-          close_to(command.angle_rad[2], rad(yaw), 1e-5));
+    // The message means yaw, pitch, roll. The joints turn yaw, roll, pitch to the same pose.
+    const double sr = sin(rad(roll)), cr = cos(rad(roll)), sp = sin(rad(pitch)), cp = cos(rad(pitch));
+    const double sy = sin(rad(yaw)), cy = cos(rad(yaw));
+    CHECK(close_to(command.angle_rad[0], asin(sr * cp), 1e-5) && close_to(command.angle_rad[1], atan2(sp, cr * cp), 1e-5) &&
+          close_to(command.angle_rad[2], atan2(cr * sy - sr * sp * cy, sr * sp * sy + cr * cy), 1e-5));
     CHECK(command.earth_axes == earth && command.source == Link_Source::VEHICLE);
     CHECK(rig.drain(true).none());  // not passed to the camera as well
 }

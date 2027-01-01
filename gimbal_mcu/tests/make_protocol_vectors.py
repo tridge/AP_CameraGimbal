@@ -201,7 +201,17 @@ emit("out_ack_512_unsupported_0", ack(512, 3, 0))
 emit("out_ack_511_ok_0", ack(511, 0, 0))
 emit("out_ack_400_unsupported_0", ack(400, 3, 0))
 emit("out_ack_246_unsupported_0", ack(246, 3, 0))
-q = quaternion(2, -34, 12)
+def joint_quaternion(roll, pitch, yaw):
+    """The joints turn in the order yaw, roll, pitch: the product of three single turns."""
+    def times(a, b):
+        return (a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+                a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1], a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0])
+    r, p, y = (math.radians(v) / 2 for v in (roll, pitch, yaw))
+    turn = times((math.cos(y), 0, 0, math.sin(y)), (math.cos(r), math.sin(r), 0, 0))
+    return times(turn, (math.cos(p), 0, math.sin(p), 0))
+
+
+q = joint_quaternion(2, -34, 12)
 out.append("const float status_q[] = {" + ",".join(f"{v:.9g}f" for v in q) + "};")
 
 # Camera MAVLink through the private link, including a packet longer than one private frame.

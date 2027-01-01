@@ -421,7 +421,7 @@ void test_bad_commands()
         {"too long", Command_Result::BAD_LIFETIME, [](Command &c) { c.expiry_us = c.receipt_us + 1000001; }},
         {"no source", Command_Result::BAD_SOURCE, [](Command &c) { c.source = Source::NONE; }},
         {"unknown mode", Command_Result::BAD_MODE, [](Command &c) { c.mode = static_cast<Mode>(77); }},
-        {"earth without attitude", Command_Result::BAD_FRAME, [](Command &c) { c.frame = Frame::EARTH; }},
+        {"earth without attitude", Command_Result::BAD_FRAME, [](Command &c) { c.earth_axes = axis_bit(YAW); }},
         {"no axes", Command_Result::BAD_AXES, [](Command &c) { c.axes = 0; }},
         {"unknown axis", Command_Result::BAD_AXES, [](Command &c) { c.axes = 0x0f; }},
         {"NaN rate", Command_Result::BAD_TARGET, [](Command &c) { c.rate_rads[YAW] = NAN; }},

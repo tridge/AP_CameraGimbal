@@ -35,6 +35,13 @@ struct Motion_Command {
     uint8_t earth_axes;  // axes whose target is fixed to the horizon or north
 };
 
+// Vehicle attitude as last received, for the stabiliser. Newest by receipt time.
+struct Vehicle_Attitude {
+    uint64_t receipt_us;
+    float quaternion_wxyz[4];
+    bool valid;
+};
+
 enum class Mounting : uint8_t { UNKNOWN = 0, UPRIGHT = 1, INVERTED = 2 };  // 6B/17 values
 
 // Supplied by the caller. Nothing is reported from a pose that is invalid or old.
@@ -45,6 +52,7 @@ struct Status {
     bool pose_valid;
     bool faulted;
     Mounting mounting;
+    uint8_t earth_axes;              // axes whose angle is from the horizon, not the vehicle
     uint8_t motion_mode;             // 0 lock, 1 follow, 2 FPV
     uint32_t mavlink_failure_flags;  // GIMBAL_DEVICE_ERROR_FLAGS
     uint32_t fault_bits;             // the controller's own codes, sent as HEARTBEAT.custom_mode
@@ -83,6 +91,10 @@ struct Config {
 
     uint8_t system_id = 0;  // 0 follows the autopilot heartbeat and is silent before it
     uint8_t component_id = 154;
+    // With stabilised set, roll and pitch are always relative to the horizon. MAVLink calls
+    // that the default of a stabilising gimbal, and ArduPilot relies on it: it sends no lock
+    // flags when only yaw follows the vehicle. Joint roll and pitch are then not offered.
+    bool stabilised = false;
     uint16_t capability_flags = 0x036E;  // neutral, three axes, vehicle-relative only
     uint32_t firmware_version = 0;       // 0 leaves the SDK version request unanswered
     uint32_t hardware_version = 0;
