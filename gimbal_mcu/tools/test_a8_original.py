@@ -151,11 +151,13 @@ class Bounds(unittest.TestCase):
         self.assertFalse(validate_image(make_image(FLASH_WINDOW_MAX + 1)).ok)
 
     def test_guard_refuses_early_finish(self):
-        transfer = Transfer(make_image(), LoaderModel().exchange)
+        model, sent = LoaderModel(), []
+        transfer = Transfer(make_image(), lambda f: sent.append(f[10]) or model.exchange(f))
         transfer.begin()
         transfer.send_block()
         with self.assertRaises(TransferError):
             transfer.finish()
+        self.assertEqual(sent, [proto.CMD_BEGIN, proto.CMD_DATA])
 
 
 class Install(unittest.TestCase):
