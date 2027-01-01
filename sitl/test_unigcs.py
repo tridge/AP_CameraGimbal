@@ -252,7 +252,8 @@ def main():
         yaw,pitch = struct.unpack_from('<hh',public_request(public,22,0x0d))
         _,pitch,yaw = transform(TARGETS[args.backend], 'feedback', args.orientation == 'inverted',
                                 (0,pitch/10,yaw/10))
-        return yaw*10,pitch*10
+        # The wire carries whole tenths of a degree; drop float noise from the conversion.
+        return round(yaw*10),round(pitch*10)
     camera = args.camera.resolve()
     script = Path(__file__).with_name('gimbal_sim.py')
     with tempfile.TemporaryDirectory(prefix='unigcs-test-') as directory:

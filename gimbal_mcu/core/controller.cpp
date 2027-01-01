@@ -202,7 +202,7 @@ uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
             const float angle = sample.angle_rad[i];
             const bool was_probing = axis_[i].monitor.probing();
             faults |= axis_[i].monitor.check(now_us, sample.time_us, angle, sample.rate_rads[i],
-                                             axis_[i].trajectory.error_rad(angle));
+                                             pointing_ ? pointing_->error_rad[i] : axis_[i].trajectory.error_rad(angle));
             probe_started = probe_started || (!was_probing && axis_[i].monitor.probing());
         }
     }
@@ -226,6 +226,7 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     }
     lease_source_ = source;
     lease_start_us_ = now_us;
+    accepted_us_ = now_us;
     stopped_ = false;
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
@@ -258,14 +259,15 @@ Command_Result Controller::check_command(uint64_t now_us, const Command &command
     if (command.mode > Mode::KEEP_ALIVE) {
         return Command_Result::BAD_MODE;
     }
-    if (command.source != lease_source_ && (!command.takeover || command.mode == Mode::KEEP_ALIVE)) {
+    const bool available = command.takeover || now_us - accepted_us_ >= profile_.lease_us;
+    if (command.source != lease_source_ && (!available || command.mode == Mode::KEEP_ALIVE)) {
         return Command_Result::LEASE_HELD;
     }
     if (command.mode == Mode::KEEP_ALIVE) {
         return Command_Result::ACCEPTED;
     }
-    if (command.frame != Frame::JOINT) {
-        return Command_Result::BAD_FRAME;
+    if (pointing_ ? pointing_->frame_result != Command_Result::ACCEPTED : command.earth_axes != 0) {
+        return pointing_ ? pointing_->frame_result : Command_Result::BAD_FRAME;
     }
     if (command.axes == 0 || (command.axes & ~present_axes_)) {
         return Command_Result::BAD_AXES;
@@ -285,6 +287,7 @@ void Controller::accept(const Command &command)
     stopped_ = command.mode == Mode::HOLD || (stopped_ && command.receipt_us == last_receipt_us_);
     lease_source_ = command.source;
     lease_start_us_ = command.receipt_us;
+    accepted_us_ = command.receipt_us;
     last_receipt_us_ = command.receipt_us;
     if (command.mode == Mode::KEEP_ALIVE) {
         return;
@@ -325,15 +328,23 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
         }
         Axis_State &axis = axis_[i];
         bool yielding = false;
-        if (axis.monitor.degraded() != Degraded::NONE) {
+        if (!pointing_ && axis.monitor.degraded() != Degraded::NONE) {
             yielding = axis.trajectory.yield(sample.angle_rad[i], axis.monitor.limits().yield_error_rad, dt_s);
             axis.algorithm.reset();  // a long hold must not wind up the integrator
         }
-        if (!yielding) {
+        if (!yielding && !pointing_) {
             axis.trajectory.advance(dt_s);
         }
         bool saturated = false;
-        if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
+        if (pointing_) {
+            const float limit = axis.monitor.demand_limit(), wanted = pointing_->voltage_v[i];
+            if (profile_.axis[i].drive != Drive_Kind::VOLTAGE || !__builtin_isfinite(wanted)) {
+                return false;
+            }
+            saturated = wanted > limit || wanted < -limit;
+            demand[i].kind = Drive_Kind::VOLTAGE;
+            demand[i].voltage_v = wanted > limit ? limit : wanted < -limit ? -limit : wanted;
+        } else if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
                                  axis.trajectory.error_rad(sample.angle_rad[i]), sample.rate_rads[i],
                                  dt_s, axis.monitor.demand_limit(), demand[i], saturated)) {
             return false;
@@ -365,8 +376,8 @@ void Controller::publish(Output &output) const
     output.uncalibrated_axes = uncalibrated_axes_;
     output.lease_source = lease_source_;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        output.setpoint_rad[i] = axis_[i].trajectory.setpoint_rad();
-        output.setpoint_rads[i] = axis_[i].trajectory.setpoint_rads();
+        output.setpoint_rad[i] = pointing_ ? pointing_->setpoint_rad[i] : axis_[i].trajectory.setpoint_rad();
+        output.setpoint_rads[i] = pointing_ ? 0.0f : axis_[i].trajectory.setpoint_rads();
         if (state_ == State::ACTIVE && (present_axes_ & axis_bit(i)) && !axis_[i].monitor.proven()) {
             output.unproven_axes |= axis_bit(i);
         }
@@ -380,9 +391,11 @@ void Controller::publish(Output &output) const
     }
 }
 
-void Controller::step(uint64_t now_us, const Sample &input, const Command *request, Output &output)
+void Controller::step(uint64_t now_us, const Sample &input, const Command *request, Output &output,
+                      const Pointing_Demand *pointing)
 {
     output = Output{};
+    pointing_ = pointing;
     // The caller may share these records with an interrupt or reuse them.
     const Sample sample = input;
     const Command command = request ? *request : Command{};
@@ -432,6 +445,13 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
             accept(command);
         } else {
             count_up(counters_.rejected_commands);
+            if (pointing_ && command.source == lease_source_ && output.command_result == pointing_->frame_result) {
+                // The owner is there, only its target is refused. The same message may not start
+                // motion later, and another source need not wait for an owner that is only refused.
+                lease_start_us_ = command.receipt_us;
+                last_receipt_us_ = command.receipt_us;
+                stopped_ = true;
+            }
         }
     }
 
@@ -449,6 +469,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     }
     publish(output);
     stop_unseen_ = false;
+    pointing_ = nullptr;
 }
 
 }  // namespace Gimbal

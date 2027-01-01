@@ -251,7 +251,7 @@ uint64_t run(uint64_t seed, bool crowd)
         const bool send = random.chance(0.15f);
         command.source = static_cast<Source>(random.chance(0.8f) ? 1 : random.below(7));
         command.mode = static_cast<Mode>(random.below(6));
-        command.frame = random.chance(0.97f) ? Frame::JOINT : Frame::EARTH;
+        command.earth_axes = random.chance(0.97f) ? 0 : 1;
         command.axes = static_cast<uint8_t>(random.chance(0.8f) ? present : random.below(9));
         command.takeover = random.chance(0.3f);
         command.receipt_us = now - random.below(random.chance(0.2f) ? 3000 : 1);

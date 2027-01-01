@@ -15,7 +15,7 @@ FAULTS = ("CONFIG", "TIME_REVERSED", "TIME_EARLY", "DEADLINE_MISSED", "SAMPLE_FU
           "OPPOSED", "STALLED", "TRACKING", "SENSOR_MISMATCH", "OVERLOAD", "UNCALIBRATED")
 DEGRADED = ("NONE", "HELD", "TRACKING")
 RESULTS = ("NONE", "ACCEPTED", "NOT_ACTIVE", "BAD_SOURCE", "FUTURE", "EXPIRED", "REPLAYED", "BAD_LIFETIME",
-           "LEASE_HELD", "BAD_MODE", "BAD_FRAME", "BAD_AXES", "BAD_TARGET")
+           "LEASE_HELD", "BAD_MODE", "BAD_FRAME", "BAD_AXES", "BAD_TARGET", "NO_ATTITUDE", "NO_HEADING")
 STOPS = ("NONE", "DISARMED", "LEASE_EXPIRED", "FAULT", "UPDATE")
 VOLTAGE = 4  # Drive_Kind::VOLTAGE
 Vector = ct.c_float * 3
@@ -33,7 +33,7 @@ class Sample(ct.Structure):
 
 class Command(ct.Structure):
     _fields_ = [("receipt_us", ct.c_uint64), ("expiry_us", ct.c_uint64), ("angle_rad", Vector), ("rate_rads", Vector),
-                ("source", ct.c_uint8), ("mode", ct.c_uint8), ("frame", ct.c_uint8), ("axes", ct.c_uint8),
+                ("source", ct.c_uint8), ("mode", ct.c_uint8), ("earth_axes", ct.c_uint8), ("axes", ct.c_uint8),
                 ("takeover", ct.c_bool)]
 
 

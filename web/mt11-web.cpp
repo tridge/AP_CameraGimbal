@@ -3743,8 +3743,9 @@ static unsigned camera_api_port(void)
     return fd;
 }
 
-static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_packet &reply,
-                               char *error, size_t error_size)
+// One loopback datagram each way with the camera app. Both have the same size.
+static bool local_exchange(const void *packet, void *reply, size_t packet_size, const timeval &timeout,
+                           char *error, size_t error_size)
 {
     size_t size=0;
     char *ready=read_file(CAMERA_READY_PATH,4096,&size);
@@ -3757,26 +3758,54 @@ static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_p
     }
     if (!port) { snprintf(error,error_size,"%s",T(S_E_CAMERA_NOT_RUNNING)); return false; }
     struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(port),.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) }};
-    // MT11 optical zoom and focus moves are synchronous and can exceed one
-    // second. Renewals can queue behind them on the camera's control loop.
-    const struct timeval timeout = packet.action == APCAM_GET_LIVE_STATUS ? timeval{0, 300000} : timeval{5, 0};
     APC_FileDescriptor socket_fd(socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0));
     int fd=socket_fd.get();
     if (fd<0 || setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0 ||
         connect(fd,(struct sockaddr *)&address,sizeof(address))<0 ||
-        send(fd,&packet,sizeof(packet),0)!=(ssize_t)sizeof(packet)) {
+        send(fd,packet,packet_size,0)!=(ssize_t)packet_size) {
         snprintf(error,error_size,T(S_E_CAMERA_API),strerror(errno)); return false;
     }
-    ssize_t received=recv(fd,&reply,sizeof(reply),0);
-    if (received!=sizeof(reply) || reply.magic!=packet.magic || reply.action!=packet.action) {
+    if (recv(fd,reply,packet_size,0)!=(ssize_t)packet_size) {
         snprintf(error,error_size,"%s",T(S_E_CAMERA_NOT_RUNNING)); return false;
     }
     return true;
 }
 
-static bool send_live_control(const APC_HTTPRequest *request, char *error,
-                              size_t error_size, char acquired[33])
+static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_packet &reply,
+                               char *error, size_t error_size)
 {
+    // MT11 optical zoom and focus moves are synchronous and can exceed one
+    // second. Renewals can queue behind them on the camera's control loop.
+    const struct timeval timeout = packet.action == APCAM_GET_LIVE_STATUS ? timeval{0, 300000} : timeval{5, 0};
+    if (!local_exchange(&packet, &reply, sizeof(packet), timeout, error, error_size)) return false;
+    if (reply.magic!=packet.magic || reply.action!=packet.action) {
+        snprintf(error,error_size,"%s",T(S_E_CAMERA_NOT_RUNNING)); return false;
+    }
+    return true;
+}
+
+struct live_control_error {
+    int status;
+    const char *reason, *code;
+};
+
+static live_control_error live_control_failure(int result)
+{
+    switch (result) {
+    case -EBUSY: return {409, "Conflict", "in_use"};
+    case -EACCES: return {409, "Conflict", "lease_lost"};
+    case -EPERM: return {409, "Conflict", "owned_elsewhere"};
+    case -EAGAIN: return {409, "Conflict", "not_active"};
+    case -ENOTCONN: return {503, "Service Unavailable", "stale"};
+    case -EINVAL: return {400, "Bad Request", "invalid_value"};
+    default: return {500, "Internal Server Error", "camera_error"};
+    }
+}
+
+static bool send_live_control(const APC_HTTPRequest *request, char *error,
+                              size_t error_size, char acquired[33], live_control_error *failure)
+{
+    *failure={400,"Bad Request","invalid_request"};
     size_t n=0;
     char *action=form_value(request,"action",&n);
     char *value=form_value(request,"value",&n);
@@ -3821,10 +3850,16 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
         }
     }
     apcam_manual_packet reply{};
-    if (!send_local_command(packet, reply, error, error_size)) goto done;
+    if (!send_local_command(packet, reply, error, error_size)) {
+        *failure={503,"Service Unavailable","camera_unavailable"}; goto done;
+    }
     if (reply.result) {
+        *failure=live_control_failure(reply.result);
         snprintf(error,error_size,"%s",reply.result==-EBUSY ? "Manual gimbal control is in use by another live view." :
                  reply.result==-EACCES ? "Manual control expired or the camera app restarted. Enable it again." :
+                 reply.result==-EPERM ? T(S_GIMBAL_E_OWNED) :
+                 reply.result==-EAGAIN ? T(S_GIMBAL_E_INACTIVE) :
+                 reply.result==-ENOTCONN ? T(S_GIMBAL_E_MOTION_STALE) :
                  "Camera could not apply manual control.");
         goto done;
     }
@@ -4062,6 +4097,10 @@ static bool set_lidar_enabled(bool enabled, char *error, size_t error_size)
     close(fd);
     return sent;
 }
+#endif
+
+#if APCAM_HAVE_GIMBAL_MCU
+#include "APC_GimbalMCU.h"
 #endif
 
 #if APCAM_TARGET == APCAM_TARGET_C11 || APCAM_TARGET == APCAM_TARGET_C13
@@ -5554,7 +5593,12 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
 #endif
     webroot.render(page, "status-reboot.html", {csrf_token, T(S_STATUS_REBOOT_CONFIRM), T(S_STATUS_REBOOT_BUTTON)});
     page.appendf(T(S_STATUS_AUTH_NOTE), PASSWORD_PATH);
-    page.append("</p></section></div></body></html>");
+    page.append("</p></section>");
+#if APCAM_HAVE_GIMBAL_MCU
+    webroot.render(page, "gimbal-status.html", {T(S_GIMBAL_HEADING), T(S_GIMBAL_VERSION), T(S_GIMBAL_MODE),
+        T(S_GIMBAL_OWNER), T(S_GIMBAL_POSE), T(S_GIMBAL_HEALTH), T(S_GIMBAL_FAULTS), T(S_GIMBAL_FRESHNESS)});
+#endif
+    page.append("</div></body></html>");
     *page_len = page.size();
     return page.release();
 }
@@ -5744,6 +5788,9 @@ static char *render_live_page(size_t *page_len)
     const bool hevc_fallback = APC_WebRoot::known_asset("hevc-worker.js");
     const char *hevc_help = hevc_fallback ? T(S_LIVE_HELP) : "";
     webroot.render(page, "live-video.html", {T(S_LIVE_STREAM), T(S_LIVE_MAIN), secondary, T(S_LIVE_STARTING), hevc_help, T(S_LIVE_PTZ), T(S_LIVE_ENABLE_MANUAL), T(S_LIVE_MANUAL_NOTICE), T(S_LIVE_EXTERNAL), T(S_LIVE_EXTERNAL_HELP), APC_TemplateValue("%u", port_from_env("CAMERA_APP_RTSP_PORT", 8554))});
+#if APCAM_HAVE_GIMBAL_MCU
+    page.append("<p id=gimbal-control class=muted></p><script src=/gimbal.js defer></script>");
+#endif
     webroot.render(page, "live-controls.html", {T(S_LIVE_CENTRE), T(S_LIVE_RATE), T(S_LIVE_ZOOM), APC_TemplateValue("%g", (double)APC_Camera::get_singleton().zoom_control_max()), T(S_LIVE_NO_COMMANDS), T(S_LIVE_ATTITUDE), T(S_LIVE_ATTITUDE_UNAVAILABLE), T(S_LIVE_YAW), T(S_LIVE_ROLL), T(S_LIVE_PITCH), T(S_LIVE_YAW), T(S_LIVE_ROLL_RATE), T(S_LIVE_PITCH_RATE), T(S_LIVE_YAW_RATE), T(S_LIVE_WAITING_GIMBAL), csrf_token, APCAM_TARGET == APCAM_TARGET_ZT30 ? "1" : "0", hevc_fallback ? "1" : "0"});
 #if !APCAM_HAVE_ZOOM
     page.append("<style>.zoom-row:has(#live-zoom){display:none}</style>");
@@ -5894,6 +5941,9 @@ static char *render_parameter_page(const char *message, bool message_is_error,
 #endif
 #if APCAM_HAVE_UPLOAD
         append_upload_credentials_form(&page);
+#endif
+#if APCAM_HAVE_GIMBAL_MCU
+        webroot.render(page, "gimbal-parameters.html", {T(S_GIMBAL_SETTINGS), T(S_GIMBAL_SETTINGS_HELP), csrf_token});
 #endif
         webroot.render(page, "parameters-form.html", {T(S_APP_PARAMETERS_NOTICE), csrf_token, T(S_PARAMS_CATEGORIES)});
         for (unsigned tab = 0; tab < TAB_SHOWN; tab++) {
@@ -6846,12 +6896,12 @@ static void send_asset(int fd, const char *name, const char *mime, const char *h
 }
 
 static void send_script(int fd, const struct js_string *items, size_t count,
-                        const char *body)
+                        const char *body, const char *object = "L")
 {
     APC_StringBuffer script;
 
     script.reset();
-    script.append("const L = {");
+    script.appendf("const %s = {", object);
     for (size_t i = 0; i < count; i++) {
         script.appendf("%s%s:'", i != 0 ? "," : "", items[i].key);
         sb_append_js(&script, items[i].text);
@@ -6943,6 +6993,22 @@ static void send_live_script(int fd)
 
     send_script(fd, items, sizeof(items) / sizeof(items[0]), live_script);
 }
+
+#if APCAM_HAVE_GIMBAL_MCU
+static void send_gimbal_script(int fd)
+{
+    const struct js_string items[] = {
+        {"unavailable", T(S_GIMBAL_UNAVAILABLE)}, {"stale", T(S_GIMBAL_STALE)},
+        {"fresh", T(S_GIMBAL_FRESH)}, {"none", T(S_GIMBAL_NONE)}, {"pose", T(S_GIMBAL_POSE_FORMAT)},
+        {"owner", T(S_GIMBAL_OWNER)}, {"mode", T(S_GIMBAL_MODE)}, {"save", T(S_GIMBAL_SAVE)},
+        {"saving", T(S_GIMBAL_SAVING)}, {"saved", T(S_GIMBAL_SAVED)}, {"default", T(S_GIMBAL_DEFAULT)},
+        {"readOnly", T(S_GIMBAL_READ_ONLY)}, {"invalid", T(S_GIMBAL_INVALID)},
+        {"noAnswer", T(S_GIMBAL_E_NO_ANSWER)},
+    };
+    // live.js and parameters.js already own the name L on their pages
+    send_script(fd, items, sizeof(items) / sizeof(items[0]), "gimbal.js", "GimbalText");
+}
+#endif
 
 static const char *status_script = "status.js";
 
@@ -8534,6 +8600,14 @@ static void handle_request(int fd, const char *peer)
         send_live_script(fd);
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/live/attitude.json") == 0) {
         send_live_attitude_json(fd);
+#if APCAM_HAVE_GIMBAL_MCU
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gimbal/status.json")) {
+        send_gimbal_status(fd);
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gimbal/parameters.json")) {
+        send_gimbal_parameters(fd);
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gimbal.js")) {
+        send_gimbal_script(fd);
+#endif
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/live/video1.mp4") == 0) {
         relay_live_video(fd, 0U);
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/live/video2.mp4") == 0 &&
@@ -8641,6 +8715,11 @@ static void handle_request(int fd, const char *peer)
         char error[256];
         if (!valid_csrf(&request)) {
             log_message("CSRF check failed from %s for %s", peer, request.path);
+#if APCAM_HAVE_GIMBAL_MCU
+            if (strcmp(request.path, "/gimbal/parameters") == 0) {
+                send_gimbal_failure(fd, -EPERM);
+            } else
+#endif
             if (strcmp(request.path, "/live/control") == 0 ||
                 strcmp(request.path, "/sensors/lidar") == 0 ||
                 strncmp(request.path, "/upload-google-", 15) == 0 ||
@@ -8703,9 +8782,35 @@ static void handle_request(int fd, const char *peer)
             }
             free(lang);
             free(next);
+#if APCAM_HAVE_GIMBAL_MCU
+        } else if (strcmp(request.path, "/gimbal/parameters") == 0) {
+            save_gimbal_parameter(fd, &request, peer);
+#endif
         } else if (strcmp(request.path, "/live/control") == 0) {
-            char acquired[33];
-            if (send_live_control(&request, error, sizeof(error), acquired)) {
+            char acquired[33], accept[64];
+            live_control_error failure;
+            const bool json = request.header("Accept", accept, sizeof(accept)) &&
+                              !strcmp(accept, "application/json");
+            const bool ok = send_live_control(&request, error, sizeof(error), acquired, &failure);
+            if (json) {
+                APC_StringBuffer body;
+                if (ok) {
+                    body.append("{\"ok\":true,\"lease\":");
+                    if (acquired[0]) body.appendf("\"%s\"}\n", acquired);
+                    else body.append("null}\n");
+                } else {
+                    log_message("live gimbal control failed for %s: %s", peer, error);
+                    body.appendf("{\"ok\":false,\"error\":\"%s\",\"message\":\"", failure.code);
+                    for (const char *p = error; *p; p++) {
+                        if (*p == '"' || *p == '\\') body.append("\\");
+                        if ((unsigned char)*p >= 32) body.append_n(p, 1);
+                    }
+                    body.append("\"}\n");
+                }
+                send_response(fd, ok ? 200 : failure.status, ok ? "OK" : failure.reason,
+                              "application/json; charset=utf-8", body.data(), body.size(),
+                              "Cache-Control: no-store\r\n");
+            } else if (ok) {
                 send_text_error(fd,200,"OK",acquired[0] ? acquired : T(S_COMMAND_SENT),NULL);
             } else {
                 log_message("live gimbal control failed for %s: %s", peer,

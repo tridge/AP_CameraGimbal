@@ -57,7 +57,7 @@ class Recorder:
                        "angle_rad": [pack(v) for v in sample.angle_rad], "rate_rads": [pack(v) for v in sample.rate_rads]},
             "command": None if command is None else {
                 "receipt_us": command.receipt_us, "expiry_us": command.expiry_us, "source": command.source,
-                "mode": command.mode, "frame": command.frame, "axes": command.axes, "takeover": command.takeover,
+                "mode": command.mode, "earth_axes": command.earth_axes, "axes": command.axes, "takeover": command.takeover,
                 "angle_rad": [pack(v) for v in command.angle_rad], "rate_rads": [pack(v) for v in command.rate_rads]},
             "disturbance_nm": list(disturbance), "expected": expected, "observed": observed(output)})
 

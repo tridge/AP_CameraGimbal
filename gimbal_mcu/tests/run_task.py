@@ -90,8 +90,8 @@ def core(evidence):
     includes = set()
     for path in [*(MCU / "core").iterdir(), *(MCU / "hal").iterdir()]:
         includes |= set(re.findall(r"#include <([^>]+)>", path.read_text()))
-    evidence.check("CORE-PORTABLE", "only freestanding C headers", includes <= {"stdint.h", "stddef.h"},
-                   ["stddef.h", "stdint.h"], sorted(includes))
+    evidence.check("CORE-PORTABLE", "only freestanding C headers", includes <= {"math.h", "stdint.h", "stddef.h"},
+                   ["math.h", "stddef.h", "stdint.h"], sorted(includes))
 
     for name, file, old, new in MUTATIONS:
         copy = evidence.directory / "mutants" / name

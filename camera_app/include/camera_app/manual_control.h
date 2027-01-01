@@ -9,6 +9,7 @@ struct ca_manual_control {
     unsigned port;
     bool active, executing;
     uint32_t motion_sequence;
+    int motion_result;      // of motion_sequence, repeated for a retry
     uint8_t token[16];
     uint64_t expires_ms, stop_ms;
     struct ca_media *media;

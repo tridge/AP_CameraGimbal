@@ -136,6 +136,14 @@ ardupilot-siyi-test:
 ardupilot-mavlink-test:
 	+tests/run_ardupilot_mavlink_test.sh
 
+# Web status, settings and motion with a simulated MCU which speaks the replacement
+# firmware's messages, and with the stock simulator. Not the replacement controller.
+.PHONY: gimbal-mcu-web-test
+gimbal-mcu-web-test:
+	$(MAKE) -C camera_app gimbal-mcu-link-test
+	$(MAKE) sitl CAMERA=a8
+	python3 sitl/test_gimbal_mcu_web.py build/a8-sitl
+
 ardupilot-optical-flow-test:
 	+tests/run_ardupilot_optical_flow_test.sh
 
@@ -685,10 +693,33 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 	@mkdir -p $(@D)
 	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
 
+# Synthetic Cortex-M4 only. No device access.
+.PHONY: gimbal-mcu-renode-test gimbal-mcu-renode-plant-test
+gimbal-mcu-renode-test:
+	python3 -B gimbal_mcu/sim/renode/run.py 6
+
+gimbal-mcu-renode-plant-test:
+	python3 -B gimbal_mcu/sim/renode/run.py 7
+
 # Standalone, host-only controller tests. Never linked into a camera release.
 .PHONY: gimbal-mcu-test
 gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m unittest -v gimbal_mcu.test_simulation
+
+.PHONY: gimbal-mcu-protocol-test
+gimbal-mcu-protocol-test:
+	gimbal_mcu/tests/run_protocol_tests.sh
+
+# SIYI A8 Mini board port, run offline against the captured factory firmware (A8_DUMP).
+# Needs Unicorn 2 in GIMBAL_MCU_PYTHON and the Arm GCC 10 toolchain. Independent cases run
+# in parallel. CASE="motor stalls" selects by substring.
+GIMBAL_MCU_PYTHON ?= $(HOME)/gimble/.venv/bin/python
+.PHONY: gimbal-mcu-port gimbal-mcu-port-test
+gimbal-mcu-port:
+	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/locked
+
+gimbal-mcu-port-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)
 
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
@@ -720,3 +751,45 @@ gimbal-mcu-review-test:
 	python3 -B -m gimbal_mcu.tests.review.run findings
 	python3 -B -m gimbal_mcu.tests.review.differential 0 1500
 	python3 -B -m gimbal_mcu.tests.review.run fuzz 0 3000
+
+# Estimator, kinematics and stabilising control, compared with the stock control task.
+.PHONY: gimbal-mcu-stabiliser-test
+gimbal-mcu-stabiliser-test:
+	python3 -B -m gimbal_mcu.tests.run_stabiliser
+
+# Simulation-only USB/MCU update study (task 9). The unit tests exercise the
+# recovered loader protocol, full image validation and disconnect recovery
+# against an in-process loader model; there is no serial or USB transport.
+.PHONY: gimbal-mcu-usb-test
+gimbal-mcu-usb-test:
+	cd gimbal_mcu/tools && python3 -B -m unittest -v test_mcu_update_sim
+
+# Release gate. A stock A8 USB install stays BLOCKED until a real transport,
+# the MCU post-commit recovery route and the camera-over-USB route are proven
+# on hardware (see gimbal_mcu/docs/usb-feasibility.md). This target always
+# reports "blocked" and exits nonzero while either route is unproven, so it
+# cannot be mistaken for a passing release check. The simulation tests above
+# still run and must pass first.
+.PHONY: gimbal-mcu-usb-capability-test
+gimbal-mcu-usb-capability-test: gimbal-mcu-usb-test
+	@echo "gimbal-mcu-usb-capability-test: BLOCKED"
+	@echo "  MCU loader protocol and image validation: simulated (pass)"
+	@echo "  real serial/USB transport: MISSING (NullTransport only)"
+	@echo "  MCU recovery after a committed app fails to start: UNPROVEN"
+	@echo "  camera image over USB: relay inference, not demonstrated"
+	@echo "  -> release blocked; see gimbal_mcu/docs/usb-feasibility.md"
+	@exit 1
+
+# microSD install study (task 9). Runs the original loader and stock application in Unicorn 2.
+# A8_MCU_IMAGE names the captured 512 KiB controller image, which is not in this repository.
+# Always exits nonzero while anything in gimbal_mcu/tests/sd_gate.py is unproven.
+GIMBAL_MCU_PYTHON ?= python3
+.PHONY: gimbal-mcu-sd-test
+gimbal-mcu-sd-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/sd_gate.py
+
+# A8 USB install tool, against the original loader and stock applications in Unicorn 2.
+# Exits nonzero while anything in gimbal_mcu/tests/updater_gate.py was not run.
+.PHONY: gimbal-mcu-updater-test
+gimbal-mcu-updater-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py

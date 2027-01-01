@@ -12,12 +12,15 @@ SANITIZED = ["-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefin
 BOARD = {"pid_min": "sim_a8", "servo_min": "sim_two_axis", "pid_voltage": "sim_a8_voltage"}
 
 
-def build(name, sources, algorithm, flags, mcu=MCU, out=OUT, quiet=False):
+CONTROLLER = ("controller", "profile", "trajectory", "monitor")
+STABILISER = ("estimator", "imu", "kinematics", "pointing", "sensor_guard", "stabiliser", "vehicle_aid")
+
+
+def build(name, sources, algorithm, flags, mcu=MCU, out=OUT, quiet=False, core=CONTROLLER):
     """Returns the target, or None when quiet and the source does not compile."""
     work = Path(out) / f"{name}-{algorithm}"
     work.mkdir(parents=True, exist_ok=True)
-    files = [path for path in sorted((mcu / "core").glob("*.cpp"))
-             if path.stem == algorithm or not path.stem.startswith(("pid_", "servo_"))]
+    files = [mcu / "core" / f"{stem}.cpp" for stem in (*core, algorithm)]
     files += [mcu / "boards" / BOARD[algorithm] / "profile.cpp", mcu / "hal/actuator_group.cpp", *map(Path, sources)]
     if algorithm != "servo_min":
         files.append(mcu / "axis_pid.c")

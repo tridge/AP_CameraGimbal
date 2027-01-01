@@ -452,6 +452,10 @@ class Gimbal:
             struct.pack_into('<h', reply, offset, round(value * 100))
         return bytes(reply) + struct.pack('>H', crc16(reply))
 
+    def extra_frames(self, _now):
+        """Frames sent without a request. Stock firmware has none."""
+        return ()
+
     def stream_attitude(self):
         if self.backend == "c11":
             roll, pitch, yaw = self.wire_pose("private_feedback")
@@ -469,7 +473,7 @@ class Gimbal:
                                 self.private_attitude())
 
 
-def parse_args():
+def parse_args(add_arguments=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=37261)
@@ -480,11 +484,13 @@ def parse_args():
                         help="give no laser range until the laser is turned on, as the MT11 does")
     parser.add_argument("--ready-file", type=Path,
                         help="create this file after the UDP socket is bound")
+    if add_arguments:
+        add_arguments(parser)
     return parser.parse_args()
 
 
-def main():
-    args = parse_args()
+def main(make_gimbal=None, add_arguments=None):
+    args = parse_args(add_arguments)
     if not 0 <= args.port <= 65535:
         raise SystemExit("port must be in 0..65535 (zero selects a free port)")
     stop = False
@@ -498,7 +504,8 @@ def main():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.host, args.port))
     bound_host, bound_port = sock.getsockname()
-    gimbal = Gimbal(2 if args.orientation == "inverted" else 1, args.backend)
+    gimbal = (make_gimbal or (lambda direction, backend, _args: Gimbal(direction, backend)))(
+        2 if args.orientation == "inverted" else 1, args.backend, args)
     gimbal.no_version_reply = args.no_version_reply
     if args.laser_off:
         gimbal.laser = False
@@ -552,6 +559,9 @@ def main():
                 next_encoders += 1 / gimbal.encoder_hz
                 if next_encoders < now:
                     next_encoders = now + 1 / gimbal.encoder_hz
+            if peer is not None:
+                for frame in gimbal.extra_frames(now):
+                    sock.sendto(frame, peer)
             if peer is not None and gimbal.stream_hz and now >= next_stream:
                 sock.sendto(gimbal.stream_attitude(), peer)
                 next_stream = now + 1 / gimbal.stream_hz

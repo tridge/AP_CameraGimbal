@@ -75,7 +75,7 @@ void review_step(Controller *c, const uint64_t times[4], const float floats[12],
     }
     command.source = static_cast<Source>(bytes[3]);
     command.mode = static_cast<Mode>(bytes[4]);
-    command.frame = static_cast<Frame>(bytes[5]);
+    command.earth_axes = bytes[5];
     command.axes = bytes[6];
     command.takeover = bytes[7] != 0;
     Output output;

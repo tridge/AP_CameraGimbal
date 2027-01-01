@@ -102,6 +102,12 @@ static inline bool ca_backend_manual_blocked(const bool *active, const bool *com
 int ca_backend_open(struct ca_backend **backend,
                     const struct ca_backend_config *config);
 int ca_backend_fd(const struct ca_backend *backend);
+#if APCAM_HAVE_GIMBAL_MCU
+/* Status and settings of replacement gimbal MCU firmware (apcam/gimbal_mcu_link.h). */
+class ca_gimbal_mcu_link;
+ca_gimbal_mcu_link *ca_backend_gimbal_mcu(struct ca_backend *backend);
+int ca_backend_send_gimbal_mcu(void *backend, uint8_t command, const uint8_t *payload, size_t length);
+#endif
 int ca_backend_handle_fd(struct ca_backend *backend);
 int ca_backend_handle_siyi(struct ca_backend *backend,
                            const uint8_t *packet, size_t length);

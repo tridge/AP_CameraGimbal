@@ -47,7 +47,7 @@ MUTATIONS = (
     ("keep_alive_extends_motion", C, "    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }\n    motion_expiry_us_ = command.expiry_us;", "    motion_expiry_us_ = command.expiry_us;\n    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }"),
     ("absent_axes_accepted", C, "command.axes == 0 || (command.axes & ~present_axes_)", "command.axes == 0"),
     ("unselected_axes_keep_moving", C, "(command.axes & axis_bit(i)) ? command.mode : Mode::HOLD;", "(command.axes & axis_bit(i)) ? command.mode : mode_[i];"),
-    ("earth_frame_as_joint", C, "command.frame != Frame::JOINT", "false"),
+    ("earth_frame_as_joint", C, "command.earth_axes != 0", "false"),
     ("rate_target_unchecked", C, "command.mode == Mode::RATE && !target_valid(command.rate_rads[i])", "false"),
     ("nominal_period_used", C, "seconds_from_us(static_cast<uint32_t>(now_us - previous_us))", "seconds_from_us(profile_.period_us)"),
     ("control_failure_ignored", C, "latch(fault_bit(Fault::CONTROL), now_us);", ""),

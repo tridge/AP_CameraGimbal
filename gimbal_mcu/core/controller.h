@@ -37,8 +37,14 @@ public:
 
     // Advance one tick. A null command means no new request. Output is always written
     // and begins inhibited. Any failure on a present axis inhibits all axes this tick.
-    // Earth-frame commands are refused: no profile has verified joint kinematics yet.
-    void step(uint64_t now_us, const Sample &sample, const Command *command, Output &output);
+    // With a pointing demand, its voltages replace the joint algorithm's and its verdict
+    // decides on earth targets. Without one every earth target is refused.
+    void step(uint64_t now_us, const Sample &sample, const Command *command, Output &output,
+              const Pointing_Demand *pointing = nullptr);
+    float demand_limit(uint8_t axis) const { return axis_[axis].monitor.demand_limit(); }
+    // The axis monitor is trying the motor. Its own demand must then reach the drive unchanged.
+    bool testing(uint8_t axis) const { return axis_[axis].monitor.testing(); }
+    uint64_t motion_expiry_us() const { return motion_expiry_us_; }
 
     State state() const { return state_; }
     const Counters &counters() const { return counters_; }
@@ -68,6 +74,7 @@ private:
     uint64_t last_us_{};
     uint64_t last_sample_us_{};
     uint64_t lease_start_us_{};
+    uint64_t accepted_us_{};  // newest accepted command, unlike the lease not renewed by refusals
     uint64_t last_receipt_us_{};
     uint64_t motion_expiry_us_{};
     uint64_t fault_time_us_{};
@@ -78,10 +85,11 @@ private:
     Stop_Reason stop_reason_{Stop_Reason::NONE};
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};
+    const Pointing_Demand *pointing_{};  // only during step()
     uint8_t present_axes_{};
     uint8_t uncalibrated_axes_{};
     bool stop_unseen_{};  // disarmed, but no inhibited output published yet
-    bool stopped_{};      // the newest receipt time carried a stop
+    bool stopped_{};      // the newest receipt time carried a stop or a refused target
     bool configured_{};
     bool has_sample_{};
 };
