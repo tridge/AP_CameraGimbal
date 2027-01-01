@@ -177,6 +177,7 @@ class Unit:
         flash = flash or patch(load_image(), READY, READY_WORD.to_bytes(4, "little"))
         self.uid, self.location, self.product = uid, location, "N32G4FR Port"
         self.present, self.returns, self.model_changes, self.armed = True, None, {}, False
+        self.mute_status = False
         self.hardware_id, self.boots, self.replies = None, 0, []
         self.boot(flash)
 

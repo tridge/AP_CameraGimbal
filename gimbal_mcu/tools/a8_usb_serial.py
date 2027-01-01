@@ -1,6 +1,7 @@
 """Real USB serial access for a8_update.py on Linux and macOS. Standard library only.
 
-NEVER TRIED ON HARDWARE. Tests must not import this module; test_a8_update.py enforces that.
+NEVER TRIED ON HARDWARE. Only boards/siyi_a8/tests/serial_pty.py may import this module in a test,
+and it opens nothing but pseudo-terminals. test_a8_update.py enforces that.
 """
 
 import errno

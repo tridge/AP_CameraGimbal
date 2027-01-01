@@ -40,6 +40,8 @@ MUTATIONS = (
      'known = ("0.4.9", 0)', "Packages.test_stock_images"),
     (UPDATE, "if not args.stock:", "if False:", "Consent.test_install_needs_a_valid_stock_image"),
     (UPDATE, "if answer != description:", "if False:", "Consent.test_wrong_or_missing_confirmation"),
+    (UPDATE, "    if motors is not False:\n        ui.confirm_motors(", "    if False:\n        ui.confirm_motors(",
+     "Consent.test_running_motors_need_their_own_consent"),
     (UPDATE, "if not args.write:", "if False:", "ReadOnly.test_dry_run_changes_nothing"),
     (UPDATE, "if len(found) > 1:", "if False:", "Selection.test_two_units_are_refused"),
     (UPDATE, "if self.location not in (None, port.location):", "if False:",
@@ -76,9 +78,9 @@ MUTATIONS = (
 )
 
 BLOCKED = (
-    "a8_usb_serial.py: the real serial and USB code was parsed and never run, on Linux or macOS",
+    "a8_usb_serial.py: run on Linux pseudo-terminals only, by gimbal-mcu-bench-test. Never on USB or macOS",
     "USB on a real unit: port names, product text, restart, and reconnection after each reset",
-    "the replacement firmware: a stand-in answered the identity and health questions",
+    "the replacement firmware: a stand-in answers here. gimbal-mcu-bench-test uses the built image",
     "real flash timing, power loss during an erase, and whether USB alone keeps the MCU powered",
 )
 
@@ -123,7 +125,7 @@ def main():
     sys.path.insert(0, str(TOOLS))
     suite = unittest.defaultTestLoader.loadTestsFromName(MODULE)
     names = [test.id() for group in suite for test in group]
-    with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+    with ThreadPoolExecutor(int(os.environ.get("A8_JOBS", os.cpu_count() or 1))) as pool:
         jobs = [(name, pool.submit(run, name)) for name in names]
         jobs += [(f"rule removed, {m[3]} fails: {m[1].strip()[:60]}", pool.submit(mutated, m))
                  for m in MUTATIONS]

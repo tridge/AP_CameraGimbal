@@ -48,6 +48,7 @@ os.environ["A8_MCU_IMAGE_0412"] = str(VENDOR)
 suite.BUILD = suite.ROOT / "build/siyi_a8_usb"
 suite.VARIANTS = {"locked": "", "armed": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1"}
 IDENTIFY, UPDATE, STATUS, BUILD = 0x0A, 0x20, 0x70, 0xB0
+MEASURE, ENCODERS = a8_status.MEASURE, a8_status.ENCODERS
 OK_SIZE = 0x3EA28
 
 
@@ -259,7 +260,7 @@ def refuses_everything_else():
     m = connected()
     for command in range(256):
         for payload in (b"", bytes(4), bytes(130)):
-            if command == IDENTIFY or (command in (STATUS, BUILD) and not payload):
+            if command == IDENTIFY or (command in (STATUS, MEASURE, ENCODERS, BUILD) and not payload):
                 continue
             expected = 0xF3 if command == UPDATE and payload else a8_status.REFUSED
             got = replies(ask(m, command, payload, 3))
@@ -607,13 +608,15 @@ def time_bound():
     m.host.step = lambda: (measure("control requests"), m.run(20e-6))
     m.host.enumerate()
     packets_ = {"status requests": proto.build_frame(STATUS) * 5, "identification": proto.build_frame(IDENTIFY) * 5,
+                "measurements": proto.build_frame(MEASURE) * 5, "encoder registers": proto.build_frame(ENCODERS) * 5,
                 "start bytes": b"\xaa" * 64, "near headers": (b"\xaa\0\0\0\x55\0\0\0" * 8), "refusals": proto.build_frame(0x55) * 5}
     for label, data in packets_.items():
         m.host.step = lambda: (measure(label), m.run(20e-6))
         for _ in range(8):
             m.host.send(data)
         m.host.collect(3)
-    need(max(longest.values()) < 20000, longest)
+    # About 0.2 ms at 144 MHz, for five long replies to one packet, which comes once a millisecond
+    need(max(longest.values()) < 30000, longest)
     worst = max(longest.values())
     return f"control delay 0 masked instructions, longest USB interrupt {worst} instructions: {longest}"
 
