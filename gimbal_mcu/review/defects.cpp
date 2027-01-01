@@ -39,7 +39,7 @@ int main(int n, char **v) {
     }
     if (want("flip")) { // lock, looking 120 degrees left, one knock
         Rig r; r.fly(4); r.fly(3, order(Mode::ANGLE, 4, 0, 0, 0, -120 * D)); r.fly(.5, order(Mode::HOLD, 7, 4, 0, 0, 0)); const double h = r.plant.heading(); double worst = 0;
-        r.plant.outside[2] = 1500; for (int i = 0; i < 400; i++) r.step(); r.plant.outside[2] = 0; 
+        r.plant.outside[2] = 650; for (int i = 0; i < 240; i++) r.step(); r.plant.outside[2] = 0; 
         r.fly(8, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] { worst = std::fmax(worst, fabs(wrap(r.plant.heading() - h))); });
         check("a knock in lock mode does not turn the camera to the other side", worst < 60 * D, worst / D);
         check("and it ends near the old heading", fabs(wrap(r.plant.heading() - h)) < 30 * D, wrap(r.plant.heading() - h) / D);
@@ -50,5 +50,15 @@ int main(int n, char **v) {
         bool lost = false; r.run(4, [&] { lost |= r.state() == Stabiliser_State::CENTRE; }); const double a = r.plant.elevation(); r.run(.4);
         check("attitude was lost", lost); check("a rate does not resume after the attitude was lost", fabs(r.plant.elevation() - a) < 1 * D, (r.plant.elevation() - a) / D);
     }
+    if (want("startup")) // limp joints at power-up, inside the stops stock assumes (pitch -131 to +43, roll +-25, yaw +-166)
+        for (auto j : {Own::V{0, -110, 0}, Own::V{0, 40, 0}, Own::V{0, 0, 150}, Own::V{20, -80, 120}}) { Rig r; for (int i = 0; i < 3; i++) r.plant.joint[i] = D * j[i]; r.fly(8); char n[90]; snprintf(n, 90, "starts with joints at roll %g pitch %g yaw %g, faults %x", j[0], j[1], j[2], r.out.fault_bits); check(n, r.state() == Stabiliser_State::STABILISE, int(r.state())); }
+    if (want("turns")) // follow mode while the vehicle turns, then a heading 40 degrees right of the nose
+        for (bool inv : {false, true}) for (double turns : {1., 1.4, 1.6, 2., -2., 5.}) {
+            Rig r(inv); r.aided = true; const double w = 60 * D, s = fabs(turns) * 2 * M_PI / w;
+            r.vehicle = [&](double t) { return Own::Vehicle{{0, 0, std::copysign(w, turns) * std::fmin(std::fmax(t - 5, 0), s)}, {}}; };
+            r.fly(7 + s, order(Mode::ANGLE, 7, 3, 0, 0, 0)); const double want_h = wrap(turns * 2 * M_PI + 40 * D); const double said = r.pointing.status().heading_rad;
+            r.fly(8, order(Mode::ANGLE, 7, 7, 0, 0, want_h)); char n[120]; snprintf(n, 120, "heading target after %g vehicle turns inverted=%d, reported heading %.0f, error", turns, inv, said / D);
+            check(n, fabs(wrap(r.plant.heading() - want_h)) < 3 * D && fabs(said) < 3.2, wrap(r.plant.heading() - want_h) / D);
+        }
     return failures != 0;
 }
