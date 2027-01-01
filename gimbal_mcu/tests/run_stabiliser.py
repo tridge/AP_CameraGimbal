@@ -26,7 +26,11 @@ VOLTAGE = "-DGIMBAL_ALGORITHM_PID_VOLTAGE"
 CASES = ("kinematics", "rates", "imu", "estimator", "aiding", "modes", "follow", "still", "faults", "stuck", "limits")
 REPLAY_PYTHON = Path(os.environ.get("GIMBAL_REPLAY_PYTHON", Path.home() / "gimble/.venv/bin/python"))
 SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1"}}
-TICK_BUDGET_US = 100.0  # of the 250 us tick, which also holds sensors, commutation and links
+# Control is a 4 kHz task that the 10 kHz motor tick interrupts. With up to 40 us in each motor tick
+# it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
+TICK_BUDGET_US = 120.0
+REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05")
+REVIEW_PROGRAMS = {program.split()[0] for program in REVIEW}
 # Declared plant range: joint acceleration per volt, rad/s^2 per V. SYNTHETIC, see sweep_stabiliser.cpp.
 DECLARED = {"pitch": (50, 400), "roll": (20, 200), "yaw": (20, 200)}
 ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|copysign|sqrt)f|mem(cpy|set|move)|__aeabi_(mem\w+|uldivmod|ul2f)|_ZNK?6Gimbal.*|axis_pid_\w+|sim_a8_\w+")
@@ -53,6 +57,19 @@ MUTATIONS = (
     ("heading sign", "pointing.cpp", "goal.yaw_rad = -side * command", "goal.yaw_rad = side * command", None, "directions"),
     ("no joint limits", "stabiliser.cpp", "return feedback_rad + (wanted < low ? low : high) - joint;", "return target_rad;", None, "reach"),
     ("lease lost by refusals", "controller.cpp", "output.command_result == pointing_->frame_result", "false", None, "losses"),
+    ("expired rate goes on", "pointing.cpp", "now_us >= controller_.motion_expiry_us()", "false", None, "regressions expired-rate"),
+    ("inverted heading report", "pointing.cpp", "inverted() ? stabilised_.heading_rad + PI_F", "inverted() ? stabilised_.heading_rad", None, "regressions heading-report"),
+    ("no overload limit for the sum", "stabiliser.cpp", "roll + pitch + yaw > 10.0f", "false", None, "regressions overload"),
+    ("no overload limit for one axis", "stabiliser.cpp", "yaw > 4.5f", "false", None, "regressions overload"),
+    ("railed gyro used", "stabiliser.cpp", "input.imu_valid && !guard_.gyro_on_rail()", "input.imu_valid", None, "regressions railed-gyro"),
+    ("rail does not end the gyro loops", "stabiliser.cpp", "if (guard_.gyro_railed() && !faults_)", "if (false)", None, "regressions attitude-loss"),
+    ("failed count taken for a held joint", "sensor_guard.cpp", "stuck = !follows && f.driven_rad", "stuck = false && f.driven_rad", None, "regressions held-encoder"),
+    ("stop lost behind another command", "pointing.cpp", "if (command.mode == Mode::HOLD && command.source", "if (false && command.source", None, "regressions stop-queue"),
+    ("refused takeover renews the lease", "controller.cpp", "pointing_->frame_result && command.source == lease_source_", "pointing_->frame_result", None, "defects lease"),
+    ("small opposed demand ignored before proof", "monitor.cpp", "proven_ ? limits_.opposed_demand : STARTUP_OPPOSED_DEMAND", "limits_.opposed_demand", None, "reversed"),
+    ("refused clear disturbs flight", "pointing.cpp", "    if (!controller_.clear_fault()) {", "    stabiliser_.clear_faults();\n    if (!controller_.clear_fault()) {", None, "defects clear"),
+    ("heading lost in a knock", "stabiliser.cpp", "returning_ = !config_.stock_heading;", "returning_ = false;", None, "regressions knock-heading"),
+    ("heading counts turns", "stabiliser.cpp", "goal_heading_ = wrap_turns(goal.yaw_rad)", "goal_heading_ = goal.yaw_rad + 20.0f", None, "defects turns"),
 )
 
 
@@ -90,7 +107,16 @@ def stabiliser(evidence):
         evidence.run([gxx, *flags, *objects, "-lm", "-o", out / name])
         return out / name
 
+    def link_review(name, mcu, target):
+        evidence.run(["env", f"MCU={mcu}", "sh", MCU / "review/build.sh", mcu / f"review/{name}.cpp", target])
+        return target
+
+    def review(program):
+        name, *options = program.split()
+        return evidence.run([link_review(name, MCU, out / f"review-{name}"), *options], check=False)
+
     shared = ["-O2", "-fPIC", "-shared"]
+    reviews = {program: workers.submit(review, program) for program in REVIEW}
     jobs = {mode: workers.submit(link, f"test-{mode}", flags, ["tests/test_stabiliser.cpp"])
             for mode, flags in build.HOST_MODES.items()}
     chain_jobs = {mode: workers.submit(link_chain, f"pointing-{mode}", flags, MCU) for mode, flags in build.HOST_MODES.items()}
@@ -109,6 +135,8 @@ def stabiliser(evidence):
         # Warnings are not the subject here, so the edited copy is built without them.
         everything = [copy / "core" / f"{unit}.cpp" for unit in CORE] + [copy / "sim/gimbal_plant.cpp"]
         built = {}
+        if case and case.split()[0] in REVIEW_PROGRAMS:
+            return {"test": link_review(case.split()[0], copy, copy / "test")}
         if case in POINTING_CASES:
             return {"test": link_chain(f"mutant-{index}", ["-O2"], copy, strict=False)}
         for kind, flags, source in (("library", shared, "stabiliser_abi.cpp"), ("test", ["-O2"], "test_stabiliser.cpp")):
@@ -143,6 +171,12 @@ def stabiliser(evidence):
         found = evidence.collect(done.stdout, mode)
         evidence.check("STAB-BUILD", f"{mode}/{case} exit status with checks", done.returncode == 0 and found > 0, 0, done.returncode)
 
+    for program, job in reviews.items():
+        done = job.result()
+        failed = [line for line in done.stdout.splitlines() if line.startswith("FAIL")]
+        evidence.check("STAB-REVIEW", f"{program}: {done.stdout.count('pass ')} checks", done.returncode == 0 and "pass " in done.stdout and not failed,
+                       [], failed or done.returncode)
+
     # Random plants in the declared range.
     sweep = sweep_job.result()
     parts = [workers.submit(evidence.run, [sweep, first, 10], check=False) for first in range(0, 120, 10)]
@@ -168,8 +202,10 @@ def stabiliser(evidence):
     for (name, *_, scenario, case), job in zip(MUTATIONS, mutants):
         built = job.result()
         if case:
-            done = evidence.run([built["test"], case], check=False)
-            evidence.check("STAB-NEGATIVE", f"{name} fails the {case} tests", done.returncode == 1 and '"fail"' in done.stdout, 1, done.returncode)
+            words = case.split()
+            reviewed = words[0] in REVIEW_PROGRAMS
+            done = evidence.run([built["test"], *(words[1:] if reviewed else words)], check=False)
+            evidence.check("STAB-NEGATIVE", f"{name} fails the {case} tests", done.returncode == 1 and ("FAIL" if reviewed else '"fail"') in done.stdout, 1, done.returncode)
     for name, job in mutant_runs.items():
         evidence.check("STAB-NEGATIVE", f"{name} differs from stock", not job.result()["pass"])
 
@@ -198,7 +234,7 @@ def arm(evidence, can_count):
     objects.append(out / "axis_pid.o")
     for source in [*(MCU / "core" / f"{unit}.cpp" for unit in (*CORE, *CHAIN)), MCU / "boards/sim_a8_voltage/profile.cpp", MCU / "tests/stabiliser_fixture.cpp"]:
         objects.append(out / f"{source.parent.name}-{source.stem}.o")
-        evidence.run([gxx, *build.CXX_FLAGS, *build.WARNINGS, *build.ARM_FLAGS, VOLTAGE, "-c", source, "-o", objects[-1]])
+        evidence.run([gxx, *build.CXX_FLAGS, *build.WARNINGS, *build.ARM_FLAGS, "-O2", VOLTAGE, "-c", source, "-o", objects[-1]])
     undefined = {line.split()[-1] for obj in objects[:-1]
                  for line in evidence.run([build.arm_tool(evidence, "nm"), "-u", obj]).stdout.splitlines()}
     extra = sorted(name for name in undefined if not ALLOWED_UNDEFINED.fullmatch(name))
@@ -212,13 +248,17 @@ def arm(evidence, can_count):
         done = evidence.run([REPLAY_PYTHON, "-B", MCU / "tests/count_instructions.py", elf, build.ARM + "objdump"])
         cost = json.loads(done.stdout)
         evidence.report["resources"].append(cost)
-        evidence.check("STAB-TIME", "estimated worst tick at 144 MHz without wait states, us",
-                       cost["worst_us_at_144_mhz_estimate"] <= TICK_BUDGET_US, TICK_BUDGET_US, cost["worst_us_at_144_mhz_estimate"])
+        done = evidence.run([REPLAY_PYTHON, "-B", MCU / "review/timing.py", elf, build.ARM + "objdump"])
+        cost["worst_us_by_phase"] = {line.split(", ")[1].split(":")[0]: json.loads(line.split(": ")[1])
+                                     for line in done.stdout.splitlines() if line.startswith("worst us by")}
+        slowest = max(max(phases) for phases in cost["worst_us_by_phase"].values())
+        evidence.check("STAB-TIME", "estimated worst tick at 144 MHz with flash wait states, us",
+                       slowest <= TICK_BUDGET_US, TICK_BUDGET_US, slowest)
         print("cost:", json.dumps({**cost, "flash_bytes": int(size[0]) + int(size[1]), "ram_bytes": int(size[1]) + int(size[2])}))
 
 
 if __name__ == "__main__":
     sys.exit(run_task("stabiliser", ("STAB-KINEMATICS", "STAB-RATES", "STAB-IMU", "STAB-ESTIMATOR", "STAB-AIDING",
                                      "STAB-MODES", "STAB-FALSE-TRIP", "STAB-FAULT", "STAB-LIMIT", "STAB-BUILD", "STAB-SWEEP",
-                                     "STAB-MARGIN", "STAB-NEGATIVE", "STAB-PORTABLE", "STAB-STOCK", "STAB-TIME", "POINT-RI-02", "POINT-FRAME",
+                                     "STAB-MARGIN", "STAB-NEGATIVE", "STAB-PORTABLE", "STAB-STOCK", "STAB-TIME", "STAB-REVIEW", "POINT-RI-02", "POINT-FRAME",
                                      "POINT-REFUSE", "POINT-LOSS", "POINT-LIMIT"), stabiliser))

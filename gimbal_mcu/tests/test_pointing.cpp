@@ -703,7 +703,7 @@ void lease()
         }
         yes("lease ended", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
     }
-    test = "the vehicle takes control with a refused target";
+    test = "a refused takeover changes nothing";
     {
         Flight f(Driver::MAVLINK, false);
         f.attitude_hz = 0;
@@ -718,13 +718,13 @@ void lease()
         f.run(0.5);
         between("moving, deg/s", -f.plant.joint_rads()[YAW] / DEG, 15, 40);
         result("refused target", takeover(V, Mode::ANGLE, HEADING, 1), Command_Result::NO_HEADING);
-        yes("the vehicle has control", f.output.lease_source == V);
-        f.run(0.2);
+        yes("the camera keeps control", f.output.lease_source == C);
         const double at = f.joint_deg(YAW);
-        f.run(1.0);
-        below("the camera's motion has ended, moved later deg", fabs(f.joint_deg(YAW) - at), 1.0);
-        result("the camera is refused", f.send(f.message(C, Mode::RATE, LEVEL, 0, 0.5)), Command_Result::LEASE_HELD);
+        f.run(0.5);
+        between("and goes on moving, deg", fabs(f.joint_deg(YAW) - at), 10, 18);
         result("a takeover that is accepted moves", takeover(V, Mode::ANGLE, LEVEL, 0), Command_Result::ACCEPTED);
+        yes("the vehicle has control", f.output.lease_source == V);
+        result("the camera is refused", f.send(f.message(C, Mode::RATE, LEVEL, 0, 0.5)), Command_Result::LEASE_HELD);
         f.run(2.0);
         below("there, deg", fabs(f.joint_deg(YAW)), 1.0);
         f.healthy();

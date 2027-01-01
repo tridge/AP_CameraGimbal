@@ -2,6 +2,8 @@
 
 #include <math.h>
 
+#include "units.h"
+
 namespace Gimbal {
 
 float clamp(float value, float limit)
@@ -25,6 +27,12 @@ float wrap_pi(float angle_rad)
         return angle_rad + 2.0f * PI_RAD;
     }
     return angle_rad;
+}
+
+float wrap_turns(float angle_rad)
+{
+    constexpr float TURN = 2.0f * PI_F;
+    return wrap_pi(angle_rad - TURN * roundf(angle_rad / TURN));
 }
 
 float norm(const Vector3 &v)

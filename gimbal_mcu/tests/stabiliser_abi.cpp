@@ -39,7 +39,7 @@ Session *session_new(const uint16_t neutral[3], const float *calibration, const 
     s->inverted = inverted;
     s->base.angle_rad = {base_rad[0], base_rad[1], base_rad[2]};
     s->plant.set_base(s->base);
-    config.heading_settle_ms = 0;  // as stock, see deviation 9 in stabiliser.h
+    config.stock_heading = true;  // deviation 9 in stabiliser.h
     if (!s->stabiliser.init(config)) {
         delete s;
         return nullptr;

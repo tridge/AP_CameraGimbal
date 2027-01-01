@@ -179,7 +179,12 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
         if (!__builtin_isfinite(angle)) {
             faults |= fault_bit(Fault::NON_FINITE);
         } else if (angle < low - axis.travel_margin_rad || angle > high + axis.travel_margin_rad) {
-            faults |= fault_bit(Fault::OUT_OF_TRAVEL);
+            // A limp joint may hang outside its travel. Pointing brings it in slowly after arming.
+            if (!pointing_ || (inside_axes_ & axis_bit(i))) {
+                faults |= fault_bit(Fault::OUT_OF_TRAVEL);
+            }
+        } else if (state_ == State::ACTIVE) {
+            inside_axes_ |= axis_bit(i);
         }
         if (axis.inputs & INPUT_RATE) {
             const float rate = sample.rate_rads[i];
@@ -227,6 +232,7 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     lease_source_ = source;
     lease_start_us_ = now_us;
     stopped_ = false;
+    inside_axes_ = 0;
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
 
@@ -446,13 +452,9 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
             accept(command);
         } else {
             count_up(counters_.rejected_commands);
-            if (pointing_ && output.command_result == pointing_->frame_result) {
-                // The sender is there and has control, only its target is refused. A new owner ends
-                // the motion of the last one. The same message may not start motion later.
-                if (command.source != lease_source_) {
-                    lease_source_ = command.source;
-                    motion_expiry_us_ = command.receipt_us;
-                }
+            if (pointing_ && output.command_result == pointing_->frame_result && command.source == lease_source_) {
+                // The owner is there, only its target is refused. The same message may not start
+                // motion later. A refused takeover changes nothing for the owner.
                 lease_start_us_ = command.receipt_us;
                 last_receipt_us_ = command.receipt_us;
                 stopped_ = true;
