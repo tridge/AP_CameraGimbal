@@ -21,7 +21,7 @@ from mcu_update_sim import run_update, Disconnect  # noqa: E402
 
 def make_image(size=4096, marker=True, good_vectors=True):
     img = bytearray(os.urandom(size))
-    img[0:4] = (0x20020000).to_bytes(4, "little")                 # SP in SRAM
+    img[0:4] = (0x20010000).to_bytes(4, "little")                 # SP in proven RAM
     reset = (APP_LINK_ADDR + 0x40) | 1 if good_vectors else 0x00000000
     img[4:8] = reset.to_bytes(4, "little")
     img[MARKER_OFFSET:MARKER_OFFSET + 2] = MARKER if marker else b"\x00\x00"

@@ -45,7 +45,15 @@ MARKER_OFFSET = 0x200
 MARKER = b"\x2e\x73"            # little-endian 0x732e, checked by the loader
 BLOCK = 128                     # data payload staged per block
 PAGE = 2048
-SRAM_LO, SRAM_HI = 0x20000000, 0x20024000
+SAVED_PAGES = 0x0807D800        # settings and calibration start right after the window
+SRAM_LO = 0x20000000
+# The loader loads MSP from the vector, then pops four words above it. If those words are
+# outside RAM the unit faults on every boot and only SWD can recover it. The physical RAM
+# size is unknown, so the limit is the highest address a vendor image already relies on:
+# vendor 0.4.12 starts at 0x200107F0, and the pop reads up to 0x20010800.
+LOADER_POP = 16
+SRAM_PROVEN_END = 0x20010800
+MIN_STACK = 0x400
 
 # status bytes the loader puts in its acks
 ST_OK = 0x01
@@ -135,8 +143,13 @@ def validate_image(image: bytes) -> Validation:
     if n >= 8:
         sp = int.from_bytes(image[0:4], "little")
         reset = int.from_bytes(image[4:8], "little")
-        if not (SRAM_LO <= sp <= SRAM_HI):
-            v.fail(f"initial SP 0x{sp:08x} outside SRAM 0x{SRAM_LO:08x}-0x{SRAM_HI:08x}")
+        if sp % 8:
+            v.fail(f"initial SP 0x{sp:08x} is not 8-byte aligned")
+        if sp < SRAM_LO + MIN_STACK:
+            v.fail(f"initial SP 0x{sp:08x} leaves less than {MIN_STACK} bytes of stack")
+        if sp + LOADER_POP > SRAM_PROVEN_END:
+            v.fail(f"initial SP 0x{sp:08x} is unsafe: the loader reads {LOADER_POP} bytes above "
+                   f"it and RAM is only proven up to 0x{SRAM_PROVEN_END:08x}")
         if not (reset & 1):
             v.fail(f"reset vector 0x{reset:08x} has no Thumb bit")
         if not (APP_LINK_ADDR <= (reset & ~1) < APP_LINK_ADDR + n):
@@ -151,70 +164,146 @@ def byte_sum(image: bytes) -> int:
     return sum(image) & 0xFFFFFFFF
 
 
+# --- guarded transfer ------------------------------------------------------
+class TransferError(Exception):
+    pass
+
+
+def parse_reply(data: bytes, cmd: int):
+    """Return the status byte of the last well-formed loader reply to cmd, or None."""
+    status, i = None, 0
+    while i + 12 <= len(data):
+        end = i + 11 + data[i + 3]
+        if (data[i] == FRAME_START and data[i + 2] == 2 and data[i + 4] == 0x55
+                and end < len(data) and data[end] == FRAME_END):
+            if data[i + 7] == DEVICE_GIMBAL_MCU and data[i + 8] == HOST \
+                    and data[i + 9] == FLAG_F0 and data[i + 10] == cmd and data[i + 3]:
+                status = data[i + 11]
+            i = end + 1
+        else:
+            i += 1
+    return status
+
+
+class Transfer:
+    """Sends one validated image. exchange(frame) returns the loader's raw reply.
+
+    The loader bounds only the declared size. It programs every block it is given, and
+    blocks past the window erase the calibration pages. So the number of blocks, their
+    length and their destination are all enforced here.
+    """
+
+    ATTEMPTS = 3
+
+    def __init__(self, image: bytes, exchange):
+        v = validate_image(image)
+        if not v.ok:
+            raise TransferError("image rejected before any write: " + "; ".join(v.reasons))
+        self.image, self._exchange = bytes(image), exchange
+        self.blocks = (len(image) + BLOCK - 1) // BLOCK
+        self.next_block = 0
+
+    def _ask(self, frame, cmd, accepted):
+        for attempt in range(self.ATTEMPTS):
+            status = parse_reply(self._exchange(frame), cmd)
+            if status is not None:
+                # A repeated block is only an answer to a retry whose first reply was lost.
+                if status in accepted and (status != ST_DATA_DUP or attempt):
+                    return
+                raise TransferError(f"loader rejected command 0x{cmd:02x} (status 0x{status:02x})")
+        raise TransferError(f"no reply to command 0x{cmd:02x} after {self.ATTEMPTS} attempts")
+
+    def begin(self):
+        self._ask(begin_frame(len(self.image)), CMD_BEGIN, (ST_OK,))
+        self.next_block = 0
+
+    def send_block(self):
+        offset = self.next_block * BLOCK
+        # The loader programs all 128 bytes of every block, including the last one.
+        if self.next_block >= self.blocks or APP_LINK_ADDR + offset + BLOCK > SAVED_PAGES:
+            raise TransferError("refusing a block past the end of the image")
+        data = self.image[offset:offset + BLOCK]
+        self._ask(data_frame(self.next_block, data), CMD_DATA, (ST_OK, ST_DATA_DUP))
+        self.next_block += 1
+
+    def finish(self):
+        if self.next_block != self.blocks:
+            raise TransferError("refusing to finish an incomplete image")
+        self._ask(finish_frame(len(self.image), byte_sum(self.image)), CMD_FINISH, (ST_OK,))
+
+    def run(self):
+        self.begin()
+        while self.next_block < self.blocks:
+            self.send_block()
+        self.finish()
+
+
 # --- behavioural loader model ----------------------------------------------
 @dataclass
 class LoaderModel:
-    """In-process model of loader 0.2.1's update handlers.
+    """In-process model of loader 0.2.1's update handlers, checked against the original
+    code in test_a8_original.py. Like the original it does not bound the block count.
 
-    committed() reports what a cold boot would do: if the ready word was
-    written the board boots the new application, otherwise it stays in the
-    loader recovery loop and a host can retry. Mirrors board.md.
+    The ready word is absent while the loader runs. Begin does not touch it; a good
+    finish writes it. committed() reports what a cold boot would do.
     """
     active: bool = False
     expected_size: int = 0
     received: int = 0
     next_block: int = 0
     flash: bytearray = field(default_factory=bytearray)
+    sum_cached: int | None = None
     ready_word_written: bool = False
-    erased_flag: bool = False
-
-    def version(self) -> bytes:
-        return b"loader 0.2.1 (model)"
 
     def begin(self, size: int):
-        # FUN_08002d14: bound the size, then erase the ready-word page.
-        if size > FLASH_WINDOW_MAX or size < 4:
-            return ST_BEGIN_TOO_BIG
-        self.active = True
+        self.received = self.next_block = 0
+        self.sum_cached = None
+        self.active = IMAGE_MIN <= size <= FLASH_WINDOW_MAX
         self.expected_size = size
-        self.received = 0
-        self.next_block = 0
         self.flash = bytearray()
-        self.erased_flag = True        # loader clears the ready word first
-        self.ready_word_written = False
-        return ST_OK
+        return ST_OK if self.active else ST_BEGIN_TOO_BIG
 
     def data(self, block_no: int, chunk: bytes):
-        # FUN_08002b8a: sequence check, marker check on the first block.
         if not self.active:
-            return ST_DATA_BAD
-        if block_no == self.next_block - 1:
-            return ST_DATA_DUP         # repeated previous block, tolerated
+            return None                # the original sends no reply at all
         if block_no != self.next_block:
-            return ST_DATA_BAD
-        if block_no == 0 and chunk[MARKER_OFFSET:MARKER_OFFSET + 2] != MARKER \
-                and len(chunk) > MARKER_OFFSET + 1:
+            return ST_DATA_DUP if block_no == self.next_block - 1 else ST_DATA_BAD
+        if block_no == MARKER_OFFSET // BLOCK and chunk[:2] != MARKER:
             return ST_MARKER_FAIL
-        self.flash += chunk
+        self.flash += chunk.ljust(BLOCK, b"\0")
         self.received += len(chunk)
         self.next_block += 1
         return ST_OK
 
     def finish(self, size: int, host_sum: int):
-        # FUN_08002c2c: length, marker and byte-sum, then commit ready word.
         if not self.active:
-            return ST_DATA_BAD
-        if self.received != size:
+            return None
+        if self.received != size or size < IMAGE_MIN:
             return ST_FINISH_LEN
         if self.flash[MARKER_OFFSET:MARKER_OFFSET + 2] != MARKER:
             return ST_MARKER_FAIL
-        if byte_sum(self.flash[:size]) != (host_sum & 0xFFFFFFFF):
+        if self.sum_cached is None:
+            self.sum_cached = byte_sum(self.flash[:self.expected_size])
+        if self.sum_cached != host_sum & 0xFFFFFFFF:
             return ST_FINISH_SUM
         self.ready_word_written = True
-        self.active = False
         return ST_OK
 
+    def exchange(self, frame: bytes) -> bytes:
+        """Answer one frame as the original does over USB."""
+        cmd, payload = frame[10], frame[11:-1]
+        if cmd == CMD_BEGIN:
+            status, tail = self.begin(int.from_bytes(payload[:4], "little")), 1
+        elif cmd == CMD_DATA:
+            status, tail = self.data(int.from_bytes(payload[:2], "little"), payload[2:]), 2
+        elif cmd == CMD_FINISH:
+            status, tail = self.finish(int.from_bytes(payload[:4], "little"),
+                                       int.from_bytes(payload[4:8], "little")), 0
+        else:
+            return b""
+        if status is None:
+            return b""
+        return build_frame(cmd, bytes([status]) + bytes(tail), device=HOST, src=DEVICE_GIMBAL_MCU)
+
     def committed(self) -> str:
-        if self.ready_word_written:
-            return "application"       # cold boot jumps to the new app
-        return "loader-recovery"       # stays in loader, host can retry
+        return "application" if self.ready_word_written else "loader-recovery"
