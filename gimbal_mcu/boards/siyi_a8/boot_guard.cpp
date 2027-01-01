@@ -241,4 +241,21 @@ bool boot_guard_mark_healthy(bool erase_allowed)
     return ok;
 }
 
+Boot_Counts boot_guard_counts()
+{
+    Scan scan;
+    scan_marks(scan);
+    Boot_Counts counts{0, scan.unfinished, scan.crashes};
+    bool own = false;
+    for (uint32_t i = 0; i < scan.next && i < PAGE_WORDS; i++) {
+        const uint32_t mark = word(MARK_PAGE, i);
+        if ((mark & IDENTITY_TAG_MASK) == IDENTITY_TAG) {
+            own = mark == identity_word();
+        } else if (own && (mark == MARK_STARTED || mark == MARK_CRASHED)) {
+            counts.recorded++;
+        }
+    }
+    return counts;
+}
+
 }  // namespace Siyi_A8

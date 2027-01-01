@@ -36,10 +36,15 @@ $(OUT)/app.bin: $(OUT)/app.elf
 $(OBJECTS): $(STAMP)
 
 $(OUT)/app.elf: $(OBJECTS) $(SRC)/boards/siyi_a8/siyi_a8.ld
-	$(ARM_PREFIX)g++ $(CXXFLAGS) $(LINK) -Wl,-Map,$(OUT)/app.map $(OBJECTS) -lm -o $@
+	$(ARM_PREFIX)g++ $(CXXFLAGS) $(LINK) -Wl,-Map,$(OUT)/app.map $(OBJECTS) -lm -o $@.link
+	python3 -B gimbal_mcu/tools/a8_package.py stamp $@.link $@
 
 # The guard runs before the FPU is on.
 $(OUT)/boot_guard.cpp.o: CXXFLAGS += -mgeneral-regs-only
+
+# Unicorn skips instructions after a hooked register access inside an IT block. Without
+# conditional register stores the tests run exactly the code that ships.
+$(OUT)/usb.cpp.o: CXXFLAGS += -fno-if-conversion -fno-if-conversion2
 
 $(OUT)/%.cpp.o: %.cpp
 	@mkdir -p $(OUT)

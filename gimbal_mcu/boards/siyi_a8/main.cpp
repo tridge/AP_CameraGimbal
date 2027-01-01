@@ -70,6 +70,11 @@ Gimbal::Progress progress(uint32_t steps)
 
 }  // namespace
 
+bool board_healthy()
+{
+    return supervisor.healthy();
+}
+
 }  // namespace Siyi_A8
 
 using namespace Siyi_A8;
@@ -100,7 +105,7 @@ void tick_irq()
     }
 }
 
-// Lowest priority, pended when all devices have been read.
+// Above USB only, pended when all devices have been read.
 void control_irq()
 {
     const Sensor_Frame frame = copy_frame();

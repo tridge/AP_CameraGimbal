@@ -40,8 +40,8 @@ KEEP = " ".join("-Wl,-u," + n for n in (
     "_ZN7Siyi_A813uart_countersENS_4PortE", "_ZN7Siyi_A811uart_healthENS_4PortE", "_ZN7Siyi_A810adc_latestEv"))
 TEST = "-DSIYI_A8_TEST_UPDATE_ENTRY=1 -DSIYI_A8_USB_LOADER_ENTRY=1"  # stands in for the USB driver
 VARIANTS = {
-    "locked": "",
-    "heater": "-DSIYI_A8_HEATER=1",
+    "locked": "-DSIYI_A8_USB_LOADER_ENTRY=0",
+    "heater": "-DSIYI_A8_USB_LOADER_ENTRY=0 -DSIYI_A8_HEATER=1",
     "usb": TEST,
     "path": f"{TEST} -DSIYI_A8_HEATER=1 {KEEP}",
     "unlocked": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1",
@@ -288,7 +288,13 @@ def usb_capability():
     folder = f"no-driver-{os.getpid()}"
     try:
         VARIANTS[folder] = "-DSIYI_A8_USB_LOADER_ENTRY=1"
-        result = build(folder, CHECKED)
+        source = BUILD / folder / "source"
+        shutil.copytree(CHECKED, source, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        driver = source / "boards/siyi_a8/usb.cpp"
+        entry = 'extern "C" void usb_loader_entry('
+        need(driver.read_text().count(entry) == 1, "the driver has no single entry to remove")
+        driver.write_text(driver.read_text().replace(entry, 'extern "C" void usb_entry_removed('))
+        result = build(folder, source)
         need(result.returncode != 0 and "usb_loader_entry" in result.stderr,
              "an image that claims the USB path links without a USB driver")
     finally:

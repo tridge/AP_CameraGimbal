@@ -20,10 +20,10 @@
 #define SIYI_A8_HEATER 0
 #endif
 
-// Promises a linked USB driver that defines usb_loader_entry(). Without it the image never
+// Links the USB driver, which defines usb_loader_entry(). Without it the image never
 // marks itself healthy, and the boot guard returns it to the loader after eight starts.
 #ifndef SIYI_A8_USB_LOADER_ENTRY
-#define SIYI_A8_USB_LOADER_ENTRY 0
+#define SIYI_A8_USB_LOADER_ENTRY 1
 #endif
 
 // Test builds only: stands in for the USB driver.
@@ -58,6 +58,8 @@ void leds_set(bool red, bool green);  // active level unknown, so use blinking o
 // Faults. Callable from any context, including before RAM is initialized.
 [[noreturn]] void fault_raise(uint32_t cause);
 bool stack_intact();
+bool fault_recorded();        // the retained record is complete
+bool board_healthy();         // the boot has passed its health check
 
 // Watchdog
 void watchdog_start();
@@ -160,6 +162,12 @@ void motor_tick(const Sensor_Frame &frame, bool healthy);  // control tick
 void integration_init(const Calibration &calibration);
 void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control tick, 1 kHz
 void integration_poll(uint64_t now_us);
+struct Controller_Status {
+    uint8_t state;         // Gimbal::State, 0xFF without a controller
+    uint8_t config_error;
+    uint32_t fault_bits;
+};
+Controller_Status integration_status();  // any context below control
 
 // USB driver interface. The driver defines usb_loader_entry(), which the main loop calls on
 // every pass. It services the device, hands an update request to request_loader(USB), and

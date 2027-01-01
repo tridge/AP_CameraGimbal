@@ -12,9 +12,9 @@
 
 #include <stdint.h>
 
-// Set only by a build that links a USB driver able to call request_loader(). See board.h.
+// On in every build that links the USB driver, which can call request_loader(). See board.h.
 #ifndef SIYI_A8_USB_LOADER_ENTRY
-#define SIYI_A8_USB_LOADER_ENTRY 0
+#define SIYI_A8_USB_LOADER_ENTRY 1
 #endif
 
 namespace Siyi_A8 {
@@ -34,6 +34,12 @@ constexpr uint32_t IDENTITY_TAG = 0x69000000, IDENTITY_TAG_MASK = 0xFF000000;
 constexpr uint32_t CRASH_LIMIT = 3;
 constexpr uint32_t UNFINISHED_LIMIT = SIYI_A8_USB_LOADER_ENTRY ? 32 : 8;
 constexpr uint32_t RECLAIM_BELOW = 32;  // free words left when a healthy unit erases
+
+// Marks of this image since the page was last erased, this boot included.
+struct Boot_Counts {
+    uint32_t recorded, unfinished, crashes;
+};
+Boot_Counts boot_guard_counts();
 
 enum class Guard_Status : uint32_t { RECORDED, NO_READY_WORD, WRITE_FAILED, LOADER_ENTRY_FAILED };
 

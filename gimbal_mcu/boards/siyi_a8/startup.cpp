@@ -12,6 +12,7 @@ void fault_entry();
 void tick_irq();
 void control_irq();
 void spi_dma_irq();
+void usb_irq();
 [[noreturn]] void startup();
 [[noreturn]] void main_loop();
 [[noreturn]] void fault_finish(uint32_t *frame, uint32_t exc_return, uint32_t cause);
@@ -29,6 +30,11 @@ struct Vector_Table {
 };
 
 // Everything not listed resets through the fault path [vectors.used].
+#if SIYI_A8_USB_LOADER_ENTRY && !SIYI_A8_TEST_UPDATE_ENTRY
+#define USB_VECTOR usb_irq
+#else
+#define USB_VECTOR fault_entry
+#endif
 #define F4 fault_entry, fault_entry, fault_entry, fault_entry
 #define F16 F4, F4, F4, F4
 __attribute__((section(".vectors"), used)) const Vector_Table vectors = {
@@ -38,7 +44,8 @@ __attribute__((section(".vectors"), used)) const Vector_Table vectors = {
      control_irq, tick_irq,                             // 14 PendSV, 15 SysTick
      F4, F4, F4, fault_entry, fault_entry,              // IRQ 0 to 13
      spi_dma_irq, fault_entry,                          // IRQ 14, 15
-     F16, F16, F16, F16, F16, F16}};                    // IRQ 16 to 111
+     F4, USB_VECTOR, fault_entry, fault_entry, fault_entry, F4, F4,  // IRQ 16 to 31
+     F16, F16, F16, F16, F16}};                         // IRQ 32 to 111
 
 // Device family marker checked by the loader [loader.image_marker]. Bench and test
 // builds carry a wrong marker, so the loader refuses to install them.
@@ -90,6 +97,16 @@ void fault_raise(uint32_t cause)
         "b fault_common\n"
         : : "r"(r5) : "r4", "r6");
     __builtin_unreachable();
+}
+
+bool fault_recorded()
+{
+    const uint32_t *words = &retained.fault.cause;
+    uint32_t check = FAULT_CHECK;
+    for (uint32_t i = 0; i < sizeof(Fault_Record) / 4; i++) {
+        check ^= words[i];
+    }
+    return retained.fault.cause != 0 && check == 0;
 }
 
 }  // namespace Siyi_A8
