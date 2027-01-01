@@ -267,7 +267,9 @@ same receipt time. Any drive failure, also of a drive the profile does not use, 
 and inhibits all axes.
 Disarm and fault handling outrank every control source. Use a single active source
 lease with explicit takeover, source identity and a local expiry. Reject competing
-motion requests while the lease is active. Keep camera operations independent.
+motion requests while the lease is active. An owner whose target is refused for its frame,
+missing attitude or missing heading keeps its lease, so the joints stay held. Such a message never starts
+or extends motion, and after a whole lease time of refusals another source may take over. Keep camera operations independent.
 
 ## 5. Linux and ArduPilot compatibility
 

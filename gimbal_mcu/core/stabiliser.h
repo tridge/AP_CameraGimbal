@@ -15,13 +15,17 @@
 //   6. A heading target easing into its lower yaw limit slows down. Stock uses the wrong sign
 //      for the heading margin there, which makes it speed up, by 45 times in one replay.
 //   7. A gyro at its rail for 5 ms returns to CENTRE, and the attitude must converge again.
-//   8. CENTRE moves a joint that is more than 5 degrees away at 75 deg/s, not at full drive.
+//   8. CENTRE moves a joint that is more than 5 degrees away at rate_max_rads, gathering
+//      speed at 150 deg/s^2, not at full drive.
 //   9. The voltage limit is an input. It falls at once and recovers at 10 V/s.
 //      The vehicle heading steers yaw only after heading_settle_ms, when its filter has settled.
 //  10. Losing the attitude holds the joints where they are until it has converged again.
 //  11. point() adds a roll target and a compass heading. Stock has neither.
 //  12. Joint limits. A horizon or heading target beyond one waits there, and is followed
 //      again as soon as the joint can reach it. Stock drives into its stop.
+//  13. rate_max_rads can lower the speed of every target. The default is stock's 75 deg/s.
+//  14. On an axis the controller reports as held, the integral stays within 0.5 V, so that
+//      the axis is not thrown when it is let go, and a still encoder is not a fault.
 #pragma once
 
 #include "estimator.h"
