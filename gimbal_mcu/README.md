@@ -56,6 +56,13 @@ two apart, the monitor turns the demand around for a few milliseconds. A wrongly
 joint brakes and comes back, and the fault latches. A pushed joint speeds up, and normal
 control returns.
 
+While drives are enabled, no demand moves faster than the profile's speed limit. A mode
+change or an expired command therefore continues from the present setpoint, even if the
+joint lags behind it.
+
+Arming needs `Sample::calibrated_axes` for every fitted joint. Without it the controller
+waits in CHECKS and names the joints in `Output::uncalibrated_axes`.
+
 A joint that is held or kept far from its target is degraded, not faulted. It keeps trying
 at reduced demand, with its setpoint close to the joint, and goes back at normal speed once
 it is free. No new arm is needed. `Output::degraded_axes` and `degraded_reason` report it.

@@ -1886,7 +1886,7 @@ void test_joint_probe()
         near("joins", rig.output.axis[PITCH].torque_nm >= 0.5f, item.joins, 0);
     }
 
-    // Yaw starts 5 ms later. That must not restart pitch, which is already coming back.
+    // Yaw starts 3 ms later. That must not restart pitch, which is already coming back.
     Probe_Rig both(axis_bit(PITCH) | axis_bit(YAW));
     int pitch_probe = 0, tick = 0;
     while (!both.output.fault_bits && tick < 200) {
@@ -1895,7 +1895,7 @@ void test_joint_probe()
             pitch_probe = tick;
         }
         both.move(PITCH, pitch_probe ? 0.5f : -1.0f);
-        both.move(YAW, tick > 5 ? -1.0f : 0.0f);
+        both.move(YAW, tick > 3 ? -1.0f : 0.0f);
         both.tick();
     }
     equal("returning joint latches", both.output.fault_bits, fault_bit(Fault::OPPOSED));
