@@ -56,6 +56,10 @@ def mutated(mutation):
 
 
 def main():
+    if not os.path.isfile(os.environ.get("A8_MCU_IMAGE", "")):
+        print("gimbal-mcu-sd-test: FAIL, nothing was run. Set A8_MCU_IMAGE to the absolute path "
+              "of the captured 512 KiB controller image")
+        return 1
     sys.path.insert(0, str(TOOLS))
     suite = unittest.defaultTestLoader.loadTestsFromNames(MODULES)
     names = [test.id() for module in suite for group in module for test in group]

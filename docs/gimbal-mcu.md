@@ -46,7 +46,7 @@ gimbal MCU, whose factory loader answers only over USB. See
   Preserve later work. Record the revision actually used.
 - **Existing work** includes the Linux application, web service, camera SITL,
   a C11 axis PID, a Python mechanical model and six host tests. The replacement
-  MCU firmware, Renode suites and paired USB installer remain to be built.
+  MCU firmware, Renode suites and paired installer remain to be built.
 - **First command** from the repository root with Make, Python 3 and a C compiler
 
 ```sh
