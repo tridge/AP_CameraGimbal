@@ -24,7 +24,6 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import a8_original as original  # noqa: E402
 import a8_package  # noqa: E402
 import a8_update as up  # noqa: E402
 
@@ -112,10 +111,10 @@ def unit_data(files, capture):
 
 
 def check_no_unit_data(files):
-    try:
-        capture = original.load_image()
-    except (OSError, ValueError) as error:
-        raise Problem(f"cannot search for calibration values: {error}") from None
+    path = Path(os.environ.get("A8_MCU_IMAGE", ""))
+    if not path.is_file() or path.stat().st_size != up.CAPTURE_SIZE:
+        raise Problem("set A8_MCU_IMAGE to the captured 512 KiB image, so that its calibration can be searched for")
+    capture = path.read_bytes()
     with tarfile.open(fileobj=io.BytesIO(files["source.tar.gz"])) as tar:
         sources = {f"source/{m.name}": tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
     if found := unit_data({**{n: d for n, d in files.items() if n != "source.tar.gz"}, **sources}, capture):
