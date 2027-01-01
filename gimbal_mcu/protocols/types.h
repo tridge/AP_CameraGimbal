@@ -61,6 +61,8 @@ struct Status {
     uint8_t mode;
     uint8_t owner;
     uint8_t health;
+    uint8_t refusal;
+    uint8_t degraded_axes;
 };
 
 // Settings that the camera can list, read and write. Calls are made while receiving, in

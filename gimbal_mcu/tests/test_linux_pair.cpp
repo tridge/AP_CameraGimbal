@@ -304,6 +304,24 @@ static void test_status()
     CHECK(status.state == APCAM_GMCU_ACTIVE && status.mode == 0);
     CHECK(status.health == 1);  // the start-up check, reported as degraded, is over
 
+    // A refusal reaches Linux too: the vehicle owns no lease here.
+    Gimbal::Command other{};
+    other.receipt_us = world.now_us;
+    other.expiry_us = world.now_us + 100000;
+    other.source = Gimbal::Source::VEHICLE;
+    other.mode = Gimbal::Mode::HOLD;
+    other.axes = 7;
+    world.run(1);
+    world.now_us += 1000;
+    world.sample.time_us = world.now_us;
+    world.controller.step(world.now_us, world.sample, &other, world.output);
+    world.link.update(world.now_us, world.reporter.report(world.now_us, world.sample, &other, world.output, Mounting::UPRIGHT,
+                                                          world.settings.failed()));
+    world.run(300);
+    CHECK(status.refusal == static_cast<uint8_t>(Gimbal::Command_Result::LEASE_HELD));
+    world.run(1000);
+    CHECK(status.refusal == 0);
+
     // Real faults from the core's own protection, seen through the real Linux decoder.
     for (const Motor motor : {Motor::STUCK, Motor::REVERSED}) {
         World broken;
@@ -314,10 +332,14 @@ static void test_status()
         CHECK(ca_backend_set_gimbal_angles(broken.linux_side, -0.5f, 0.5f) == 0);
         broken.run(1500);
         const apcam_gmcu_status &seen = broken.mcu().status();
-        const uint32_t stalled = Gimbal::fault_bit(Gimbal::Fault::STALLED) | Gimbal::fault_bit(Gimbal::Fault::TRACKING);
+        if (motor == Motor::STUCK) {
+            // Held still looks like a hand, so the axis gives way and stays alive.
+            CHECK(seen.state == APCAM_GMCU_ACTIVE && seen.health == 2 && seen.faults == 0);
+            CHECK((seen.degraded_axes | seen.degraded_axes >> 3) & 6);
+            continue;
+        }
         CHECK(seen.state == APCAM_GMCU_FAULT && seen.health == 3 && seen.faults == broken.output.fault_bits);
-        CHECK(motor == Motor::STUCK ? (seen.faults & stalled) != 0
-                                    : (seen.faults & Gimbal::fault_bit(Gimbal::Fault::OPPOSED)) != 0);
+        CHECK(seen.faults & Gimbal::fault_bit(Gimbal::Fault::OPPOSED));
         // A write can neither clear the fault nor slip in behind it.
         CHECK(broken.set(1, "yaw_rate_max", 30) == -EBUSY && broken.storage.saves == 0);
         CHECK(broken.controller.state() == Gimbal::State::FAULT && broken.output.fault_bits == seen.faults);

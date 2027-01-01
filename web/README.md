@@ -340,6 +340,8 @@ Status fields:
 - `pose` has its own `freshness` and `age_ms`, with `roll_deg`, `pitch_deg` and `yaw_deg`.
 - `state`: `boot`, `checks`, `ready`, `active`, `fault`, `update_pending`.
   `mode`: `hold`, `angle`, `rate`, `recenter`. `health`: `unknown`, `ok`, `degraded`, `failed`.
+  `refusal` is why a motion command was refused in the last second, such as `no_attitude`,
+  `no_heading` or `lease_held`, otherwise `none`.
 - `control_owner` is who the gimbal says is moving it: `none`, `camera`, `vehicle`, `web`,
   `diagnostic`. `camera_control` is who holds control inside the camera: `none`, `web`, `survey`.
 - `camera_running`, `camera_version`, `camera_git_hash`.

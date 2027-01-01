@@ -117,7 +117,12 @@ static void send_gimbal_status(int fd)
     static const char *const faults[] = {
         "config", "time_reversed", "time_early", "deadline_missed", "sample_future", "sample_reversed",
         "sample_stale", "axis_invalid", "non_finite", "out_of_travel", "overspeed", "drive", "control",
-        "opposed", "stalled", "tracking", "sensor_mismatch",
+        "opposed", "stalled", "tracking", "sensor_mismatch", "overload", "uncalibrated",
+    };
+    // Gimbal::Command_Result order
+    static const char *const refusals[] = {
+        "none", "accepted", "not_active", "bad_source", "future", "expired", "replayed", "bad_lifetime",
+        "lease_held", "bad_mode", "bad_frame", "bad_axes", "bad_target", "no_attitude", "no_heading",
     };
     static const char *const controls[] = {"none", "web", "survey"};
     APC_StringBuffer json;
@@ -146,6 +151,7 @@ static void send_gimbal_status(int fd)
     json_name(json, "control_owner", owners, 5, status.owner, known);
     json_name(json, "camera_control", controls, 3, reply.camera_control, running);
     json_name(json, "health", healths, 4, status.health, known);
+    json_name(json, "refusal", refusals, 15, status.refusal, known);
     json.append(",\"faults\":");
     if (known) {
         const char *separator = "";

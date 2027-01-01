@@ -5,6 +5,7 @@
 #include "model_motor.h"
 #include "protocol_check.h"
 #include "protocol_vectors.h"
+#include <initializer_list>
 
 namespace Protocol_Test {
 unsigned failures;
@@ -70,6 +71,26 @@ int main()
     for (uint8_t byte : Vectors::sa_lock) link.receive_external(byte, now_us);
     tick();
     CHECK(output.command_result == Gimbal::Command_Result::BAD_FRAME);
+
+    // The reason for a refusal stays in the status for a second, and ends with an accepted command.
+    const auto refusal = [&](Gimbal::Command_Result result, uint64_t later_us) {
+        Gimbal::Output said = output;
+        said.command_result = result;
+        return reporter.report(now_us + later_us, sample, nullptr, said, Mounting::UPRIGHT).refusal;
+    };
+    for (const Gimbal::Command_Result reason : {Gimbal::Command_Result::NO_ATTITUDE, Gimbal::Command_Result::NO_HEADING}) {
+        CHECK(refusal(reason, 0) == (reason == Gimbal::Command_Result::NO_ATTITUDE ? 13 : 14));
+        CHECK(refusal(Gimbal::Command_Result::NONE, 999999) != 0);
+        CHECK(refusal(Gimbal::Command_Result::NONE, 1000000) == 0);
+        CHECK(refusal(reason, 0) != 0 && refusal(Gimbal::Command_Result::ACCEPTED, 1000) == 0);
+    }
+    // An axis that gives way is reported, with its reason, without a fault.
+    Gimbal::Output soft = output;
+    soft.degraded_axes = 5;
+    soft.degraded_reason[Gimbal::ROLL] = Gimbal::Degraded::HELD;
+    soft.degraded_reason[Gimbal::YAW] = Gimbal::Degraded::TRACKING;
+    const Status yielding = reporter.report(now_us, sample, nullptr, soft, Mounting::UPRIGHT);
+    CHECK(yielding.health == 2 && yielding.degraded_axes == (1 | 32) && yielding.fault_bits == 0);
     for (uint8_t byte : Vectors::sa_vehicle) link.receive_external(byte, now_us);
     tick();
     CHECK(output.command_result == Gimbal::Command_Result::ACCEPTED);
@@ -90,13 +111,15 @@ int main()
         case Gimbal::Fault::OVERSPEED:
         case Gimbal::Fault::OPPOSED:
         case Gimbal::Fault::STALLED:
-        case Gimbal::Fault::TRACKING: flag = 32; break;
+        case Gimbal::Fault::TRACKING:
+        case Gimbal::Fault::OVERLOAD: flag = 32; break;
         case Gimbal::Fault::SAMPLE_FUTURE:
         case Gimbal::Fault::SAMPLE_REVERSED:
         case Gimbal::Fault::SAMPLE_STALE:
         case Gimbal::Fault::AXIS_INVALID:
         case Gimbal::Fault::NON_FINITE:
-        case Gimbal::Fault::SENSOR_MISMATCH: flag = 8; break;
+        case Gimbal::Fault::SENSOR_MISMATCH:
+        case Gimbal::Fault::UNCALIBRATED: flag = 8; break;
         default: break;
         }
         uint8_t attitude[ATTITUDE_STATUS_SIZE];

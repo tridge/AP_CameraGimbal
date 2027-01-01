@@ -87,6 +87,18 @@ public:
             }
             out.mode = static_cast<uint8_t>(mode_);
         }
+        // Kept for long enough to be in several status messages.
+        if (output.command_result > Command_Result::ACCEPTED) {
+            refusal_ = output.command_result;
+            refused_us_ = now_us;
+        } else if (output.command_result == Command_Result::ACCEPTED || now_us - refused_us_ >= REFUSAL_US) {
+            refusal_ = Command_Result::NONE;
+        }
+        out.refusal = static_cast<uint8_t>(refusal_);
+        for (uint8_t i = 0; i < AXES; i++) {
+            const Degraded reason = output.degraded_reason[i];
+            out.degraded_axes |= static_cast<uint8_t>((reason == Degraded::HELD ? 1U : reason == Degraded::TRACKING ? 8U : 0U) << i);
+        }
         out.state = static_cast<uint8_t>(output.state);
         out.owner = static_cast<uint8_t>(output.lease_source);
         out.health = HEALTH_OK;
@@ -101,6 +113,7 @@ public:
     }
 
 private:
+    static constexpr uint64_t REFUSAL_US = 1000000;
     static constexpr uint8_t MODE_NONE = 255;
     static constexpr uint8_t HEALTH_UNKNOWN = 0;
     static constexpr uint8_t HEALTH_OK = 1;
@@ -111,6 +124,8 @@ private:
 
     Mode mode_{Mode::HOLD};
     uint64_t expiry_us_{};
+    Command_Result refusal_{Command_Result::NONE};
+    uint64_t refused_us_{};
 };
 
 inline Status Reporter::basic(const Sample &sample, const Output &output, Mounting mounting)

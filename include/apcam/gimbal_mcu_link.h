@@ -16,7 +16,9 @@
  *      u8  owner           0 none, 1 camera, 2 vehicle, 3 web, 4 diagnostic
  *      u8  health          0 unknown, 1 ok, 2 degraded, 3 failed
  *      u8  param_count
- *      u16 reserved        0
+ *      u8  refusal         why a motion command was refused within the last second, in the
+ *                          order of Gimbal::Command_Result there. 0 none
+ *      u8  degraded_axes   work with reduced demand. Bits 0-2 held, 3-5 far from target
  *      u32 faults          bits in the order of Gimbal::Fault in gimbal_mcu/core/types.h
  *      u32 boot_id         differs after every MCU reset
  *      u32 uptime_ms
@@ -74,7 +76,7 @@ enum apcam_gmcu_result : uint8_t {
 #define APCAM_GMCU_WRITE_REPLY_SIZE 25U
 
 struct apcam_gmcu_status {
-    uint8_t state, mode, owner, health, param_count;
+    uint8_t state, mode, owner, health, param_count, refusal, degraded_axes;
     uint32_t faults, boot_id, uptime_ms;
     char version[APCAM_GMCU_VERSION + 1];
 };
@@ -117,6 +119,7 @@ static inline bool apcam_gmcu_parse_status(const uint8_t *p, size_t length, apca
     if (length != APCAM_GMCU_STATUS_SIZE || p[0] != APCAM_GMCU_LAYOUT) return false;
     out->state = p[1]; out->mode = p[2]; out->owner = p[3];
     out->health = p[4]; out->param_count = p[5];
+    out->refusal = p[6]; out->degraded_axes = p[7];
     out->faults = apcam_gmcu_get_u32(p + 8);
     out->boot_id = apcam_gmcu_get_u32(p + 12);
     out->uptime_ms = apcam_gmcu_get_u32(p + 16);

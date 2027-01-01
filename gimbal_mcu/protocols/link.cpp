@@ -302,6 +302,8 @@ void Link::send_status(uint64_t now_us)
     out[3] = status_.owner;
     out[4] = status_.health;
     out[5] = settings_ ? settings_->count() : 0;
+    out[6] = status_.refusal;
+    out[7] = status_.degraded_axes;
     put_u32(out + 8, status_.fault_bits);
     put_u32(out + 12, config_.boot_id);
     put_u32(out + 16, static_cast<uint32_t>(now_us / 1000));
