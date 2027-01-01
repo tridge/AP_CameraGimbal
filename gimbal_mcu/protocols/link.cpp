@@ -366,7 +366,8 @@ void Link::send_health(uint64_t now_us)
     out[0] = APCAM_GMCU_LAYOUT;
     memcpy(out + 1, status_.link_health, APCAM_GMCU_LINKS);
     out[1 + APCAM_GMCU_LINKS] = status_.uncalibrated_axes;
-    out[2 + APCAM_GMCU_LINKS] = status_.horizon_degraded ? APCAM_GMCU_HORIZON_DEGRADED : 0;
+    out[2 + APCAM_GMCU_LINKS] = static_cast<uint8_t>((status_.horizon_degraded ? APCAM_GMCU_HORIZON_DEGRADED : 0) |
+                                                       (status_.motors_latched ? APCAM_GMCU_MOTORS_LATCHED : 0));
     put_u32(out + 3 + APCAM_GMCU_LINKS, config_.boot_id);
     send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_HEALTH, out, sizeof(out), now_us);
 }
@@ -552,6 +553,11 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
     case SDK_ANGLE: {
         Motion_Command command = make_command(Motion::ANGLE, source, now_us);
         command.axes = POINTING_AXES;
+        if (length == 4 && status_.mounting == Mounting::UNKNOWN &&
+            angles_from_wire(get_i16(payload), get_i16(payload + 2), Mounting::UPRIGHT, command.angle_rad)) {
+            start_request(source, now_us);
+            return;
+        }
         if (length != 4 ||
             !angles_from_wire(get_i16(payload), get_i16(payload + 2), status_.mounting, command.angle_rad)) {
             count(counters_.malformed);
@@ -954,10 +960,25 @@ Motion_Command Link::make_command(Motion motion, Link_Source source, uint64_t no
     return command;
 }
 
+// How the gimbal is mounted shows only once its motors have levelled the camera, and no direction can
+// be told before that. So a first request for motion starts the gimbal, which then centres.
+void Link::start_request(Link_Source source, uint64_t now_us)
+{
+    Motion_Command command = make_command(Motion::CENTER, source, now_us);
+    command.axes = POINTING_AXES;
+    submit(command);
+}
+
 bool Link::rate_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us)
 {
     Motion_Command command = make_command(Motion::RATE, source, now_us);
     command.axes = POINTING_AXES;
+    if (!stop_rates(payload, size) && size == 2 && status_.mounting == Mounting::UNKNOWN &&
+        rates_from_wire(static_cast<int8_t>(payload[0]), static_cast<int8_t>(payload[1]), Mounting::UPRIGHT,
+                        command.rate_rads)) {
+        start_request(source, now_us);
+        return true;
+    }
     if (size != 2 || !rates_from_wire(static_cast<int8_t>(payload[0]), static_cast<int8_t>(payload[1]),
                                       status_.mounting, command.rate_rads)) {
         count(counters_.malformed);

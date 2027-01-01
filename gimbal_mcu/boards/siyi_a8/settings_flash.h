@@ -19,4 +19,7 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS]);
 // or when this start has used up the space. Never erases.
 bool settings_flash_save(const uint32_t (&record)[SETTINGS_WORDS]);
 
+// One page no longer erases. Saving goes on in the other until that is full.
+bool settings_flash_worn();
+
 }  // namespace Siyi_A8

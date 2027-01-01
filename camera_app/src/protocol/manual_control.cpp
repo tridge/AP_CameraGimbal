@@ -76,6 +76,8 @@ static int run_command(struct ca_manual_control *c, struct apcam_manual_packet *
         if (c->active)
             return -EBUSY;
 #if APCAM_HAVE_GIMBAL_MCU
+        if (ca_backend_gimbal_mcu(c->backend)->latched(now))
+            return -ECANCELED;
         // Another controller keeps the gimbal until it lets go or expires.
         if (ca_backend_gimbal_mcu(c->backend)->owned_elsewhere(now))
             return -EPERM;
@@ -187,6 +189,7 @@ static void gimbal_request(struct ca_manual_control *c, apcam_gmcu_ipc &packet, 
         packet.yaw = attitude.yaw_rad;
         packet.status_age_ms = mcu->age(now);
         packet.status = mcu->status();
+        packet.motors_latched = (mcu->health().flags & APCAM_GMCU_MOTORS_LATCHED) != 0;
         packet.camera_control = c->active ? APCAM_CONTROL_WEB :
             ca_mavlink_server_survey_owns_gimbal(c->mavlink) ? APCAM_CONTROL_SURVEY : APCAM_CONTROL_NONE;
         packet.result = 0;

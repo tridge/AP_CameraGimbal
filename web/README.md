@@ -311,7 +311,8 @@ are defined in [`gimbal_mcu_link.h`](../include/apcam/gimbal_mcu_link.h).
   are marked stale.
 - **Status** also has *Motors off*. It releases the gimbal motors whoever is in control, including
   the vehicle, and the camera may drop. The page says they are off only once the gimbal has confirmed
-  it. Nothing in the web interface switches them on again.
+  it. They stay off until the power is switched off and on, also after a restart of the gimbal, and
+  every request to move is refused. The page then says so in place of the state.
 - **Parameters** has *Gimbal controller settings*, with units and limits. A
   saved value is read back from the gimbal before it is shown as saved.
 - **Live** shows the control owner. Manual control is refused while another
@@ -350,6 +351,8 @@ Status fields:
   `no_sender`, `fault`, `update`.
 - `control_owner` is who the gimbal says is moving it: `none`, `camera`, `vehicle`, `web`,
   `diagnostic`. `camera_control` is who holds control inside the camera: `none`, `web`, `survey`.
+- `motors_latched_off`: true after *Motors off*, until the power is switched off and on. `state` can
+  still be `ready`. Manual control then answers `motors_latched_off`.
 - `motors_off_supported`: whether the gimbal firmware has *Motors off*, `null` while there is no link.
 - `camera_running`, `camera_version`, `camera_git_hash`.
 

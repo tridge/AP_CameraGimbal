@@ -190,7 +190,8 @@ void encode_attitude_status(uint8_t out[ATTITUDE_STATUS_SIZE], const Status &sta
     for (uint8_t i = 0; i < AXES; i++) {
         put_float(out + 20 + 4 * i, status.rate_rads[i]);
     }
-    put_u32(out + 32, status.mavlink_failure_flags);
+    constexpr uint32_t MOTOR_ERROR = 32;  // requests have no answer of their own, so a refusal shows here
+    put_u32(out + 32, status.mavlink_failure_flags | (status.motors_latched ? MOTOR_ERROR : 0));
     const bool level = (status.earth_axes & (1U << PITCH_AXIS)) != 0;
     put_u16(out + 36, static_cast<uint16_t>(FLAG_YAW_IN_VEHICLE_FRAME | (level ? FLAG_ROLL_LOCK | FLAG_PITCH_LOCK : 0) |
                                             (level && status.motion_mode == 0 ? FLAG_YAW_LOCK : 0)));

@@ -5,7 +5,6 @@
 Each case states what the image should do. A failing case reproduces a defect. Exits non-zero
 if any case fails or nothing ran.
 """
-import os
 import random
 import struct
 import sys
@@ -15,6 +14,7 @@ import zlib
 import suite
 import whole_path as path
 from machine import COMPARES, FF, FLASH, READY as READY_WORD, SETTINGS, STATE, Machine
+from trials import forked
 from suite import COLD, HEALTHY, clean, identity, need
 from unicorn import UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R12
@@ -29,6 +29,7 @@ class Timed(Machine):
     def __init__(self, *args):
         super().__init__(*args)
         self.during = []  # (kind, address, motors)
+        self.erase_states = []
 
     def _flash_write(self, u, access, a, size, value, _):
         super()._flash_write(u, access, a, size, value, _)
@@ -37,34 +38,12 @@ class Timed(Machine):
 
     def _erase(self):
         self.during.append(("erase", self.r32(0x40022014), self.motors()))
+        if self.next_tick is not None:
+            self.erase_states.append(state(self))
         super()._erase()
 
 
 suite.Machine = Timed
-
-
-def forked(m, trials):
-    """Run each (label, action) on a copy. Returns {label: text it returned}. An exception is text
-    that starts with "!"."""
-    found = {}
-    for label, action in trials:
-        sys.stdout.flush()
-        out, into = os.pipe()
-        pid = os.fork()
-        if pid == 0:
-            try:
-                text = str(action(m) or "")
-            except AssertionError as error:
-                text = f"! {error}"
-            except BaseException:
-                text = "! " + traceback.format_exc(limit=-2)
-            os.write(into, text.encode()[:4000])
-            os._exit(0)
-        os.close(into)
-        with os.fdopen(out, "rb") as pipe:
-            found[label] = pipe.read().decode()
-        os.waitpid(pid, 0)
-    return found
 
 
 def no_failures(found):
@@ -81,14 +60,14 @@ def ready(variant, **options):
     flight.answer()
     if "motor_bench_permits" in m.names:
         m.put("motor_bench_permits", 15)
-    need(m.motors() == "released", "motors on without a request")
+    need(m.run(0.35) is None and m.motors() == "released", "motors on without a request")  # sensors judged
     m.flight = flight
     return m
 
 
 def healthy_mark_erase_while_driven():
-    """The guard tidies its page only with motors off. main.cpp looks once, before the scan and the mark,
-    so arming can slip in between. What saves it: the stabiliser holds 0 V for 500 ms after arming."""
+    """The guard tidies its page only with the controller at rest, whenever the request comes. That does not
+    lean on the 500 ms at 0 V after arming: an erase in ACTIVE fails here, whatever the voltage."""
     marks = [identity("unlocked")] + [COLD, HEALTHY] * 243
     m = ready("unlocked", marks=marks)
     reached = []
@@ -112,21 +91,22 @@ def healthy_mark_erase_while_driven():
                     y.uc.reg_write(UC_ARM_REG_R12, longer * 72 + 1)
                     y.uc.reg_write(UC_ARM_REG_PC, 0x2000F001)
             x.at("adc_poll", slower)
-            x.during = []
+            x.during, x.erase_states = [], []
             x.run((at - early - x.time) / 1e6)
             x.put("motor_bench_request", CONTROLLER)
             x.run(0.03)
             need(x.reset_cause is None and x.time > at + 1000 and reached and passes, "mark not reached")
             erases = [d for d in x.during if d[0] == "erase"]
+            words = {d[2] for d in x.during}
+            need("driven" not in words, f"flash written with motors {words}")
+            need(ACTIVE not in x.erase_states, "erased after arming")
+            x.flight.until(lambda: state(x) == ACTIVE, 0.4, "ACTIVE after the mark")
             return erases[0][2] if erases else "no erase"  # right, when the motors were on in time
         return run
     found = forked(m, [((d, n), asks(d, n)) for d in range(0, 4000, 1000) for n in range(0, 1000, 20)])
     no_failures(found)
-    need(set(found.values()) >= {"released", "no erase", "off"}, f"the race was not hit: {set(found.values())}")
-    driven = [d for d, v in found.items() if v == "driven"]
-    need(not driven, f"mark page erased with motors driven in {len(driven)} of {len(found)} trials, "
-                     f"(request us before the mark, main loop us longer): {driven[:4]}")
-    return f"{list(found.values()).count('off')} of {len(found)} trials erased just after arming, at 0 V"
+    need(set(found.values()) == {"released", "no erase"}, f"the race was not hit: {set(found.values())}")
+    return f"{list(found.values()).count('released')} of {len(found)} trials erased, all before arming"
 
 
 def fixed_request_during_save():
@@ -150,7 +130,7 @@ def fixed_request_during_save():
             x.during = []
             x.run(0.05)
             need(hit and len([d for d in x.during if d[0] == "program"]) == 9, f"no save: {x.during}")
-            need(x.run(0.6) is None and x.motors() == "driven", "the request itself does nothing")
+            need(x.run(1.2) is None and x.motors() == "driven", "the request itself does nothing")
             count = sum(d[2] == "driven" for d in x.during)
             need(count == 0, f"{count} of 9 words written with motors driven")
         return run
@@ -212,7 +192,11 @@ def stuck_settings_page():
         for _ in range(3):
             m.reset()
             m.boot()
-            Flight(m).until(lambda: m.next_tick is not None, 1.5, "start")
+            last = Flight(m)
+            last.until(lambda: m.next_tick is not None, 1.5, "start")
+        last.until(lambda: state(m) == READY, 2.5, "READY")
+        m.run(1.2)
+        need(last.status()["health"] == 2, f"{name}: a worn page is not reported")
         erases = m.flash_log.count("erase-settings")
         need(erases > 0, "no erase tried")
         if answer is None or answer[0] != 0 or erases > 1:
@@ -242,7 +226,8 @@ def keep_alive_arms():
 
 
 def sensors_dead_before_request():
-    """A request while the IMU is already known to be dead must not energise a motor."""
+    """A request while the IMU is already known to be dead does not arm. A look at the voltage alone would pass
+    without that gate, thanks to the 500 ms at 0 V after arming."""
     def still(x):
         x.imu_raw, x.imu_noise = (0, 4096, 0, 0, 0, 0), False
 
@@ -285,7 +270,7 @@ def sensors_dead_before_request():
                 else:
                     x.flight.siyi(0x0E, struct.pack("<2h", 300, -300))
                 x.run(2.5, until=watch)
-                need(x.reset_cause is None and ACTIVE in states and state(x) == FAULT, f"never armed: {states}")
+                need(x.reset_cause is None and FAULT in states and ACTIVE not in states, f"armed: {states}")
                 need(on[0] == 0, f"driven for {on[0] / 1000:.1f} ms, up to {volts[0]} of 1200 counts between phases")
             return action
         kinds = {"IMU frozen": still, "one gyro word stuck": word_stuck, "gyro at its rail": railed}
@@ -505,11 +490,12 @@ def two_links_command():
     owners, tilts = [], []
     for i in range(80):
         flight.siyi(0x0E, struct.pack("<2h", 0, -300))
-        flight.private(0x35, path.siyi_frame(1, flight.sequence & 0xFFFF, 0x0E, struct.pack("<2h", 0, 150)))
+        flight.private(0x16, path.siyi_frame(1, flight.sequence & 0xFFFF, 0x0E, struct.pack("<2h", 0, 150)))
         need(m.run(0.05) is None and m.motors() == "driven", f"{m.motors()}, faults {path.faults(m):#x}")
         owners += [p[3] for port, c, p in flight.read() if port == CAMERA and c == path.STATUS]
         tilts.append(flight.degrees()[1])
     late = tilts[50:]
+    owners = [o for o in owners if o]  # nobody until the gimbal is levelled
     changes = sum(a != b for a, b in zip(owners, owners[1:]))
     need(len(owners) > 8 and changes <= 1, f"owners {owners}")  # the vehicle may take over once
     need(max(late) - min(late) < 2, f"hunts between {min(late):.1f} and {max(late):.1f} deg")
@@ -522,6 +508,37 @@ CASES = {f.__name__.replace("_", "-"): f for f in (
     healthy_mark_erase_while_driven, fixed_request_during_save, last_record_number, stuck_settings_page, keep_alive_arms,
     sensors_dead_before_request,     old_motion_arms_later, stops_at_every_phase, long_uptime, loader_entry_during_save, locked_image_is_inert,
     stack_in_the_worst_nesting, two_links_command)}
+
+
+# A removed gate must be noticed: (case, file, text, replacement)
+GATES = {"sensors-not-judged": ("sensors-dead-before-request", "control.cpp", "ready_ms >= JUDGED_MS;", "ready_ms >= 1;"),
+         "erase-not-held-apart": ("healthy-mark-erase-while-driven", "main.cpp", "control_reserve(true);", "true;"),
+         "request-kept": ("old-motion-arms-later", "control.cpp",
+                          "    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.mode != Mode::KEEP_ALIVE &&\n"
+                          "        command.mode != Mode::HOLD && may_arm) {",
+                          "    static bool kept;\n    kept = kept || (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight);\n"
+                          "    if (kept && output.state == State::READY) {\n        kept = false;"),
+         "flash-not-held-apart": ("fixed-request-during-save", "motor.cpp", "    if (held) {\n", "    if (held && false) {\n")}
+
+
+def gate(name):
+    case, file, old, new = GATES[name]
+    path_ = suite.SOURCE / "boards/siyi_a8" / file
+    source = suite.mutate(suite.BUILD / f"mutant-{name}", path_.relative_to(suite.SOURCE), old, new)
+    for variant in ("unlocked", "flightrules"):
+        result = suite.build(f"mutant-{name}/{variant}", source, variant)
+        need(result.returncode == 0, result.stderr)
+    suite.PREFIX = f"mutant-{name}/"
+    try:
+        CASES[case]()
+    except AssertionError as error:
+        return f"{case} fails: {str(error)[:150]}"
+    finally:
+        suite.PREFIX = ""
+    raise AssertionError(f"{case} did not notice")
+
+
+CASES.update({f"not-{n}": (lambda n=n: gate(n)) for n in GATES})
 
 
 def main():

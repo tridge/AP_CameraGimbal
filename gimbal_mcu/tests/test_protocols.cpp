@@ -331,10 +331,22 @@ static void test_no_replay()
     CHECK(rig.motion(command) && command.source == Link_Source::VEHICLE);
     CHECK(rig.motion(command) && command.source == Link_Source::CAMERA);
 
-    // An unknown mounting has no angle mapping.
+    // An unknown mounting has no angle mapping, so the request can only start and centre.
     Rig lost(Mounting::UNKNOWN);
     lost.camera(V::angle_1_1_private);
+    CHECK(lost.motion(command) && command.motion == Motion::CENTER);
     CHECK(lost.still());
+
+    // Motors latched off: every request is refused, and the attitude status says motor error.
+    Rig off;
+    off.status.motors_latched = true;
+    off.link.update(off.now_us, off.status);
+    off.external(V::rate_1_0_sdk);
+    off.camera(V::angle_1_1_private);
+    CHECK(off.still() && off.link.counters().refused == 2);
+    uint8_t attitude[ATTITUDE_STATUS_SIZE];
+    encode_attitude_status(attitude, off.status, 0);
+    CHECK(get_u32(attitude + 32) == 32);
 }
 
 static void learn(Rig &rig);

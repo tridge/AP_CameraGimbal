@@ -107,7 +107,7 @@ class ReplacementGimbal(stock.Gimbal):
                               self.control.get("health", 1), len(PARAMETERS), int(self.disarmed), flags,
                               self.control.get("faults", 0),
                               self.boot_id, int((now - self.started) * 1000) & 0xFFFFFFFF, VERSION.encode())
-        health = struct.pack("<7BI", 1, 1, 1, 1, 1, 0, 1 if self.control.get("horizon") else 0, self.boot_id)
+        health = struct.pack("<7BI", 1, 1, 1, 1, 1, 0, (1 if self.control.get("horizon") else 0) | (2 if self.disarmed else 0), self.boot_id)
         return (self.frame(0x08, STATUS, payload), self.frame(0x08, HEALTH, health))
 
     def frame(self, flags, command, payload):

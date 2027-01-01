@@ -201,6 +201,7 @@ __attribute__((noinline)) void startup()
     retained.reset_flags = reg32(RCC_RESET_FLAGS);
     reg32(RCC_RESET_FLAGS) = reg32(RCC_RESET_FLAGS) | RESET_FLAGS_CLEAR;
     reg32(RCC_RESET_FLAGS) = reg32(RCC_RESET_FLAGS) & ~RESET_FLAGS_CLEAR;
+    motors_latch_start();
     if (retained.warm_boot == 0) {
         retained.fault_count = 0;
         retained.fault.cause = 0;

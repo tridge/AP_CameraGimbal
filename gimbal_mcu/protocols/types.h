@@ -62,6 +62,7 @@ struct Status {
     uint8_t mode;
     uint8_t owner;
     uint8_t health;
+    bool motors_latched;             // off until the power is cycled, and all motion is refused
     bool horizon_degraded;           // pose is usable, but roll and pitch may be off
     uint8_t refusal;
     uint8_t degraded_axes;

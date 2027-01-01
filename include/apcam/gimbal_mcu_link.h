@@ -53,7 +53,8 @@
  *    Linux numbers these itself. The number in the web request is a separate one.
  *    A write never arms, moves or releases a drive.
  *
- * 63 DISARM, Linux -> MCU, flags 09. Releases the motors, whoever is in control.
+ * 63 DISARM, Linux -> MCU, flags 09. Releases the motors, whoever is in control. They stay
+ *    off until the power is switched off and on, also after a reset.
  *      u32 request, u32 boot_id (from STATUS)
  *    Reply, flags 0A, once the motors are off:
  *      u32 request, u32 boot_id (the MCU's own), u8 result
@@ -67,8 +68,11 @@
  *                          0 if not fitted.
  *      u8  uncalibrated    bit per axis (0 roll, 1 pitch, 2 yaw) without a usable stored
  *                          calibration. Such an axis keeps the state at checks.
- *      u8  attitude        bit 0 roll and pitch are usable but may be off, because gravity
+ *      u8  flags           bit 0 roll and pitch are usable but may be off, because gravity
  *                          could not be trusted for a while. Health is then degraded too.
+ *                          bit 1 motors off after a DISARM. They stay off until the power is
+ *                          switched off and on, and all motion is refused from every link.
+ *                          The state still says ready, so show this in its place.
  *      u32 boot_id         as in STATUS
  *    Linux answers each with 64, flags 09:
  *      u32 boot_id         from the message
@@ -119,6 +123,7 @@ enum apcam_gmcu_result : uint8_t {
 #define APCAM_GMCU_STATUS_SIZE 44U
 #define APCAM_GMCU_HEALTH_SIZE 11U
 #define APCAM_GMCU_HORIZON_DEGRADED 1U
+#define APCAM_GMCU_MOTORS_LATCHED 2U
 #define APCAM_GMCU_HEALTH_ANSWER_SIZE 4U
 #define APCAM_GMCU_READ_SIZE 17U
 #define APCAM_GMCU_READ_REPLY_SIZE 43U
@@ -133,7 +138,7 @@ struct apcam_gmcu_status {
     char version[APCAM_GMCU_VERSION + 1];
 };
 struct apcam_gmcu_health_report {
-    uint8_t link_health[APCAM_GMCU_LINKS], uncalibrated, attitude;
+    uint8_t link_health[APCAM_GMCU_LINKS], uncalibrated, flags;
     uint32_t boot_id;
 };
 struct apcam_gmcu_param {
@@ -187,7 +192,7 @@ static inline bool apcam_gmcu_parse_health(const uint8_t *p, size_t length, apca
     if (length != APCAM_GMCU_HEALTH_SIZE || p[0] != APCAM_GMCU_LAYOUT) return false;
     memcpy(out->link_health, p + 1, APCAM_GMCU_LINKS);
     out->uncalibrated = p[5];
-    out->attitude = p[6];
+    out->flags = p[6];
     out->boot_id = apcam_gmcu_get_u32(p + 7);
     return true;
 }
@@ -222,7 +227,7 @@ struct apcam_gmcu_ipc {
     uint32_t status_age_ms, pose_age_ms; /* UINT32_MAX: never received */
     float roll, pitch, yaw;  /* radians */
     float value;             /* to write */
-    uint8_t camera_control, unchanged;
+    uint8_t camera_control, unchanged, motors_latched;
     apcam_gmcu_status status;
     apcam_gmcu_param param;
 };

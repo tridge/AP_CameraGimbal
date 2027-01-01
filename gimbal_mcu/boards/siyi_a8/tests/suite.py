@@ -1575,7 +1575,7 @@ MUTANTS = {
     "frame-torn": ("path-shared-data", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();", "const uint32_t mask = hold_control();"),
     "save-while-driving": ("path-settings", "unlocked", B + "control.cpp", "    reserved = idle;\n    return idle;", "    reserved = idle;\n    return true;"),
     "save-not-verified": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "!= checksum(number, data)", "== 0xFFFFFFFF"),
-    "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (SLOTS", "    next_slot = newest_number;\n    if (SLOTS"),
+    "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (!worn", "    next_slot = newest_number;\n    if (!worn"),
     "link-health-lost": ("path-reports", "path", B + "integration.cpp", "link_health(board.external_link)", "link_health(board.usb)"),
     "boot-id-constant": ("path-reports", "path", B + "integration.cpp", "    config.boot_id = boot_id();", "    config.boot_id = boot_id() & 0;"),
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),

@@ -54,7 +54,7 @@
 
   const render = data => {
     const stale = data.freshness === 'stale';
-    const state = data.state === null ? null : data.state + (data.mode === null ? '' : ' / ' + data.mode);
+    const state = data.state === null ? null : data.motors_latched_off ? L.latched : data.state + (data.mode === null ? '' : ' / ' + data.mode);
     if (statusCard) {
       const pose = data.pose;
       show('gimbal-version', data.gimbal_version, stale);
@@ -71,7 +71,7 @@
       ' · ' + L.mode + ': ' + (state ?? L.unavailable) + (stale ? ' (' + L.stale + ')' : '');
   };
   const unreachable = {freshness: 'unavailable', gimbal_version: null, state: null, mode: null, control_owner: null,
-    health: null, faults: null, motors_off_supported: null, pose: {roll_deg: null, freshness: 'unavailable'}};
+    health: null, faults: null, motors_off_supported: null, motors_latched_off: null, pose: {roll_deg: null, freshness: 'unavailable'}};
   let last = null, received = 0, pending = false;
   const refresh = async () => {
     if (pending) return;

@@ -141,6 +141,10 @@ Status status_now(uint64_t now_us)
     status.link_health[APCAM_GMCU_LINK_CAMERA] = link_health(board.camera_link);
     status.link_health[APCAM_GMCU_LINK_ADC] = link_health(board.adc);
     status.link_health[APCAM_GMCU_LINK_USB] = link_health(board.usb);
+    status.motors_latched = motors_latched();
+    if (status.motors_latched && status.refusal == 0) {
+        status.refusal = static_cast<uint8_t>(Gimbal::Command_Result::NOT_ACTIVE);
+    }
     if (!clock_state.crystal_ok || unit_faults() != 0) {
         status.health = APCAM_GMCU_HEALTH_FAILED;
     } else if (status.health == APCAM_GMCU_HEALTH_OK && (late || board.overall == Status_Health::DEGRADED)) {
@@ -199,6 +203,7 @@ void integration_poll(uint64_t now_us)
 {
     receive(now_us);
     if (link.take_disarm()) {
+        motors_record(MOTORS_LATCHED);
         motor_stop();  // at once. Control follows before its next step
         control_disarm();
         has_waiting = false;

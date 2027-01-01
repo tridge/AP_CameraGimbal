@@ -241,10 +241,36 @@ The profile carries it, and `rules.h` derives the board's side from it. Bench is
 | For 5 to 50 ms | | Motors off after 5 ms, and back about 20 ms after control is |
 | For longer, or more than 100 ms added up | | Fault, motors off. A reset after 70 ms |
 | No ADC reading for 0.2 s | Motors off | Fly on without current guard, reported as degraded |
-| After a reset | Released until a debugger opens the gate and asks | Arm when somebody commands motion |
+| After a reset | Released until a debugger opens the gate and asks | Arm on a motion command, 300 ms after READY |
 
-Under the flight rules a fault that stopped the motors lasts until a DISARM, then new motion arms again. A
+Under the flight rules a fault that stopped the motors lasts until the power is cycled. A
 fault while nothing was driven clears by itself after a second, under both.
+
+Arming needs 300 ms in READY without a break, longer than the core needs to notice a dead or frozen IMU. A
+command that comes earlier, in a fault or during a save is refused and not kept. Settings reads, keep-alive
+and hold never arm. How the gimbal is mounted shows only once the motors have levelled the camera, so a first
+angle or rate request starts the gimbal and centres it, and the next one is followed.
+
+**Motors off.** After a DISARM the motors stay off until the power is switched off and on, whatever any link
+sends, also if it came before READY or in a fault. Settings, saves and USB loader entry go on working. The
+record is two words of RAM that no start clears (`retained.h`), so it outlives the watchdog, a fault reset and
+the loader. If those words are damaged the motors stay off. After a power loss they are random and count as
+no DISARM, unless they still hold the whole record: after a very short break in the supply the motors can stay
+off, so leave it off for some seconds. On a bench a new request from the debugger clears it. Linux sees it in
+`6B/64`, MAVLink as a motor error in GIMBAL_DEVICE_ATTITUDE_STATUS, because requests to the device have no
+acknowledgement, and SIYI rate and centre requests are answered with 0.
+
+**From a stop to the drives.** DISARM takes at most 314 us from its last byte to the off compares. A stop by
+the tick needs at most 124 instructions. The timers take the new compares at their next update, half a carrier
+period later at most. A motor update looks for a stop and writes its nine compares with every interrupt
+held back, 37 instructions at most, so nothing is driven after a stop.
+
+**Flash and motors exclude each other.** A save is refused while motors are driven, and any request waits for
+its end (`motor_hold()`). The guard's healthy mark is one word: driven motors pause for it, at 50 percent on
+all phases. Its page is erased only with the controller at rest. If a settings page no longer erases, the board
+goes on with the other one, notes that in flash so that no later start tries again, and reports DEGRADED.
+
+STATUS (`6B/60`) has 44 bytes as before. Link health, calibration and horizon are in `6B/64`.
 
 The flight rules are tested in the emulator only and still need the bench permits.
 

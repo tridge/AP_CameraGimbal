@@ -23,8 +23,11 @@ public:
     // As in the MCU's own MAVLink heartbeat: a fault, or a horizon that may be off.
     bool critical(uint64_t now) const
     {
-        return fresh(now) && (status_.state == APCAM_GMCU_FAULT || (health_.attitude & APCAM_GMCU_HORIZON_DEGRADED));
+        return fresh(now) && (status_.state == APCAM_GMCU_FAULT || (health_.flags & APCAM_GMCU_HORIZON_DEGRADED));
     }
+
+    // Motors off until the power is switched off and on.
+    bool latched(uint64_t now) const { return fresh(now) && (health_.flags & APCAM_GMCU_MOTORS_LATCHED); }
 
     // A source outside Linux holds the MCU's motion lease, and would keep it.
     bool owned_elsewhere(uint64_t now) const
@@ -37,6 +40,7 @@ public:
     {
         if (!known_) return 0;
         if (!fresh(now)) return -ENOTCONN;
+        if (latched(now)) return -ECANCELED;
         if (owned_elsewhere(now)) return -EPERM;
         return status_.state == APCAM_GMCU_ACTIVE ? 0 : -EAGAIN;
     }

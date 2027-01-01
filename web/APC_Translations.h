@@ -638,6 +638,7 @@ enum string_id {
     S_GIMBAL_E_OWNED,
     S_GIMBAL_E_INACTIVE,
     S_GIMBAL_E_MOTION_STALE,
+    S_GIMBAL_LATCHED,
     S_GIMBAL_OFF,
     S_GIMBAL_OFF_HELP,
     S_GIMBAL_OFF_SENDING,
@@ -1566,7 +1567,8 @@ static constexpr Translations translations = [] {
     result[S_GIMBAL_E_INACTIVE] = {"The gimbal is not active, so it was not moved. See the Status page.", "云台未激活，因此没有移动。请查看状态页面。", "ジンバルが有効でないため動かしていません。ステータスページを確認してください。"};
     result[S_GIMBAL_E_MOTION_STALE] = {"The gimbal stopped reporting, so it was not moved.", "云台已停止报告，因此没有移动。", "ジンバルからの通知が止まっているため動かしていません。"};
     result[S_GIMBAL_OFF] = {"Motors off", "关闭电机", "モーターを切る"};
-    result[S_GIMBAL_OFF_HELP] = {"Releases the gimbal motors at once, whoever is in control. The camera may drop. This page cannot switch them on again.", "立即释放云台电机，无论由谁控制。相机可能会下垂。本页面无法重新启动电机。", "制御元にかかわらず、ジンバルのモーターを直ちに解放します。カメラが垂れ下がることがあります。このページから再び入れることはできません。"};
+    result[S_GIMBAL_LATCHED] = {"Motors off until the power is switched off and on", "电机已关闭，断电并重新上电后才能启动", "モーターは電源を入れ直すまで停止したままです"};
+    result[S_GIMBAL_OFF_HELP] = {"Releases the gimbal motors at once, whoever is in control. The camera may drop. They stay off until the power is switched off and on.", "立即释放云台电机，无论由谁控制。相机可能会下垂。断电并重新上电之前，电机保持关闭。", "制御元にかかわらず、ジンバルのモーターを直ちに切ります。カメラが下がることがあります。電源を入れ直すまで停止したままです。"};
     result[S_GIMBAL_OFF_SENDING] = {"Waiting for the gimbal to confirm…", "正在等待云台确认…", "ジンバルの確認応答を待っています…"};
     result[S_GIMBAL_OFF_DONE] = {"The gimbal confirmed that its motors are off:", "云台已确认电机关闭：", "ジンバルがモーターの停止を確認しました:"};
     result[S_GIMBAL_OFF_OLD] = {"This gimbal firmware is too old to switch its motors off from here.", "此云台固件版本过旧，无法在此关闭电机。", "このジンバルのファームウェアは古いため、ここからモーターを切れません。"};

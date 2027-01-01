@@ -4,6 +4,7 @@
 
 #include "boot_guard.h"
 #include "board_profile.h"
+#include "retained.h"
 #include "rules.h"
 
 namespace Siyi_A8 {
@@ -34,7 +35,8 @@ bool has_command, disarm_wanted, reserved;
 // Control only
 Output output;
 bool in_flight;     // the command has been passed on and has no result yet
-bool arm_wanted, asked, stopped_by_request;
+bool asked;
+uint32_t arm_wait_ms, ready_ms;
 uint32_t last_tick, blind_steps;  // to keep the drives off after a pause
 uint32_t steps;       // since the stabiliser began, which spreads its own work over four
 Output answer;        // the one with the result of command, until it is reported
@@ -96,33 +98,41 @@ void clear_idle_fault()
     }
 }
 
+// Time in READY without a break before the motors may start. The core clears its counters with a
+// fault, and its slowest check for dead or frozen sensors then needs 250 ms to see them again.
+constexpr uint32_t JUDGED_MS = 300;
+constexpr uint32_t REQUEST_MS = 1000;  // on a bench a request first clears the fault, and then expires
+
 // Decides when to ask the core to arm. It still refuses unless every check has passed.
 void decide_arming()
 {
     const Motor_Follow follow = motor_follow();
     const bool requested = follow == Motor_Follow::ON_REQUEST;
+    ready_ms = output.state == State::READY ? ready_ms + (ready_ms < JUDGED_MS ? 1 : 0) : 0;
+    const bool may_arm = !motors_latched() && !reserved && ready_ms >= JUDGED_MS;
+
+    if (!requested || output.state == State::FAULT || output.state == State::ACTIVE) {
+        arm_wait_ms = 0;  // refused or done, never kept for later
+    }
     if (requested && !asked) {
         pointing.clear_fault();
         worked = false;
-        arm_wanted = true;
-    }
-    if (follow == Motor_Follow::NO) {
-        arm_wanted = false;
-        if (output.state == State::ACTIVE) {
-            pointing.disarm();
-        }
+        arm_wait_ms = REQUEST_MS;
     }
     asked = requested;
-    Source source = Source::CAMERA;
-    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight) {
-        // A sender that only says it is alive does not undo a disarm.
-        const bool motion = command.mode != Mode::KEEP_ALIVE && command.mode != Mode::HOLD;
-        arm_wanted = output.state != State::ACTIVE && (motion || !stopped_by_request);
-        source = command.source;
+    if (follow == Motor_Follow::NO && output.state == State::ACTIVE) {
+        pointing.disarm();
     }
-    if (arm_wanted && !reserved && output.state == State::READY && pointing.arm(source)) {
-        arm_wanted = false;
-        stopped_by_request = false;
+    if (arm_wait_ms != 0) {
+        arm_wait_ms--;
+        if (may_arm) {
+            pointing.arm(Source::CAMERA);
+        }
+    }
+    // Only motion starts the motors, and only at the moment it arrives.
+    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.mode != Mode::KEEP_ALIVE &&
+        command.mode != Mode::HOLD && may_arm) {
+        pointing.arm(command.source);
     }
 }
 
@@ -204,9 +214,8 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     if (disarm_wanted) {
         pointing.disarm();
         disarm_wanted = false;
-        arm_wanted = false;
+        arm_wait_ms = 0;
         worked = false;
-        stopped_by_request = true;
         has_command = false;
         in_flight = answered = false;
     }
@@ -271,11 +280,12 @@ Protocol::Status control_status()
     return published;
 }
 
-bool control_reserve()
+bool control_reserve(bool in_fault)
 {
     const Hold hold;
-    const bool idle = (output.state == State::BOOT || output.state == State::CHECKS || output.state == State::READY) &&
-                      !arm_wanted && !motor_active();
+    const bool idle = (output.state == State::BOOT || output.state == State::CHECKS || output.state == State::READY ||
+                       (in_fault && output.state == State::FAULT)) &&
+                      arm_wait_ms == 0 && !motor_active();
     reserved = idle;
     return idle;
 }

@@ -22,8 +22,8 @@ bool control_disarmed();  // that step has been taken
 Gimbal::Protocol::Status control_status();
 
 // Between a true answer and control_apply() the controller does not start. False while it
-// is active, in fault or about to start.
-bool control_reserve();
+// is active or about to start, and in fault unless that is allowed.
+bool control_reserve(bool in_fault = false);
 void control_apply(const Gimbal::Profile *changed);  // null: nothing changed
 
 }  // namespace Siyi_A8

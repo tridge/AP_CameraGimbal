@@ -385,6 +385,9 @@ def test_motors_off(rig):
     assert code == 200 and reply == {"ok": True, "confirmed": True}, reply
     assert sent() == 2
     wait_for(lambda: rig.status()["state"] == "ready" and rig.status()["stop_reason"] == "disarmed", "still active")
+    wait_for(lambda: rig.status()["motors_latched_off"] is True, "the latch is not shown")
+    code, reply = rig.drive("acquire")
+    assert code == 409 and reply["error"] == "motors_latched_off" and "power" in reply["message"], reply
     rig.control(rearm=True, deaf=True)
     wait_for(lambda: rig.status()["state"] == "active", "not active again")
     code, reply = off()
@@ -547,7 +550,7 @@ def test_browser_motors_off(rig):
         rig.control(owner="vehicle")
         expect_text(page, result, "confirmed that its motors are off")
         assert len(posts) == 1 and sent() == before + 1, (posts, sent())
-        expect_text(page, "#gimbal-mode", "ready")
+        expect_text(page, "#gimbal-mode", "Motors off until the power is switched off and on")
         expect(button).to_be_enabled()
         time.sleep(2.5)
         expect_text(page, result, "confirmed that its motors are off")

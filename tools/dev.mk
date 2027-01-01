@@ -724,6 +724,12 @@ gimbal-mcu-port-bench-motors:
 gimbal-mcu-port-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)
 
+# Cases of the second review, and the gaps that it named.
+.PHONY: gimbal-mcu-port-review-test
+gimbal-mcu-port-review-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/review2.py
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/joined.py
+
 # USB port of the A8 image against the original loader and stock application. Also needs the
 # vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
 .PHONY: gimbal-mcu-usbdev-test

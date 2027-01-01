@@ -234,6 +234,11 @@ static void test_health()
     assert(!link.critical(m.now));
     status(m, APCAM_GMCU_FAULT);
     assert(link.critical(m.now));
+    // Motors off until the power is cycled: no web motion, and its own reason.
+    status(m, APCAM_GMCU_READY);
+    p[6] = APCAM_GMCU_MOTORS_LATCHED;
+    link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
+    assert(link.latched(m.now) && link.motion_error(m.now) == -ECANCELED && !link.critical(m.now));
 }
 
 static void test_flags()

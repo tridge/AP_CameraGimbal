@@ -158,6 +158,7 @@ static void send_gimbal_status(int fd)
     // False for firmware without the message. Stock firmware sends a pose but no status. Else null.
     json.appendf(",\"motors_off_supported\":%s", known ? (status.flags & APCAM_GMCU_HAS_DISARM ? "true" : "false") :
                  running && reply.pose_age_ms <= APCAM_GMCU_FRESH_MS ? "false" : "null");
+    json.appendf(",\"motors_latched_off\":%s", !known ? "null" : reply.motors_latched ? "true" : "false");
     json.append(",\"faults\":");
     if (known) {
         const char *separator = "";

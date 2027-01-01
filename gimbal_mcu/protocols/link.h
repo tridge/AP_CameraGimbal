@@ -69,8 +69,9 @@ private:
 
     bool rate_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us);
     bool preset_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us);
-    bool motion_allowed() const { return config_.accept_motion && (!config_.camera_must_answer || camera_answered_); }
+    bool motion_allowed() const { return config_.accept_motion && !status_.motors_latched && (!config_.camera_must_answer || camera_answered_); }
     void submit(const Motion_Command &command);
+    void start_request(Link_Source source, uint64_t now_us);
     void alive(Link_Source source, uint64_t now_us);
     bool control_free(uint64_t now_us) const;
     bool older_motion(uint16_t sequence, bool stop, uint64_t now_us);

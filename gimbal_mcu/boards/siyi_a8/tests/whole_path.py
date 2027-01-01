@@ -452,6 +452,7 @@ def pause():
     done = [S.each_forked(m, [("1.5 ms", bench(1500)), ("11 ms", bench(11000))])]
     m = board("flightrules")
     m.flight = start(m)
+    m.run(0.35)
     m.flight.siyi(0x0E, struct.pack("<2h", 0, 0))
     m.flight.until(lambda: m.motors() == "driven", 0.6, "drive")
     m.run(0.5)
@@ -808,9 +809,8 @@ def rules():
         need(x.run(1.5) is None and x.motors() == "off", "fault forgotten without a disarm")
         flight.status()
         flight.private(DISARM, struct.pack("<2I", 8, flight.boot_id))
-        flight.until(lambda: state(x) == READY, 1.5, "READY after a disarm")
-        flight.siyi(0x0E, struct.pack("<2h", 0, 0))
-        flight.until(lambda: x.motors() == "driven", 0.6, "drive after disarm and command")
+        need(x.run(1.5) is None and x.motors() == "off", "driven after a disarm")
+        after_reset(x, True)
 
     def readings(stops):
         def run(x):
@@ -821,22 +821,26 @@ def rules():
             need(status["health"] in (2, 3) and status["links"][2] != 1, f"not reported: {status}")
         return run
 
-    def after_reset(x):
-        x.reset()
-        x.boot()
+    def after_reset(x, power_loss=False):
+        if not power_loss:
+            x.reset()
+        x.boot(power_loss=power_loss)
         flight = Flight(x)
         flight.until(lambda: x.next_tick is not None, 1.5, "start")
         flight.until(lambda: state(x) == READY, 3, "READY")
-        flight.answer()
+        flight.answer(0.11)
         x.put("motor_bench_permits", 15)
-        need(x.run(0.2) is None and x.motors() == "released", "motors on by themselves")
+        for _ in range(2):  # too early: the sensors are judged for 300 ms first
+            flight.siyi(0x0E, struct.pack("<2h", 0, 0))
+            need(x.run(0.06) is None and x.motors() == "released" and state(x) == READY, "armed too early")
+        need(x.run(0.35) is None and x.motors() == "released", "motors on by themselves")
         flight.siyi(0x0E, struct.pack("<2h", 0, 0))
         flight.until(lambda: x.motors() == "driven", 0.6, "drive after a command")
         flight.status()
         flight.private(DISARM, struct.pack("<2I", 9, flight.boot_id))
-        need(x.run(0.5) is None and x.motors() == "off", "disarm did not last")
-        flight.siyi(0x0E, struct.pack("<2h", 0, 0))
-        flight.until(lambda: x.motors() == "driven", 0.6, "drive after a later command")
+        for _ in range(20):
+            flight.siyi(0x0E, struct.pack("<2h", 0, 0))
+            need(x.run(0.05) is None and x.motors() == "off", "disarm did not last")
     done = []
     for variant, cases in (("unlocked", [("one late", late(1, True)), ("no readings", readings(True))]),
                            ("flightrules", [("one late", late(1, False)), ("two late", late(2, True)), ("recovery", recovers),
@@ -844,7 +848,7 @@ def rules():
         m = board(variant)
         m.flight = start(m)
         if variant == "flightrules":
-            need(m.run(0.2) is None and m.motors() == "released", "flight motors on before a command")
+            need(m.run(0.35) is None and m.motors() == "released", "flight motors on before a command")
             m.flight.siyi(0x0E, struct.pack("<2h", 0, 0))
             m.flight.until(lambda: m.motors() == "driven", 0.6, "drive")
         m.run(0.2)
@@ -865,7 +869,7 @@ def old_camera():
         rate, angle, centre = b"\x32\x32", struct.pack("<2h", 300, -300), b"\x01"
         for opcode, payload in ((0x07, rate), (0x0E, angle), (0x08, centre)):
             flight.siyi(opcode, payload)
-            flight.private(0x35, siyi_frame(1, flight.sequence & 0xFFFF, opcode, payload))
+            flight.private(0x16, siyi_frame(1, flight.sequence & 0xFFFF, opcode, payload))
         for command, payload in ((1, rate), (2, centre), (3, centre), (4, centre), (0x0D, b"")):
             flight.private(command, payload, 8)
         need(m.run(0.3) is None, f"reset {m.reset_cause}")

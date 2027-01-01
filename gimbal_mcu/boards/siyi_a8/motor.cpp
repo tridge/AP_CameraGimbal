@@ -4,6 +4,7 @@
 // registers, but only through the runtime gate below.
 #include "board.h"
 #include "registers.h"
+#include "retained.h"
 
 #if SIYI_A8_MOTOR_UNLOCK
 #include "../../drivers/commutation.h"
@@ -45,6 +46,15 @@ void motor_frame_lost()
 bool motor_active()
 {
     return false;
+}
+
+bool motor_hold(bool)
+{
+    return true;
+}
+
+void motor_release()
+{
 }
 
 void motor_tick(const Sensor_Frame &, bool)
@@ -105,6 +115,8 @@ namespace {
 enum class Stage : uint8_t { RELEASED, ACTIVE, TRIPPED };
 volatile Stage stage;
 volatile uint32_t off_calls;
+bool new_request = true;  // motor_tick() only
+volatile bool held;  // for a flash write, see motor_hold()
 uint32_t off_seen;  // off_calls as the last update found it. motor_tick() only
 uint32_t current_ticks;
 Motor_Demand latest;  // written by control under mask_shared()
@@ -287,6 +299,29 @@ bool motor_active()
     return stage == Stage::ACTIVE;
 }
 
+bool motor_hold(bool pause)
+{
+    const uint32_t mask = mask_shared();  // no motor update can come in between
+    const bool driven = stage == Stage::ACTIVE;
+    held = held || !driven || pause;
+    if (driven && pause) {
+        motor_write_compares(ALL_OFF);  // no trip: the next update after the release drives again
+    }
+    const bool answer = held;
+    unmask_shared(mask);
+    if (driven && pause) {
+        for (uint32_t i = 0; i < 3000; i++) {  // outputs follow at the next carrier update
+            __asm volatile("nop");
+        }
+    }
+    return answer;
+}
+
+void motor_release()
+{
+    held = false;
+}
+
 void motor_stop()
 {
     const uint32_t mask = mask_shared();
@@ -340,6 +375,19 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
             stage = Stage::RELEASED;
         }
         motor_trip_reasons = 0;
+        new_request = true;
+        return;
+    }
+    if (RULES.needs_request && new_request) {  // a debugger asked again after a DISARM
+        motors_record(MOTORS_ALLOWED);
+        new_request = false;
+    }
+    if (motors_latched()) {
+        if (stage == Stage::ACTIVE) {
+            motor_off();
+            motor_trip_reasons = TRIP_STOPPED;
+            stage = Stage::TRIPPED;
+        }
         return;
     }
     if (stopped && stage == Stage::RELEASED) {
@@ -361,6 +409,9 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
             motor_trip_reasons = TRIP_STOPPED;
             stage = Stage::TRIPPED;
         }
+        return;
+    }
+    if (held) {
         return;
     }
     float demand_v[ENCODER_COUNT];
