@@ -413,6 +413,7 @@ def stalls_and_recovery():
                               (0x81, lambda: m.usb.in_(m.host.address, 1)), (0x82, lambda: m.usb.in_(m.host.address, 2))):
         if endpoint == 0x81:
             m.host.send(request)
+        m.host.send(bytes(3))           # an odd number of packets so far
         m.host.control(2, 3, 0, endpoint)
         need(attempt() == "stall", f"{endpoint:#x} not halted")
         if endpoint != 3:
@@ -758,7 +759,7 @@ def entry_in_failing_units():
             boots += 1
             need(boots < 10, f"{label}: never in the loader")
         results[label] = boots
-    need(max(results.values()) == 3, results)
+    need(set(results.values()) == {4}, results)     # the fourth start is the guard alone
     return str(results)
 
 
@@ -806,6 +807,7 @@ def unhealthy(name):
     break_(m)
     need(m.run(6.5) is None, f"reset: {m.reset_cause}")
     need(HEALTHY not in m.marks(), "marked healthy without working USB")
+    need(len(m.feeds) > 200, "not running")
     need(name == "no-crystal" or m.r32(m.names["counters"] + 8) >= 3, "no restart of the driver was tried")
     if name != "no-crystal":
         return
@@ -1056,7 +1058,7 @@ MUTANTS = {
     "no-pull-up": ("registers-match-stock", "locked", U, "PULL_UP_ON = 1U << 28", "PULL_UP_ON = 1U << 25"),
     "early-address": ("identity-matches-stock", "locked", U, "        new_address = static_cast<uint8_t>(setup.value);",
                       "        reg32(USB_ADDR) = 0x80U | setup.value;\n        new_address = 0xFF;"),
-    "reset-keeps-state": ("reset-at-every-transaction-0", "locked", U, "    data_close();\n    endpoint_open(CONTROL", "    endpoint_open(CONTROL"),
+    "reset-keeps-completions": ("reset-at-every-transaction-0", "locked", U, "endpoint(n) = type | n | (", "endpoint(n) = type | n | RX_DONE | TX_DONE | ("),
     "no-empty-packet": ("packets", "locked", U, "full_packet_last = length == PACKET;", "full_packet_last = false;"),
     "halt-keeps-toggle": ("stalls-and-recovery", "locked", U, "RX_STATE | RX_TOGGLE, rx(VALID));\n        requests_reset", "RX_STATE, rx(VALID));\n        requests_reset"),
     "masks-interrupts": ("time-bound", "locked", U, "    counters.interrupts++;", "    counters.interrupts++;\n    __asm volatile(\"cpsid i\\n nop\\n cpsie i\");"),
