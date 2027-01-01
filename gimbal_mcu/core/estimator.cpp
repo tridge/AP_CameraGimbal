@@ -60,7 +60,9 @@ void Attitude_Estimator::Window::add(uint8_t index, float value)
 
 void Attitude_Estimator::reset()
 {
+    const bool stock = stock_;
     *this = Attitude_Estimator{};
+    stock_ = stock;
     q_[0] = 1.0f;
     norm_error_lp_ = 0.03f;
     reacquire();
@@ -76,7 +78,8 @@ void Attitude_Estimator::reacquire()
     startup_left_ = 10000;
     disagreement_ = boost_left_ = agree_ms_ = contradict_ms_ = 0;
     coast_ms_ = 0;
-    reject_ = false;
+    wrong_ms_ = realign_ms_ = gate_ms_ = unsure_ms_ = 0;
+    reject_ = accelerating_ = unsure_ = false;
     status_ = Attitude_Status::CONVERGING;
 }
 
@@ -104,7 +107,8 @@ void Attitude_Estimator::update(const Vector3 &accel_g, const Vector3 &gyro_rads
     }
 
     // Bias: integral of the rotation from measured to predicted gravity.
-    if (!reject_) {
+    const bool trusted = !reject_ && !gate_ms_;
+    if (trusted && !realign_ms_) {
         const Vector3 down = gravity_of(q_);
         const float weight = linear_norm_ < 0.2f ? 1.1f - 5.5f * linear_norm_ : 0.0f;
         const float gain = 0.02f * weight * dt_s;
@@ -147,7 +151,7 @@ void Attitude_Estimator::update(const Vector3 &accel_g, const Vector3 &gyro_rads
     float gravity[3] = {predicted.x, predicted.y, predicted.z};
     const bool usable = length > 1.0e-6f;
     const Vector3 unit = usable ? Vector3{measured.x / length, measured.y / length, measured.z / length} : predicted;
-    if (!reject_ && usable) {
+    if (trusted && usable) {
         correct(unit, gravity);
     }
     normalise(gravity, 3);
@@ -158,6 +162,7 @@ void Attitude_Estimator::update(const Vector3 &accel_g, const Vector3 &gyro_rads
 
     schedule_noise(measured, gyro_rads, aid_gravity != nullptr);
     average(accel_g);
+    weigh(rate, static_cast<uint32_t>(dt_s * 1000.0f + 0.5f), aid_gravity != nullptr);
     judge(unit, gravity, dt_s);
     if (!(fabsf(q_[0]) <= 1.01f) || !(covariance_[0] >= 0.0f && covariance_[0] < 100.0f)) {
         reset();
@@ -237,6 +242,10 @@ void Attitude_Estimator::schedule_noise(const Vector3 &measured, const Vector3 &
         noise_ = 1.0f;
         reject_ = false;
     }
+    if (realign_ms_ > 0) {
+        noise_ = 1.0f;
+        reject_ = false;
+    }
 }
 
 void Attitude_Estimator::average(const Vector3 &accel_g)
@@ -253,6 +262,62 @@ void Attitude_Estimator::average(const Vector3 &accel_g)
     linear_norm_ = norm({mean_accel_.x - down.x, mean_accel_.y - down.y, mean_accel_.z - down.z});
 }
 
+// Stock takes any force within 5 % of 1 g for gravity. A level turn at 17 degrees of bank or
+// 0.3 g along a line stays within that, and tilts its horizon. The direction tells more: while
+// the vehicle accelerates and the estimate is right, the force along estimated down stays 1 g
+// and the total grows. While it rests and the estimate is wrong, the total is 1 g and the part
+// along down is less.
+void Attitude_Estimator::weigh(const Vector3 &rate, uint32_t elapsed_ms, bool aided)
+{
+    constexpr float TILT = 0.065f;  // 3.7 degrees. Below it both look the same.
+    constexpr float EXCESS = 0.02f;
+    constexpr uint16_t GATE_HOLD_MS = 300;
+    accelerating_ = false;
+    const bool usable = status_ == Attitude_Status::VALID || status_ == Attitude_Status::COASTING;
+    if (stock_ || aided || !usable) {
+        gate_ms_ = wrong_ms_ = realign_ms_ = 0;
+        unsure_ = unsure_ && !aided;
+        still_ms_ = 0;
+        return;
+    }
+    const uint16_t step = static_cast<uint16_t>(elapsed_ms);
+    const auto drain = [step](uint16_t &left) { left = left > step ? static_cast<uint16_t>(left - step) : uint16_t{0}; };
+    const Vector3 down = gravity_of(q_);
+    const float scale = 1.0f / reference_g_, total = mean_norm_ * scale;
+    const float along = (mean_accel_.x * down.x + mean_accel_.y * down.y + mean_accel_.z * down.z) * scale;
+    const float side = sqrtf(fmaxf(total * total - along * along, 0.0f));
+    const float over = total - 1.0f, under = 1.0f - along;
+    const bool tilted = side > TILT * total, still = norm(rate) < 0.035f;
+
+    still_ms_ = still && !tilted ? still_ms_ + elapsed_ms : 0U;
+    if (still_ms_ >= STILL_MS && fabsf(mean_norm_ - 1.0f) < 0.05f) {
+        reference_g_ += 0.001f * (mean_norm_ - reference_g_);
+    }
+    if (unsure_) {
+        // Nothing but the accelerometer has shown a direction yet, so follow it until it reads 1 g.
+        gate_ms_ = 0;
+        accelerating_ = fabsf(over) > 0.5f * EXCESS;
+        if (!tilted) {
+            unsure_ms_ = accelerating_ ? uint16_t{0} : static_cast<uint16_t>(unsure_ms_ + step);
+            unsure_ = unsure_ms_ < 1000;
+            return;
+        }
+    }
+    accelerating_ = accelerating_ || over > 2.0f * fabsf(under);
+    wrong_ms_ = tilted && under > 3.0f * fabsf(over) + 0.0015f ? static_cast<uint16_t>(wrong_ms_ + step) : uint16_t{0};
+    if (wrong_ms_ >= WRONG_MS) {
+        wrong_ms_ = 0;
+        realign_ms_ = WRONG_MS;
+    }
+    drain(realign_ms_);
+    drain(gate_ms_);
+    if (realign_ms_) {
+        gate_ms_ = 0;
+    } else if (tilted || fabsf(over) > EXCESS) {
+        gate_ms_ = GATE_HOLD_MS;
+    }
+}
+
 void Attitude_Estimator::judge(const Vector3 &unit, const float gravity[3], float dt_s)
 {
     const uint32_t elapsed_ms = static_cast<uint32_t>(dt_s * 1000.0f + 0.5f);
@@ -264,24 +329,33 @@ void Attitude_Estimator::judge(const Vector3 &unit, const float gravity[3], floa
     const bool near_one_g = fabsf(mean_norm_ - 1.0f) < 0.05f;
 
     if (status_ == Attitude_Status::CONVERGING || status_ == Attitude_Status::LOST) {
-        const bool agrees = near_one_g && !reject_ && disagreement < 0.02f;
+        const bool steady = near_one_g && !reject_ && disagreement < 0.02f;
+        // 1 % of 1 g too much is 0.14 g to the side, which tilts the first horizon by 8 degrees.
+        const bool sure = stock_ || fabsf(mean_norm_ - reference_g_) < 0.01f;
+        unsure_ms_ = steady ? static_cast<uint16_t>(unsure_ms_ + elapsed_ms) : uint16_t{0};
+        const bool agrees = steady && (sure || unsure_ms_ >= UNSURE_MS);
         agree_ms_ = agrees ? static_cast<uint16_t>(agree_ms_ + elapsed_ms) : uint16_t{0};
         if (agree_ms_ >= CONVERGE_MS) {
-            status_ = Attitude_Status::VALID;
+            unsure_ = !sure;
+            unsure_ms_ = 0;
+            status_ = sure ? Attitude_Status::VALID : Attitude_Status::COASTING;
             agree_ms_ = contradict_ms_ = 0;
             coast_ms_ = 0;
         }
         return;
     }
-    coast_ms_ = reject_ ? coast_ms_ + elapsed_ms : 0U;
+    const bool coasting = reject_ || gate_ms_ || realign_ms_ || unsure_;
+    coast_ms_ = coasting ? coast_ms_ + elapsed_ms : 0U;
     const bool contradicts = near_one_g && disagreement > 0.35f;  // about 20 degrees
     contradict_ms_ = contradicts ? static_cast<uint16_t>(contradict_ms_ + elapsed_ms) : uint16_t{0};
-    if (coast_ms_ >= COAST_MAX_MS || contradict_ms_ >= CONTRADICT_MS) {
-        // Stock would need minutes to believe gravity again from here.
+    // A long turn is no reason to forget the horizon: gravity would be believed again in its
+    // wrong direction. Otherwise something is wrong, and stock would need minutes from here.
+    const bool tired = coast_ms_ >= COAST_MAX_MS && !accelerating_ && !unsure_;
+    if (!stock_ && (tired || contradict_ms_ >= CONTRADICT_MS)) {
         reacquire();
         status_ = Attitude_Status::LOST;
     } else {
-        status_ = reject_ ? Attitude_Status::COASTING : Attitude_Status::VALID;
+        status_ = coasting ? Attitude_Status::COASTING : Attitude_Status::VALID;
     }
 }
 

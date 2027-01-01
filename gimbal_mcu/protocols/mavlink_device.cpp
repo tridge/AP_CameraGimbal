@@ -142,7 +142,7 @@ void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], const Status &status)
     put_u32(out, status.fault_bits);
     out[4] = 26;                // MAV_TYPE_GIMBAL
     out[5] = 8;                 // MAV_AUTOPILOT_INVALID
-    out[7] = status.faulted ? 5 : 4;   // MAV_STATE_CRITICAL or ACTIVE
+    out[7] = status.faulted || status.horizon_degraded ? 5 : 4;  // MAV_STATE_CRITICAL or ACTIVE
     out[8] = 3;
 }
 

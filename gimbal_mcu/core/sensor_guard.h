@@ -60,6 +60,9 @@ public:
     // A hard knock can exceed 500 deg/s. The gyro loops must stop, but that is no fault yet.
     bool gyro_railed() const { return gyro_saturated_ >= ticks_from_ms(GYRO_RAIL_MS); }
 
+    // The controller calls yaw held, its count stands still, but the gyro says that it turns.
+    bool yaw_adrift() const { return drift_rad_ > 0.0872665f || drift_rad_ < -0.0872665f; }
+
     bool gyro_on_rail() const { return gyro_saturated_ != 0 && !gyro_railed(); }
 
     struct Motion {
@@ -98,6 +101,8 @@ private:
     uint16_t encoder_bad_[AXIS_COUNT]{}, encoder_jump_[AXIS_COUNT]{};
     Frozen frozen_[AXIS_COUNT]{};
     uint16_t no_gravity_ms_{}, roll_range_ms_{}, mismatch_ms_{}, settle_ms_{};
+    float drift_rad_{};
+    uint16_t drift_count_{};
     bool has_imu_{};
     bool has_count_[AXIS_COUNT]{};
 };

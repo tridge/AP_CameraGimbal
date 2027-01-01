@@ -98,6 +98,7 @@ void Stabiliser::restart()
 {
     imu_.reset();
     estimator_.reset();
+    estimator_.set_stock(config_.stock_heading);
     vehicle_.reset();
     guard_.configure(config_.tick_hz);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
@@ -216,7 +217,7 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
         return;
     }
     const bool first = tick_ == 0;
-    if (!first && (input.time_us <= last_us_ || input.time_us - last_us_ > 10000U)) {
+    if (!first && (input.time_us <= last_us_ || input.time_us - last_us_ > pause_max_us())) {
         faults_ |= sensor_fault_bit(Sensor_Fault::TIMING);
     }
     last_us_ = input.time_us;
@@ -261,6 +262,7 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
     output.state = state_;
     output.mount = mount_;
     output.attitude_status = estimator_.status();
+    output.attitude_degraded = estimator_.degraded();
     output.attitude = attitude_;
     output.target_rad[ROLL] = target_roll_;
     output.target_rad[PITCH] = target_pitch_;
@@ -616,7 +618,9 @@ void Stabiliser::centre_loops()
 
 void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
 {
-    const Vector3 wanted = camera_rates(trig, angle_[ROLL].output(), angle_[PITCH].output(), angle_[YAW].output());
+    // Its encoder may have failed while something held it. The gyro can still stop it.
+    const float yaw = guard_.yaw_adrift() ? 0.0f : angle_[YAW].output();
+    const Vector3 wanted = camera_rates(trig, angle_[ROLL].output(), angle_[PITCH].output(), yaw);
     float setpoint[AXIS_COUNT], measured[AXIS_COUNT];
     joint_rates(trig_, wanted, setpoint);
     roll_guarded_ = !joint_rates(trig_, imu_.gyro_rads(), measured);
@@ -758,17 +762,22 @@ void Stabiliser::estimate(const Stabiliser_Input &input)
 {
     const bool first = last_estimate_us_ == 0;
     const uint64_t elapsed_us = input.time_us - last_estimate_us_;
-    const float dt_s = first || elapsed_us > 10000U ? 0.0f : static_cast<float>(elapsed_us) * 1.0e-6f;
+    float dt_s = first || elapsed_us > pause_max_us() ? 0.0f : static_cast<float>(elapsed_us) * 1.0e-6f;
     last_estimate_us_ = input.time_us;
     aided_ = mount_ != Mount::UNKNOWN && vehicle_.fresh(input.time_us);
     if (!aided_ && heading_goal_) {
         heading_goal_ = false;  // keep the present heading on the gyro
         goal_yaw_ = target_yaw_;
     }
-    estimator_.update(imu_.accel_g(), imu_.gyro_rads(), dt_s, aided_ ? &vehicle_.gravity() : nullptr);
+    const bool current = config_.stock_heading || vehicle_.current(input.time_us);
+    for (float left = dt_s; left > 0.01f; left -= 0.01f) {  // a pause in flight
+        estimator_.update(imu_.accel_g(), imu_.gyro_rads(), 0.01f, nullptr);
+        dt_s -= 0.01f;
+    }
+    estimator_.update(imu_.accel_g(), imu_.gyro_rads(), dt_s, aided_ && current ? &vehicle_.gravity() : nullptr);
     level_accel_g_ = imu_.accel_g();
     vehicle_.project(trig_, mount_ == Mount::INVERTED);
-    vehicle_.update_yaw(aided_, estimator_.attitude().yaw_rad, dt_s);
+    vehicle_.update_yaw(aided_, current, estimator_.attitude().yaw_rad, dt_s);
     imu_.refresh_offset();
 }
 

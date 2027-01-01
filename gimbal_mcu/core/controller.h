@@ -43,6 +43,7 @@ public:
               const Pointing_Demand *pointing = nullptr);
     float demand_limit(uint8_t axis) const { return axis_[axis].monitor.demand_limit(); }
     // The axis monitor is trying the motor. Its own demand must then reach the drive unchanged.
+    bool pausing() const { return pause_left_us_ != 0; }  // drives are off after a late tick in flight
     bool testing(uint8_t axis) const { return axis_[axis].monitor.testing(); }
     uint64_t motion_expiry_us() const { return motion_expiry_us_; }
 
@@ -82,6 +83,8 @@ private:
     State state_{State::BOOT};
     Fault primary_fault_{Fault::NONE};
     Stop_Reason stop_reason_{Stop_Reason::NONE};
+    uint32_t lost_us_{};     // flight rule: time lost to pauses, drained slowly
+    uint32_t pause_left_us_{};  // flight rule: good time still needed before driving again
     uint8_t inside_axes_{};  // have been within their travel since arming
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};

@@ -55,6 +55,11 @@ inline Gimbal::Attitude aircraft_attitude(const Vehicle_Attitude &in)
 
 // Replaces the joint pose with the stabilised one. The pose is withheld until the
 // attitude and the mounting are known.
+constexpr uint8_t HEALTH_UNKNOWN = 0;
+constexpr uint8_t HEALTH_OK = 1;
+constexpr uint8_t HEALTH_DEGRADED = 2;
+constexpr uint8_t HEALTH_FAILED = 3;
+
 inline void add_pointing(const Pointing_Status &in, uint64_t pose_us, Status &out)
 {
     for (uint8_t i = 0; i < AXES; i++) {
@@ -64,6 +69,10 @@ inline void add_pointing(const Pointing_Status &in, uint64_t pose_us, Status &ou
     out.pose_us = pose_us;
     out.pose_valid = in.aligned;
     out.mounting = static_cast<Mounting>(in.mount);
+    out.horizon_degraded = in.horizon_degraded;
+    if (in.horizon_degraded && out.health == HEALTH_OK) {
+        out.health = HEALTH_DEGRADED;
+    }
     out.earth_axes = (1U << ROLL_AXIS) | (1U << PITCH_AXIS);
     out.motion_mode = in.yaw_mode == Yaw_Mode::LOCK ? 0 : 1;
 }
@@ -119,10 +128,6 @@ public:
 private:
     static constexpr uint64_t REFUSAL_US = 1000000;
     static constexpr uint8_t MODE_NONE = 255;
-    static constexpr uint8_t HEALTH_UNKNOWN = 0;
-    static constexpr uint8_t HEALTH_OK = 1;
-    static constexpr uint8_t HEALTH_DEGRADED = 2;
-    static constexpr uint8_t HEALTH_FAILED = 3;
 
     static Status basic(const Sample &sample, const Output &output, Mounting mounting);
 

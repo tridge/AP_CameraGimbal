@@ -29,8 +29,15 @@ SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", 
 # Control is a 4 kHz task that the 10 kHz motor tick interrupts. With up to 40 us in each motor tick
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
-REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start")
+REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start",
+          "estimator_cases", "pointing_cases", "status")
 REVIEW_PROGRAMS = {program.split()[0] for program in REVIEW}
+# Everything else in review/. A file in neither list fails the run.
+REVIEW_OTHERS = {"abi.cpp", "stock_random.py", "stock_signs.py", "timing.py",  # run below
+                 "build.sh", "rig.h", "own_plant.h",                          # used by the programs
+                 "arm.sh",                                                    # builds an image for timing.py by hand
+                 "mutate.py", "survivors.jsonl", "RESULTS.md"}                # mutation tool and its results
+STOCK_RANDOM = ("gentle", "fast", "steep", "aided")  # the other kinds meet deliberate differences
 # Declared plant range: joint acceleration per volt, rad/s^2 per V. SYNTHETIC, see sweep_stabiliser.cpp.
 DECLARED = {"pitch": (50, 400), "roll": (20, 200), "yaw": (20, 200)}
 ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|copysign|sqrt)f|mem(cpy|set|move)|__aeabi_(mem\w+|uldivmod|ul2f)|_ZNK?6Gimbal.*|axis_pid_\w+|sim_a8_\w+")
@@ -72,6 +79,16 @@ MUTATIONS = (
     ("small opposed demand ignored before proof", "monitor.cpp", "load < STARTUP_OPPOSED_DEMAND || (small && proven_)", "small", None, "reversed"),
     ("refused clear disturbs flight", "pointing.cpp", "    if (!controller_.clear_fault()) {", "    stabiliser_.clear_faults();\n    if (!controller_.clear_fault()) {", None, "defects clear"),
     ("heading lost in a knock", "stabiliser.cpp", "returning_ = !config_.stock_heading;", "returning_ = false;", None, "regressions knock-heading"),
+    ("heading aid trusts an old message", "vehicle_aid.cpp", "if (!current) {", "if (false) {", None, "pointing_cases"),
+    ("sideways force taken for gravity", "estimator.cpp", "} else if (tilted || fabsf(over) > EXCESS) {", "} else if (false) {", None, "estimator_cases"),
+    ("long turn forgets the horizon", "estimator.cpp", "coast_ms_ >= COAST_MAX_MS && !accelerating_ && !unsure_", "coast_ms_ >= COAST_MAX_MS", None, "estimator_cases"),
+    ("start-up in acceleration is sure", "estimator.cpp", "const bool sure = stock_ ||", "const bool sure = true ||", None, "estimator_cases"),
+    ("never sure on a scaled accelerometer", "estimator.cpp", "if (still_ms_ >= STILL_MS &&", "if (false &&", None, "estimator_cases"),
+    ("any pause in flight is fatal", "controller.cpp", "profile_.timing == Timing_Rule::BENCH || elapsed_us", "true || elapsed_us", None, "pointing_cases"),
+    ("bench allows a pause", "controller.cpp", "profile_.timing == Timing_Rule::BENCH || elapsed_us", "elapsed_us", None, "pointing_cases"),
+    ("pauses never add up", "controller.cpp", "if (lost_us_ > FLIGHT_LOST_MAX_US) {", "if (false) {", None, "pointing_cases"),
+    ("drives on right after a pause", "controller.cpp", "pause_left_us_ = FLIGHT_GOOD_US;", "pause_left_us_ = 0;", None, "pointing_cases"),
+    ("free yaw with a dead encoder turns on", "stabiliser.cpp", "guard_.yaw_adrift() ? 0.0f", "false ? 0.0f", None, "regressions held-yaw-encoder"),
     ("heading counts turns", "stabiliser.cpp", "goal_heading_ = wrap_turns(goal.yaw_rad)", "goal_heading_ = goal.yaw_rad + 20.0f", None, "defects turns"),
 )
 
@@ -117,6 +134,10 @@ def stabiliser(evidence):
     def review(program):
         name, *options = program.split()
         return evidence.run([link_review(name, MCU, out / f"review-{name}"), *options], check=False)
+
+    found = {path.name for path in (MCU / "review").iterdir() if path.is_file()}
+    left_out = sorted(found - REVIEW_OTHERS - {f"{name}.cpp" for name in REVIEW_PROGRAMS})
+    evidence.check("STAB-REVIEW", "every review program is run", not left_out, [], left_out)
 
     shared = ["-O2", "-fPIC", "-shared"]
     reviews = {program: workers.submit(review, program) for program in REVIEW}
@@ -220,6 +241,18 @@ def stabiliser(evidence):
         evidence.check("STAB-STOCK", f"{scenario} {result['mount']}, {result['ticks']} ticks{stored}", result["pass"],
                        observed={k: result[k] for k in ("worst", "over_tolerance", "state_mismatches", "twin_state_ticks", "first_over")}
                        if not result["pass"] else True)
+    abi = out / "review-abi.so"
+    evidence.run(["sh", MCU / "review/build.sh", MCU / "review/abi.cpp", abi, "-fPIC", "-shared", MCU / "drivers/commutation.cpp"])
+    signs = evidence.run([REPLAY_PYTHON, "-B", MCU / "review/stock_signs.py", abi], check=False)
+    evidence.check("STAB-STOCK", "commutation equals stock", signs.returncode == 0 and " vectors, 0 differ" in signs.stdout, 0, signs.returncode)
+    randoms = {kind: workers.submit(evidence.run, [REPLAY_PYTHON, "-B", MCU / "review/stock_random.py", abi, kind, "1", "15"], check=False)
+               for kind in STOCK_RANDOM}
+    for kind, job in randoms.items():
+        done = job.result()
+        seen = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 else {"stopped": "crashed", "worst": {}}
+        worst = {key: seen["worst"].get(key, [99])[0] for key in ("att_deg", "q_less_int", "int_law", "target_deg")}
+        evidence.check("STAB-STOCK", f"random {kind} flight", seen["stopped"] is None and worst["att_deg"] < 0.02 and
+                       worst["q_less_int"] < 0.05 and worst["int_law"] < 1e-5 and worst["target_deg"] < 0.005, "as stock", worst)
     results = [job.result() for job in compared.values()]
     worst = {key: max(r["worst"][key][0] for r in results) for key in results[0]["worst"]}
     seen = sorted({int(s) for r in results for s in r["stock_states"]})

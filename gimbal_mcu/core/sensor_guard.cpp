@@ -104,6 +104,13 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
         faults |= sensor_fault_bit(Sensor_Fault::ENCODER_RANGE);
     }
 
+    if (m.yaw_held && (m.held_axes & axis_bit(YAW)) && m.count[YAW] == drift_count_) {
+        drift_rad_ += m.joint_rads[YAW] * 0.001f;
+    } else {
+        drift_rad_ = 0.0f;
+        drift_count_ = m.count[YAW];
+    }
+
     bool mismatch = false;
     if (m.aided && fabsf(gravity - 1.0f) < 0.05f) {
         const float scale = 1.0f / gravity;
