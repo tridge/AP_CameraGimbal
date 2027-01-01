@@ -14,7 +14,8 @@ def build(name, sources, algorithm, flags, mcu=MCU, out=OUT, quiet=False):
     """Returns the target, or None when quiet and the source does not compile."""
     work = Path(out) / f"{name}-{algorithm}"
     work.mkdir(parents=True, exist_ok=True)
-    files = [mcu / "core" / f"{unit}.cpp" for unit in ("controller", "profile", "trajectory", algorithm)]
+    files = [path for path in sorted((mcu / "core").glob("*.cpp"))
+             if path.stem == algorithm or not path.stem.startswith(("pid_", "servo_"))]
     files += [mcu / "boards" / BOARD[algorithm] / "profile.cpp", mcu / "hal/actuator_group.cpp", *map(Path, sources)]
     if algorithm == "pid_min":
         files.append(mcu / "axis_pid.c")
