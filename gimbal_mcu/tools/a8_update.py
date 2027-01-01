@@ -44,6 +44,7 @@ PRODUCT_CODE = 0x73             # A8 mini, top byte of every version word
 CAPTURE_SIZE = 0x80000
 
 LOADER_VERSION = 0x73000201     # the only factory loader that has been studied
+NO_UNIT_ID = b"7302231970"      # the loader reports this text on every unit
 CMD_VERSION, CMD_BUILD = proto.CMD_VERSION, 0xB0
 
 # The identity block the replacement image must contain once. All numbers are little-endian:
@@ -277,7 +278,7 @@ class Info:
     build: tuple = ()
 
     def describe(self):
-        unit = f", unit ...{self.unit_id[-4:]}" if self.unit_id else ""
+        unit = f", unit ...{self.unit_id[-4:]}" if self.unit_id else ", unit unknown"
         name = "factory loader" if self.mode == "loader" else self.mode
         return f"A8 mini, {name} {self.version}{unit}"
 
@@ -361,7 +362,8 @@ class Link:
             return Info("unknown", f"its factory loader is {version_text(loader)}, and only "
                         f"{version_text(LOADER_VERSION)} has been tested")
         unit = reply[8:20].rstrip(b"\0")
-        unit = unit.decode("ascii") if re.fullmatch(rb"[0-9A-Za-z]{4,12}", unit) else ""
+        known = re.fullmatch(rb"[0-9A-Za-z]{4,12}", unit) and unit != NO_UNIT_ID
+        unit = unit.decode("ascii") if known else ""
         if not application:
             return Info("loader", version_text(loader), unit)
         build = self.ask(proto.build_frame(CMD_BUILD), CMD_BUILD,

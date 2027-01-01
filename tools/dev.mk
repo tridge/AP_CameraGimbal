@@ -743,3 +743,9 @@ GIMBAL_MCU_PYTHON ?= python3
 .PHONY: gimbal-mcu-sd-test
 gimbal-mcu-sd-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/sd_gate.py
+
+# A8 USB install tool, against the original loader and stock applications in Unicorn 2.
+# Exits nonzero while anything in gimbal_mcu/tests/updater_gate.py was not run.
+.PHONY: gimbal-mcu-updater-test
+gimbal-mcu-updater-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py
