@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "spec": "gimbal-mcu.md",
+  "scope": "offline_only",
+  "first_goal": 3,
+  "artifact_root": "build/gimbal_mcu",
+  "existing_baseline": "make -f tools/dev.mk gimbal-mcu-test",
+  "shared_paths_for_planned_tasks": [
+    "tools/dev.mk",
+    "gimbal_mcu/tests/",
+    "gimbal_mcu/README.md"
+  ],
+  "tasks": [
+    {
+      "id": 0,
+      "name": "baseline",
+      "depends_on": [],
+      "paths": [],
+      "target_status": "existing",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-test"
+      ],
+      "acceptance": [
+        "Six current host tests pass",
+        "Record source fingerprint, tools and test log"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "core",
+      "depends_on": [
+        0
+      ],
+      "paths": [
+        "gimbal_mcu/core/",
+        "gimbal_mcu/hal/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-core-test"
+      ],
+      "acceptance": [
+        "Test explicit arm and clear, lease expiry, fault priority and reset",
+        "Invalid time or sample inhibits all axes in the same tick",
+        "Identical input replays identically on one build",
+        "Run strict GNU C++17 host tests with sanitizers and link the C11 PID through a C ABI",
+        "Verify section 2 unit conventions, signed SIYI counts, angular rate integration and time conversion"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "profiles",
+      "depends_on": [
+        1
+      ],
+      "paths": [
+        "gimbal_mcu/boards/",
+        "gimbal_mcu/core/",
+        "gimbal_mcu/hal/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-profiles-test"
+      ],
+      "acceptance": [
+        "Exercise sim_a8 with pid_min and sim_two_axis with servo_min",
+        "Reject mismatched input, drive, absent axis and incompatible gains",
+        "Check included and excluded code in maps",
+        "Pass synthetic budget at equality and reject one-byte and one-microsecond overruns"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "closed-loop",
+      "depends_on": [
+        2
+      ],
+      "paths": [
+        "gimbal_mcu/simulation.py",
+        "gimbal_mcu/sim/",
+        "gimbal_mcu/protocols/",
+        "gimbal_mcu/test_simulation.py"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-closed-loop-test"
+      ],
+      "acceptance": [
+        "Drive Gimbal::Controller::step through A8 command fixtures in both orientations",
+        "Verify measured pose, rate release, recenter and dropped stops",
+        "Verify fault, disarm and explicit recovery from stale input",
+        "Persist and replay the first failing tick of a deliberate negative test"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "tune",
+      "depends_on": [
+        3
+      ],
+      "paths": [
+        "gimbal_mcu/simulation.py",
+        "gimbal_mcu/sim/",
+        "gimbal_mcu/test_simulation.py"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-tune-test"
+      ],
+      "acceptance": [
+        "Report all three axes and held-out loads against baseline",
+        "Reject invalid gains, unsupported drives, non-finite trials and regressions",
+        "Repeat deterministic trials without changing stored configuration"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "integration",
+      "depends_on": [
+        3
+      ],
+      "paths": [
+        "gimbal_mcu/protocols/",
+        "sitl/",
+        "camera_app/tests/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-integration-test"
+      ],
+      "acceptance": [
+        "Exercise actual Linux service with replacement controller selected and proven",
+        "Run original SITL and MCU UART regressions separately",
+        "Verify added MAVLink and MT11 compatibility cases in section 5",
+        "Fail if replacement tests use the stock simulator"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "renode",
+      "depends_on": [
+        2
+      ],
+      "paths": [
+        "gimbal_mcu/boards/siyi_a8_diag/",
+        "gimbal_mcu/hal/",
+        "gimbal_mcu/sim/renode/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-renode-test"
+      ],
+      "acceptance": [
+        "Produce a diagnostic ELF and memory report for declared regions",
+        "Run reset, timer, fault and UART fixtures in Renode with stub inventory",
+        "Prove actuator writes are absent and outputs remain inhibited",
+        "Leave physical timing and stack qualification explicitly unverified"
+      ]
+    }
+  ],
+  "firmware": {
+    "language": "GNU C++17",
+    "flags": [
+      "-std=gnu++17",
+      "-fno-exceptions",
+      "-fno-rtti"
+    ],
+    "style": "https://ardupilot.org/dev/docs/style-guide.html",
+    "baseline": "C11 axis_pid.c with C linkage",
+    "unit_suffixes": {
+      "angle": "_rad",
+      "angular_velocity": "_rads",
+      "angular_acceleration": "_radss",
+      "clock": "_us",
+      "interval_seconds": "_s",
+      "project_torque": "_nm"
+    }
+  }
+}

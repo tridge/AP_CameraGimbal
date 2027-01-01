@@ -684,3 +684,12 @@ c13-ssh: c13-toolchain-check
 build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 	@mkdir -p $(@D)
 	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
+
+# Standalone, host-only controller tests. Never linked into a camera release.
+.PHONY: gimbal-mcu-test
+gimbal-mcu-test: build/gimbal_mcu/axis_pid.so
+	python3 -B -m unittest -v gimbal_mcu.test_simulation
+
+build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
+	@mkdir -p $(@D)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@

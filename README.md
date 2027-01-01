@@ -42,6 +42,8 @@ Key features of the firmware:
 - `camera_app/` contains the camera service, reusable protocol and media code,
   backend interface, tests and detailed configuration documentation.
 - `camera_app/src/backends/` contains the camera-specific MT11, A8, ZR10, Z1-Mini and Raspberry Pi backends.
+- [`gimbal_mcu/`](gimbal_mcu/README.md) contains an experimental C11 axis controller and A8 mechanical simulation with offline PID tuning.
+  See the [portable controller spec](docs/gimbal-mcu.md) and [machine-readable build plan](docs/gimbal-mcu-plan.json).
 - `web/` contains the shared administration and live-view service.
 - `packaging/` and `tools/` contain camera-specific installation and package
   builders.
