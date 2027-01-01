@@ -400,6 +400,24 @@ void Stabiliser::slew_angles(Yaw_Mode mode)
     target_yaw_ = clamp(target_yaw_, YAW_MAX_RAD);
 }
 
+void Stabiliser::hold()
+{
+    stop();
+    if (state_ != Stabiliser_State::STABILISE) {
+        return;
+    }
+    if (limited_axes_ & axis_bit(ROLL)) {
+        target_roll_ = reachable(ROLL, target_roll_, attitude_.roll_rad);
+    }
+    if (limited_axes_ & axis_bit(PITCH)) {
+        target_pitch_ = within(reachable(PITCH, target_pitch_, attitude_.pitch_rad), PITCH_MIN_RAD, PITCH_MAX_RAD);
+    }
+    if (limited_axes_ & axis_bit(YAW)) {
+        target_yaw_ = reachable(YAW, target_yaw_, yaw_feedback_);
+        returning_ = false;
+    }
+}
+
 // The turn that puts the camera on goal_heading_, as a target in the frame of target_yaw_.
 float Stabiliser::heading_goal() const
 {

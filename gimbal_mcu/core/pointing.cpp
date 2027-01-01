@@ -39,8 +39,11 @@ bool Pointing::init(const Profile &profile, const Gain_Set &gains, Stabiliser_Co
 
 bool Pointing::clear_fault()
 {
+    if (!controller_.clear_fault()) {
+        return false;  // and a gimbal in flight is not disturbed
+    }
     stabiliser_.clear_faults();
-    return controller_.clear_fault();
+    return true;
 }
 
 Command_Result Pointing::frame_result(const Command &command) const
@@ -72,11 +75,8 @@ void Pointing::apply(const Command &command)
     if (yaw) {
         input_.yaw_mode = lock && command.mode != Mode::RECENTER ? Yaw_Mode::LOCK : Yaw_Mode::FOLLOW;
     }
-    moving_ = command.mode != Mode::HOLD;
     if (command.mode != Mode::RATE) {
-        for (float &rate : input_.rate_rads) {
-            rate = 0.0f;
-        }
+        end_rates();
     }
     switch (command.mode) {
     case Mode::ANGLE:
@@ -106,8 +106,20 @@ void Pointing::apply(const Command &command)
         break;
     case Mode::HOLD:
     case Mode::KEEP_ALIVE:
-        stabiliser_.stop();
+        // A repeated stop keeps the pose of the first one, also if the joint limits have
+        // since carried the camera away from it.
+        if (moving_) {
+            stabiliser_.hold();
+        }
         break;
+    }
+    moving_ = command.mode != Mode::HOLD;
+}
+
+void Pointing::end_rates()
+{
+    for (float &rate : input_.rate_rads) {
+        rate = 0.0f;
     }
 }
 
@@ -146,8 +158,8 @@ void Pointing::supervise(uint64_t now_us, Output &output)
         demand.setpoint_rad[i] = sample.angle_rad[i] + demand.error_rad[i];
         demand.voltage_v[i] = q_voltage(i, stabilised_.q_v[i]);
     }
-    const Command *command = has_pending_ ? &pending_ : nullptr;
-    has_pending_ = false;
+    const Command *command = has_stop_ ? &stop_ : has_pending_ ? &pending_ : nullptr;
+    (has_stop_ ? has_stop_ : has_pending_) = false;
     demand.frame_result = command ? frame_result(*command) : Command_Result::NONE;
     controller_.step(now_us, sample, command, output, &demand);
     if (output.command_result == Command_Result::ACCEPTED) {
@@ -156,10 +168,11 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     const bool active = output.state == State::ACTIVE;
     if (moving_ && (!active || now_us >= controller_.motion_expiry_us())) {
         moving_ = false;
-        for (float &rate : input_.rate_rads) {
-            rate = 0.0f;
-        }
-        stabiliser_.stop();
+        end_rates();
+        stabiliser_.hold();
+    }
+    if (stabilised_.state == Stabiliser_State::CENTRE) {
+        end_rates();  // the attitude was lost, which cancels the motion
     }
     if (!active) {
         input_.yaw_mode = Yaw_Mode::FOLLOW;
@@ -194,6 +207,22 @@ void Pointing::report(const Output &output)
     status_.sensor_faults = stabilised_.faults;
 }
 
+// The controller takes one command each millisecond. The owner's stop has a place of its own
+// and goes first. Another sender's stop is not replaced by what follows it either.
+void Pointing::queue(const Command &command)
+{
+    if (command.mode == Mode::HOLD && command.source == held_.lease_source) {
+        stop_ = command;
+        has_stop_ = true;
+        if (has_pending_ && pending_.source == command.source) {
+            has_pending_ = false;  // the stop is newer
+        }
+    } else if (!has_pending_ || pending_.mode != Mode::HOLD || command.mode == Mode::HOLD) {
+        pending_ = command;
+        has_pending_ = true;
+    }
+}
+
 void Pointing::step(const Pointing_Input &input, const Command *command, Output &output)
 {
     input_.time_us = input.time_us;
@@ -209,10 +238,8 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     }
     drive_fault_axes_ |= input.drive_fault_axes;
     uncalibrated_axes_ |= static_cast<uint8_t>(ALL_AXES & ~input.calibrated_axes);
-    // A waiting stop is not replaced by what follows it, which may be refused.
-    if (command && !(has_pending_ && pending_.mode == Mode::HOLD)) {
-        pending_ = *command;
-        has_pending_ = true;
+    if (command) {
+        queue(*command);
     }
     held_.command_result = Command_Result::NONE;
     // Half a millisecond from the estimator, to spread the work over the ticks.
