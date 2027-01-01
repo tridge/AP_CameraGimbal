@@ -687,12 +687,20 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 
 # Standalone, host-only controller tests. Never linked into a camera release.
 .PHONY: gimbal-mcu-test
-gimbal-mcu-test: build/gimbal_mcu/axis_pid.so
+gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m unittest -v gimbal_mcu.test_simulation
 
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
+
+GIMBAL_SIM_SOURCES := $(addprefix gimbal_mcu/,core/controller.cpp core/profile.cpp core/trajectory.cpp \
+	core/pid_min.cpp boards/sim_a8/profile.cpp sim/controller_abi.cpp)
+build/gimbal_mcu/controller_sim_a8.so: $(GIMBAL_SIM_SOURCES) gimbal_mcu/axis_pid.c $(wildcard gimbal_mcu/*.h gimbal_mcu/core/*.h gimbal_mcu/boards/sim_a8/*.h)
+	@mkdir -p $(@D)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c gimbal_mcu/axis_pid.c -o $(@D)/axis_pid.o
+	$(CXX) -std=gnu++17 -fno-exceptions -fno-rtti -fno-math-errno -DGIMBAL_ALGORITHM_PID_MIN -O2 -Wall -Wextra -Werror \
+		-fPIC -shared $(GIMBAL_SIM_SOURCES) $(@D)/axis_pid.o -lm -o $@
 
 # Each target writes build/gimbal_mcu/<run_id>/<task>/report.json. Set GIMBAL_RUN_ID to choose the run.
 .PHONY: gimbal-mcu-core-test gimbal-mcu-profiles-test gimbal-mcu-closed-loop-test
@@ -701,3 +709,6 @@ gimbal-mcu-core-test:
 
 gimbal-mcu-profiles-test:
 	python3 -B -m gimbal_mcu.tests.run_task profiles
+
+gimbal-mcu-closed-loop-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
+	python3 -B -m gimbal_mcu.tests.run_task closed-loop

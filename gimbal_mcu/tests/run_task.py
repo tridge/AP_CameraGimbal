@@ -1,5 +1,7 @@
-"""Build, test and record evidence for one plan task: core or profiles."""
+"""Build, test and record evidence for one plan task."""
 import json
+import os
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -7,7 +9,7 @@ import unittest
 
 from gimbal_mcu.boards.check_resources import ResourceError, assess, memory_use, worst_stack
 from gimbal_mcu.tests import build, test_evidence
-from gimbal_mcu.tests.evidence import ROOT, run_task
+from gimbal_mcu.tests.evidence import ROOT, Blocked, run_task
 
 MCU = ROOT / "gimbal_mcu"
 SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1"}}
@@ -174,7 +176,41 @@ def profiles(evidence):
     evidence.check("PROFILE-NEGATIVE", "image outside the board's memory is refused", refused)
 
 
+def closed_loop(evidence):
+    evidence.report.update(profile="sim_a8 (synthetic)", algorithm="pid_min version 1", seed=[17, 18, 19])
+    if not (ROOT / "build/gimbal_mcu/axis_pid.so").is_file():
+        raise Blocked("build/gimbal_mcu/axis_pid.so is missing, run the make target")
+    for mode in build.HOST_MODES:
+        library = build.host_program(evidence, "controller", [MCU / "sim/controller_abi.cpp"], "pid_min", mode, shared=True)
+        artifacts = evidence.directory / mode
+        artifacts.mkdir(exist_ok=True)
+        env = {**os.environ, "GIMBAL_CONTROLLER_LIB": str(library), "GIMBAL_EVIDENCE_DIR": str(artifacts)}
+        if mode == "sanitized":
+            # Python itself is not instrumented, so load the runtime first and ignore its leaks.
+            runtime = evidence.run([evidence.tool("gcc"), "-print-file-name=libasan.so"]).stdout.strip()
+            if not Path(runtime).is_file():
+                raise Blocked("the address sanitizer runtime is missing")
+            env.update(LD_PRELOAD=runtime, ASAN_OPTIONS="detect_leaks=0")
+        done = evidence.run([sys.executable, "-B", "-m", "gimbal_mcu.tests.test_closed_loop"], check=False, env=env)
+        evidence.collect(done.stdout, mode)
+        evidence.check("LOOP-BUILD", f"{mode} exit status", done.returncode == 0, 0, done.returncode,
+                       artifacts=sorted(artifacts.iterdir()))
+        ran = re.search(r"^Ran (\d+) tests?", done.stderr, re.M)
+        evidence.check("LOOP-BUILD", f"{mode} tests ran without skips", bool(ran) and int(ran[1]) > 0
+                       and "skipped" not in done.stderr, "more than 0", ran and int(ran[1]))
+    traces = [[json.loads(line)["observed"] for line in
+               (evidence.directory / mode / "stale-input-1.ndjson").read_text().splitlines()[1:]]
+              for mode in build.HOST_MODES]
+    same = [all(a[key] == b[key] for key in ("enabled_axes", "state", "fault_bits", "command_result", "stop_reason"))
+            for a, b in zip(*traces)]
+    evidence.check("LOOP-REPLAY", "sanitized and optimised builds decide alike",
+                   bool(same) and all(same) and len(traces[0]) == len(traces[1]))
+
+
 TASKS = {
+    "closed-loop": (closed_loop, ("LOOP-POSE", "LOOP-LIMIT", "LOOP-RATE", "LOOP-DROPPED-STOP", "LOOP-RECENTER",
+                                  "LOOP-FAULT", "LOOP-DISARM", "LOOP-REPLAY", "LOOP-NEGATIVE", "LOOP-PLANT",
+                                  "LOOP-SENSOR", "LOOP-BUILD")),
     "core": (core, ("CORE-UNITS", "CORE-ARM", "CORE-SAMPLE", "CORE-TIME", "CORE-FAULT", "CORE-LEASE", "CORE-COMMAND",
                     "CORE-PID", "CORE-TRAJECTORY", "CORE-UPDATE", "CORE-REPLAY", "CORE-DRIVE", "CORE-BUILD",
                     "CORE-PORTABLE", "CORE-NEGATIVE", "CORE-EVIDENCE")),
