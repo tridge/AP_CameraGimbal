@@ -5,6 +5,7 @@ ADC, UART DMA, GPIO and reset are modelled here from the recovered facts. Time a
 with waiting, transfers and instruction counts, so it is not cycle accurate. A pass says
 what the code does, never how the board or a motor responds.
 """
+import os
 import random
 import struct
 import subprocess
@@ -14,8 +15,10 @@ from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WR
                      UC_MODE_THUMB, Uc, UcError)
 from unicorn.arm_const import *
 
-ARM = "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-"
+ARM = os.environ.get("A8_ARM", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-")
 FLASH, APP, STATE, READY = 0x08000000, 0x08003800, 0x0807F800, 0x55AA55AA
+MARKS = 0x0807D000  # the guard's own page, the last of the application window
+RESET_FLAGS = 0x40021024
 FF = 0xFFFFFFFF
 LOADER_LOOP = 0x08002820
 RETURN = 0x10000000  # stands in for EXC_RETURN
@@ -27,7 +30,7 @@ PHASES = [(0x40000838, "B", 7), (0x4000083C, "B", 8), (0x40000840, "B", 9),
 COMPARES = [p[0] for p in PHASES]
 CALIBRATION_RANGE = range(0x0807D800, 0x0807F800)
 TICK, SPI, PENDSV, HARDFAULT = 15, 30, 14, 3
-PRIORITY = {TICK: 0, SPI: 1, PENDSV: 3}
+PRIORITY = {TICK: 0x00, SPI: 0x40, PENDSV: 0xC0}
 REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_LR,
         UC_ARM_REG_PC)
 FLOATS = [getattr(__import__("unicorn.arm_const", fromlist=["x"]), f"UC_ARM_REG_S{i}") for i in range(32)]
@@ -61,13 +64,14 @@ def calibration(heater=20.0):
     return bytes(page)
 
 
-def flash_image(app, loader=None, marks=(), ready=READY, records=None):
+def flash_image(app, loader=None, marks=(), ready=READY, records=None, extra=()):
     image = bytearray(b"\xff" * 0x80000)
     if loader:
         image[:0x3800] = loader
     image[0x3800:0x3800 + len(app)] = app
     image[0x7D800:0x7F800] = records if records is not None else calibration()
-    struct.pack_into(f"<{1 + len(marks)}I", image, 0x7F800, ready, *marks)
+    struct.pack_into(f"<I{len(extra)}I", image, 0x7F800, ready, *extra)
+    struct.pack_into(f"<{len(marks)}I", image, 0x7D000, *marks)
     return image
 
 
@@ -82,6 +86,9 @@ class Machine:
         self.flash_log = []      # "program" or "erase", one per operation
         self.cut = None          # (operation index, "before" | "torn" | "after")
         self.flash_refuses = False
+        self.flash_busy = False
+        self.transmit_hang = False
+        self.flags = 0
         self.crystal = True
         self.spi_hang = False
         self.imu = {0x75: 0x3D}
@@ -111,6 +118,13 @@ class Machine:
     def state_words(self):
         return struct.unpack("<512I", self.flash[0x7F800:])
 
+    def marks(self):
+        """The guard's page without its unused tail."""
+        page = list(struct.unpack("<512I", self.uc.mem_read(MARKS, 2048)))
+        while page and page[-1] == FF:
+            page.pop()
+        return page
+
     def at(self, name, action):
         """Run action(machine) whenever the named function is entered."""
         address = name if isinstance(name, int) else self.names[name]
@@ -124,6 +138,10 @@ class Machine:
         if self.uc:
             self.flash = bytes(self.uc.mem_read(FLASH, 0x80000))
             self.ram = bytes(self.uc.mem_read(0x20000000, 0x24000))
+        # Cause bits pile up until someone clears them. Power loss starts afresh.
+        cause = None if power_loss else getattr(self, "reset_cause", None)
+        flags = 0x0C000000 if cause is None else self.flags | {"software": 1 << 28}.get(cause, 1 << 29)
+        self.flags = flags
         if power_loss:
             self.ram = self.random.randbytes(0x24000)
         u = self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
@@ -141,6 +159,7 @@ class Machine:
             self.w32(port, 0x44444444)
             self.w32(port + 4, 0x44444444)
         self.w32(0x40021000, 0x83)
+        self.w32(RESET_FLAGS, flags)
         self.w32(0xE000EF34, 0xC0000000)
         u.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         u.reg_write(UC_ARM_REG_PRIMASK, 0)
@@ -208,8 +227,8 @@ class Machine:
         old = self.r32(a & ~3)
         if size != 4 or a & 3 or not self.r32(0x40022010) & 1 or self.unlocked < 2:
             self.violations.append(("bad flash store", hex(a), hex(u.reg_read(UC_ARM_REG_PC))))
-        if not STATE <= a < STATE + 0x800:
-            self.violations.append(("flash store outside state page", hex(a)))
+        if not STATE <= a < STATE + 0x800 and not MARKS <= a < MARKS + 0x800:
+            self.violations.append(("flash store outside the two guard pages", hex(a)))
         if old != FF and value != 0:
             self.violations.append(("programmed twice", hex(a), hex(old), hex(value)))
         mode = self._operation("program")
@@ -229,11 +248,11 @@ class Machine:
 
     def _erase(self):
         page = self.r32(0x40022014) & ~0x7FF
-        if page != STATE or self.unlocked < 2:
-            self.violations.append(("erase outside state page", hex(page)))
+        if page not in (STATE, MARKS) or self.unlocked < 2:
+            self.violations.append(("erase outside the two guard pages", hex(page)))
             return
         self.time += 20000
-        mode = self._operation("erase")
+        mode = self._operation("erase-ready" if page == STATE else "erase-marks")
         if mode != "before" and not self.flash_refuses:
             new = b"\xff" * 2048
             if mode == "torn":
@@ -263,10 +282,11 @@ class Machine:
         elif a == 0x40021004:
             x = self.r32(a)
             self.w32(a, x & ~0xC | (x & 3) << 2)
-        elif a == 0x40021024:
-            self.w32(a, self.r32(a) | 2)  # low-speed oscillator ready
+        elif a == RESET_FLAGS:
+            self.w32(a, self.flags | 2)  # low-speed oscillator ready
         elif a == 0x4002200C:
-            self.w32(a, 0)
+            self.w32(a, int(self.flash_busy))
+            self.time += 1.2 if self.flash_busy else 0  # ten cycles a poll at 8 MHz
         elif a == 0x40003808:
             self.w32(a, 3)
         elif a == 0x4000380C:
@@ -301,6 +321,9 @@ class Machine:
                 self.watchdog_limit = self.r32(0x40003008) * (4 << self.r32(0x40003004)) / 40e3 \
                     if self.r32(0x40003008) else self.watchdog_limit
                 self.watchdog_at = self.time + self.watchdog_limit * 1e6
+        elif a == RESET_FLAGS:
+            self.flags = 0 if value & 1 << 24 else self.flags
+            self.w32(a, self.flags | value & 0x01000001)
         elif a == 0x40022004:
             self.unlocked += value == (0x45670123, 0xCDEF89AB)[min(self.unlocked, 1)]
         elif a == 0x40022010 and value & 0x42 == 0x42:
@@ -313,6 +336,8 @@ class Machine:
             self.events = [e for e in self.events if e[2] != "spi"]
         elif a in (0x4002001C, 0x40020008) and value & 1:
             port = 3 if a == 0x4002001C else 5
+            if self.transmit_hang:
+                return
             count = self.r32(a + 4)
             self.transmitted[port] += bytes(u.mem_read(self.r32(a + 12), count))
             self.w32(a + 4, 0)
@@ -426,6 +451,7 @@ class Machine:
         if self.uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
             return False
         level = min((PRIORITY.get(s[0], -1) for s in self.stack), default=256)
+        level = min(level, self.uc.reg_read(UC_ARM_REG_BASEPRI) or 256)
         ready = min(self.pending, key=PRIORITY.get, default=None)
         if ready is None or PRIORITY[ready] >= level:
             return False
@@ -522,6 +548,9 @@ class Machine:
         self.reset(power_loss)
         if loader:
             return self.run_loader()
+        if self.flags & 1 << 29:  # what loader 0.2.1 does after a watchdog reset
+            self.flags = 0
+            self.w32(RESET_FLAGS, 0)
         if self.r32(STATE) != READY:
             return "loader"
         self.handoff()

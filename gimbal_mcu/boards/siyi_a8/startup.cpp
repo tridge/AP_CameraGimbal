@@ -59,6 +59,14 @@ void watchdog_start()
     reg32(IWDG_KEY) = 0xCCCC;
 }
 
+// About 0.1 s, 66 to 132 ms if the oscillator runs at 60 to 30 kHz. The loop feeds every 20 ms.
+void watchdog_tighten()
+{
+    reg32(IWDG_KEY) = 0x5555;
+    reg32(IWDG_RELOAD) = 62;
+    reg32(IWDG_KEY) = 0xAAAA;
+}
+
 void watchdog_feed()
 {
     reg32(IWDG_KEY) = 0xAAAA;
@@ -156,6 +164,7 @@ void fault_finish(uint32_t *frame, uint32_t exc_return, uint32_t cause)
     }
     fault.check = check;
     retained.fault_count = retained.fault_count + 1;
+    retained.ending = ENDED_BY_FAULT;
     // Compares take effect at the next carrier update, 33 us at most [pwm_frequency].
     for (uint32_t i = 0; i < 3000; i++) {
         __asm volatile("nop");

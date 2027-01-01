@@ -77,6 +77,7 @@ namespace {
 
 enum class Stage : uint8_t { RELEASED, ACTIVE, TRIPPED };
 volatile Stage stage;
+volatile uint32_t off_calls;
 uint32_t current_ticks;
 
 struct Compares {
@@ -179,6 +180,7 @@ void connect_pins()
 // [shutdown_original]. The drivers stay awake and the motors brake.
 void motor_off()
 {
+    off_calls = off_calls + 1;
     motor_write_compares(ALL_OFF);
     if (stage == Stage::ACTIVE) {
         stage = Stage::TRIPPED;
@@ -194,8 +196,14 @@ void motor_init()
 {
     reg32(RCC_APB1_EN) = reg32(RCC_APB1_EN) | APB1_TIM2_3_4;
     reg_touch(RCC_APB1_EN);
-    // Stock writes 0x0F000C00. Its debug-pin field is not understood on this part, and SWD
-    // is the last way to recover a unit, so that field keeps the known SWD-only value.
+    // Stock ends with 0x0F000C00 here, this port with 0x02000C00.
+    //   11:10  11 in both: TIM3 on PC6 to PC9.
+    //   26:24  debug pins. 010 is JTAG off and SWD on, which frees PB3, PB4 and PA15. Stock
+    //          writes it too, then its remap helper sets the whole field to 111 with every
+    //          later remap. On related parts that value has no defined meaning and was
+    //          not confirmed for this one, and SWD is the last way to recover a unit.
+    //   27     meaning unknown. Stock has 0 until that same helper sets it.
+    //   rest   0 in both.
     reg32(AFIO_MAP) = AFIO_SWD_ONLY | AFIO_TIM3_FULL;
     timer_setup(TIM2, 0x26, 0x7800, 0x1110);
     timer_setup(TIM3, 0, 0x7878, 0x1111);
@@ -225,6 +233,7 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     if (stage == Stage::TRIPPED) {
         return;
     }
+    const uint32_t off_before = off_calls;
     const uint32_t trips = check(frame, healthy);
     if (trips != 0) {
         motor_off();
@@ -239,14 +248,16 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     if (stage == Stage::RELEASED) {
         connect_pins();
     }
-    // The tick interrupt can trip the outputs at any point above. Never undo that.
-    uint32_t primask;
-    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask));
-    if (stage != Stage::TRIPPED) {
+    // The tick can switch off at any point, even between these writes, and is never masked.
+    // So look afterwards and repeat its decision: the outputs stay off.
+    if (off_calls == off_before) {
         stage = Stage::ACTIVE;
         motor_write_compares(compares);
     }
-    __asm volatile("msr primask, %0" : : "r"(primask));
+    if (off_calls != off_before) {
+        motor_off();
+        stage = Stage::TRIPPED;
+    }
 }
 
 #endif

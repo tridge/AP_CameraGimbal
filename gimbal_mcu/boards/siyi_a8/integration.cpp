@@ -120,16 +120,47 @@ Loader_Refusal request_loader(Request_Link link)
     return Loader_Refusal::FLASH;
 }
 
+namespace {
+uint64_t usb_reported_us;
+}
+
+void usb_entry_report(uint64_t now_us)
+{
+    usb_reported_us = now_us;
+}
+
+bool usb_entry_alive()
+{
+    return usb_reported_us != 0 && time_us() - usb_reported_us < 100000;
+}
+
+// No serial protocol is linked yet. Received bytes are discarded.
+void integration_poll(uint64_t now_us)
+{
+    uint8_t unused[64];
+    for (uint8_t port = 0; port < PORT_COUNT; port++) {
+        uart_read(static_cast<Port>(port), unused, sizeof(unused));
+    }
+#if SIYI_A8_USB_LOADER_ENTRY
+    usb_loader_entry(now_us);
+#else
+    (void)now_us;
+#endif
+}
+
 #if SIYI_A8_TEST_UPDATE_ENTRY
 
-// Test builds stand in for the update command of the missing USB protocol.
 extern "C" {
 volatile uint32_t test_update_request;  // 1 + Request_Link
 volatile uint32_t test_update_answer;   // 1 + Loader_Refusal
-}
+volatile uint32_t test_usb_fault;       // not zero: the device is not initialized or not serviced
 
-void integration_poll(uint64_t)
+void usb_loader_entry(uint64_t now_us)
 {
+    if (test_usb_fault != 0) {
+        return;
+    }
+    usb_entry_report(now_us);
     const uint32_t request = test_update_request;
     if (request != 0) {
         test_update_request = 0;
@@ -137,26 +168,6 @@ void integration_poll(uint64_t)
             1 + static_cast<uint32_t>(request_loader(static_cast<Request_Link>(request - 1)));
     }
 }
-
-bool integration_can_enter_loader()
-{
-    return true;
-}
-
-#else
-
-// No protocol is linked yet. Received bytes are discarded and nothing is transmitted.
-void integration_poll(uint64_t)
-{
-    uint8_t unused[64];
-    for (uint8_t port = 0; port < PORT_COUNT; port++) {
-        uart_read(static_cast<Port>(port), unused, sizeof(unused));
-    }
-}
-
-bool integration_can_enter_loader()
-{
-    return false;
 }
 
 #endif

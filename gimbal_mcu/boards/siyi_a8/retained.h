@@ -21,10 +21,12 @@ struct Fault_Record {
     uint32_t check;  // XOR of the words above and FAULT_CHECK
 };
 
+constexpr uint32_t ENDED_BY_FAULT = 0x0FA17ED5;
 constexpr uint32_t FAULT_CHECK = 0x4641554C;
 
 struct Retained {
     uint32_t cookie, cookie_check;
+    uint32_t ending;         // ENDED_BY_FAULT once the fault path has run
     uint32_t guard_status;
     uint32_t warm_boot;      // set by the guard: the fields below kept their contents
     uint32_t reset_flags;    // hint only: no cause bits probably means a watchdog reset

@@ -1,11 +1,10 @@
 // Returns a crashing application to the factory loader, which alone can replace it by USB.
 //
-// Loader state page, 0x0807F800:
-//   word 0      0x55AA55AA means run the application. The loader reads no other word.
-//   words 1-511 one word per event, programmed once each from the erased state.
-// The loader and the stock update request rewrite the page but keep words 1-511, so old
-// marks and foreign words can outlive an update. An identity word therefore opens each
-// image's own section, and only marks in a section of this exact image count.
+// The loader starts the application while word 0 of its page at 0x0807F800 is 0x55AA55AA.
+// The guard touches that page only to enter the loader. Its own marks are in the last page
+// of the application window, one word per event, each programmed once. Losing that page to
+// a power cut loses the count, never the application. An identity word opens each image's
+// section, and only marks in the last section, if it is this exact image's, count.
 //
 // The loader listens on USB only, never on a serial link, so recovery through this guard
 // needs a USB connection to the gimbal.
@@ -13,21 +12,27 @@
 
 #include <stdint.h>
 
+// Set only by a build that links a USB driver able to call request_loader(). See board.h.
+#ifndef SIYI_A8_USB_LOADER_ENTRY
+#define SIYI_A8_USB_LOADER_ENTRY 0
+#endif
+
 namespace Siyi_A8 {
 
-// Every pair of marks differs in both directions, so a half-programmed mark never
-// reads as another mark. Anything unknown counts as a boot that did not finish.
-constexpr uint32_t MARK_COLD = 0xA5C3965A;     // boot after the RAM cookie was lost
-constexpr uint32_t MARK_WARM = 0x5A3CA569;     // boot after a reset that kept RAM
+// Every pair of marks differs in both directions, so a half-programmed mark never reads
+// as another mark. Unknown words come from a power cut and are ignored.
+constexpr uint32_t MARK_STARTED = 0xA5C3965A;
+constexpr uint32_t MARK_CRASHED = 0x5A3CA569;  // a start after a recorded fault or a watchdog reset
 constexpr uint32_t MARK_HEALTHY = 0x3C5A69C3;
 
 // Identity words: this tag, then 24 bits of the linker's build ID.
 constexpr uint32_t IDENTITY_TAG = 0x69000000, IDENTITY_TAG_MASK = 0xFF000000;
 
-// A warm boot after an unfinished one is a crash. Power loss also ends a boot without
-// a crash, so those have their own, larger limit. Both reach the loader in the end.
+// Crashes with evidence reach the loader after three in a row. Starts that merely ended,
+// by power loss or by a crash that left no evidence, have a larger limit. Without USB
+// loader entry that limit is also the only way back to the loader, so it stays small.
 constexpr uint32_t CRASH_LIMIT = 3;
-constexpr uint32_t UNFINISHED_LIMIT = 8;
+constexpr uint32_t UNFINISHED_LIMIT = SIYI_A8_USB_LOADER_ENTRY ? 32 : 8;
 constexpr uint32_t RECLAIM_BELOW = 32;  // free words left when a healthy unit erases
 
 enum class Guard_Status : uint32_t { RECORDED, NO_READY_WORD, WRITE_FAILED, LOADER_ENTRY_FAILED };
@@ -35,13 +40,13 @@ enum class Guard_Status : uint32_t { RECORDED, NO_READY_WORD, WRITE_FAILED, LOAD
 // First code after reset. Uses only the stack. Does not return if it enters the loader.
 extern "C" void boot_guard();
 
-// Call once after verified normal running. Programs one word. When few words are left
-// and erase_allowed is set it also erases the page, which stalls the CPU for a page
-// erase and leaves the ready word absent until it is rewritten.
+// Call once after verified normal running, and only in builds with USB loader entry.
+// Programs one word. When few words are left and erase_allowed is set it also erases the
+// mark page, which stalls the CPU for a page erase. The ready word is not involved.
 bool boot_guard_mark_healthy(bool erase_allowed);
 
-// Erases the whole page, marks included, and resets into the loader, which then waits
-// for USB. Protocols must go through request_loader(), not through this function.
+// Ends this image's count, erases the loader's page and resets into the loader, which then
+// waits for USB. Protocols must go through request_loader(), not through this function.
 // Returns only if flash refused both the erase and an overwrite.
 void enter_loader();
 
