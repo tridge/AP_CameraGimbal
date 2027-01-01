@@ -818,7 +818,12 @@ gimbal-mcu-updater-test:
 # stock applications in Unicorn 2, and the serial code on pseudo-terminals. It never opens a real
 # port. Needs A8_DUMP and A8_VENDOR_0412 as above. Exits nonzero while anything was not run,
 # which includes everything that only hardware can show.
-.PHONY: gimbal-mcu-bench-package gimbal-mcu-bench-test
+# The package builder also needs A8_MCU_IMAGE, to keep that unit's calibration out of the package.
+# The install test follows both documents as an owner would, with the same package.
+.PHONY: gimbal-mcu-bench-package gimbal-mcu-bench-test gimbal-mcu-install-test
+gimbal-mcu-install-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tools/test_a8_walkthrough.py $(CASE)
+
 gimbal-mcu-bench-package:
 	python3 -B gimbal_mcu/tools/a8_bench_package.py
 

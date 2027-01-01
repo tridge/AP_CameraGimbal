@@ -90,7 +90,8 @@ the bootloader's filename directly.
 
 1. The camera must already run vendor camera firmware v0.3.7 and gimbal
    firmware v0.4.9 (U-Boot environment and root filesystem from that
-   release are relied upon).
+   release are relied upon). SIYI ships gimbal 0.4.12 with camera v0.3.8:
+   install camera v0.3.7 first. Both install texts state the same pair.
 2. Copy the package to a FAT32 microSD card as `SIYI_4K_MINI_UpgradeSD.bin`
    (the name U-Boot looks for) and power the camera on with the card
    inserted. U-Boot rewrites the customer partition and boots; the launcher

@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import struct
 import sys
@@ -198,7 +199,7 @@ def read_package(path):
                           "with manifest.json)") from None
 
         def member(name, limit):
-            found = [item for item in archive.infolist() if item.filename == name]
+            found = [item for item in archive.infolist() if name in (item.filename, item.filename.partition("/")[2])]
             if len(found) != 1:
                 raise Refused(f"the package must contain {name} exactly once")
             try:
@@ -483,6 +484,10 @@ class Session(proto.Transfer):
 STATES = {
     "unchanged": (REFUSED, "The firmware on the gimbal was not changed.",
                   "Fix the problem above, then run the same command again."),
+    "asked": (IN_LOADER, "Nothing was written. The gimbal was asked to restart into its factory loader, and "
+              "has not been seen since. It runs its old firmware or waits in the loader. It is not damaged.",
+              "Unplug USB and power. Wait 5 seconds. Connect power, then USB in the same socket. Run "
+              "the same command again."),
     "loader": (IN_LOADER, "The gimbal is waiting in its factory loader. It does not stabilize. "
                "It is not damaged, and its calibration was not touched.",
                "Unplug USB and power. Wait 5 seconds. Connect power, then USB in the same socket. Run "
@@ -490,22 +495,51 @@ STATES = {
     "finishing": (NOT_CONFIRMED, "The connection was lost while the gimbal was accepting the "
                   "image. It is either in its factory loader or has the complete new firmware.",
                   "Unplug USB and power. Wait 5 seconds. Connect power, then USB. Run: "
-                  "a8_update.py identify. If it shows the factory loader, run the same command "
-                  "again."),
+                  "a8_update.py identify\nIt says whether the gimbal is well. If it shows the factory "
+                  "loader, run the same command again."),
     "written": (NOT_CONFIRMED, "The whole image was written, but the gimbal has not confirmed that "
                 "it works. Do not fly with it.",
                 "Unplug USB and power. Wait 5 seconds. Connect power, then USB. Run: "
-                "a8_update.py identify. To go back to stock, run: a8_update.py restore "
-                "STOCK_FILE --write. If no gimbal is found after two power cycles and a second USB "
-                "cable, and it was a replacement that was written: switch the power on for two "
-                "seconds and off again, 9 times, or 33 times if its installation was ever confirmed. After these "
-                "short starts its boot guard should return it to the loader, where restore works. If "
-                "identify still finds nothing, only an SWD "
-                "probe can recover it."),
+                "a8_update.py identify\nIf it shows the new version and HEALTHY, or the stock version you "
+                "asked for, the installation worked. If not, go back to stock: a8_update.py restore STOCK_FILE "
+                "--write\nIf it finds nothing, try a second USB cable. If a replacement was written, then switch "
+                "the power on for two seconds and off again, 33 times in a row, and run identify once more. The "
+                "gimbal should then wait in its loader, where restore works. Only if it still finds nothing "
+                "is an SWD probe needed."),
 }
 NO_ANSWER = "no answer"
 POWER_CYCLE = ("Unplug USB and power from the gimbal. Wait 5 seconds. Connect power first, then "
                "USB in the same socket.")
+
+
+def runnable(text, stock=None):
+    """Name this tool and the stock file so that a printed command runs as it stands."""
+    started = sys.argv[0] if os.path.basename(sys.argv[0]).startswith("a8_") else "tools/a8_update.py"
+
+    def command(match):
+        return "python3 " + shlex.quote(os.path.join(os.path.dirname(started), match[0]))
+    text = re.sub(r"\ba8_(update|status)\.py", command, text)
+    return text.replace("STOCK_FILE", shlex.quote(str(stock))) if stock else text
+
+
+def verdict(info):
+    """What identify means, and what to do if all is not well."""
+    if info.mode == "loader":
+        return ("The gimbal does not stabilize in this state. Install or restore to continue.", None)
+    if not info.build:
+        return ("Stock firmware answers. If you were going back to stock, that worked. Check that the "
+                "gimbal stabilizes.", None)
+    health, faults = info.build[3], info.build[6]
+    if faults or health not in (HEALTH_PENDING, HEALTH_OK, HEALTH_UNPROVEN):
+        return ("NOT WELL. The firmware reports a fault. Do not fly.",
+                "For details, run: a8_status.py status\nTo go back to stock, run: a8_update.py restore STOCK_FILE --write")
+    if health == HEALTH_OK:
+        return ("HEALTHY. If this is the version and build that you installed, the installation worked." +
+                ("" if info.build[2] else " Its motors are locked, so the camera stays limp."), None)
+    return ("NOT READY. " + ("The self-test is not finished." if health == HEALTH_PENDING else
+                             "The gimbal has not recorded yet that USB can reach it."),
+            "Wait ten seconds, then run: a8_update.py identify\nIf it still says NOT READY, go back to stock: "
+            "a8_update.py restore STOCK_FILE --write")
 
 
 class Updater:
@@ -629,7 +663,7 @@ class Updater:
     def request_loader(self, size):
         """Ask the running firmware to restart into the loader. Success has no reply."""
         # From here the request may have been taken even if the connection drops.
-        before, self.state = self.state, "loader"
+        before, self.state = self.state, "asked"
         try:
             self.link.clear()
             self.link.handle.write(proto.begin_frame(size))
@@ -699,7 +733,8 @@ class Updater:
                 raise Stop(f"{error}. The image was not accepted.") from None
             except (LinkLost, NoReply):
                 self.started = None
-                self.ui.say("The connection was interrupted. Looking for the same gimbal.")
+                self.ui.say("The connection was interrupted. If you unplugged USB, plug it "
+                            "back into the same socket. Looking for the same gimbal.")
             if not transfers:
                 restarts += 1
             if session.finish_sent:
@@ -734,7 +769,8 @@ class Updater:
                     elif still is False:
                         self.state = "loader"
                         raise Stop("The new firmware did not start. The gimbal returned to its "
-                                   "loader.", "Do not install this file again. Go back to stock: "
+                                   "loader.", "Restart it and run the same command again." if firmware.stock else
+                                   "Do not install this file again. Go back to stock: "
                                    "a8_update.py restore STOCK_FILE --write")
                     self.bus.sleep(0.5)
                     continue
@@ -774,11 +810,15 @@ class Updater:
                                        "its loader after 8 starts"}.get(health)
 
 
+def show(text):
+    print(text, flush=True)     # a pipe or a file would otherwise hold "DO THIS NOW" back
+
+
 # --- console and log ---------------------------------------------------------------
 class Console:
     """Prints to the screen and the log. The unit's identifier stays out of the log."""
 
-    def __init__(self, log=None, log_unit_id=False, out=print, read=input):
+    def __init__(self, log=None, log_unit_id=False, out=show, read=input):
         self.log, self.log_unit_id, self.out, self.read = log, log_unit_id, out, read
         self.secrets, self.tenth = [], -1
 
@@ -856,10 +896,12 @@ def command_identify(_args, ui, updater):
     if info.mode == "unknown":
         raise Stop(f"A matching USB device gave an answer this tool does not know: {info.version}.")
     ui.say("Found: " + info.describe())
-    if info.mode == "loader":
-        ui.say("The gimbal does not stabilize in this state. Install or restore to continue.")
     if info.build:
         ui.say(f"Build {info.build[5].hex()}, health {info.build[3]}, faults 0x{info.build[6]:08x}")
+    text, step = verdict(info)
+    ui.say(text)
+    if step:
+        ui.say("NEXT: " + runnable(step))
 
 
 def command_write(args, ui, updater, firmware):
@@ -972,7 +1014,7 @@ def run(args, bus_factory, ui):
     code, state, step = STATES[updater.state if updater else "unchanged"]
     ui.say("STOPPED: " + problem)
     ui.say("STATE: " + (state if updater else "No gimbal was contacted."))
-    ui.say("NEXT: " + (advice or step))
+    ui.say("NEXT: " + runnable(advice or step, args.file if args.command == "restore" else getattr(args, "stock", None)))
     return code
 
 

@@ -8,24 +8,22 @@ run as real processes from the unpacked zip, on pseudo-terminals. The sweeps run
 an in-memory bus. No real serial or USB port is opened. The loader and stock are the original code. The
 replacement is a8_sim_unit's stand-in, except in the cases named real-*, which run the built image.
 
-Cases named finding-* pass while a problem described in docs/WALKTHROUGH-REVIEW.md is still there.
-When one fails because the problem was fixed, turn it round.
+Cases named fixed-* fail if a problem described in docs/WALKTHROUGH-REVIEW.md comes back.
 
 Exit status: 0 all passed, 1 a case failed, 2 nothing or not everything could be run.
 """
 import ast
-import io
 import json
 import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import struct
 import subprocess
 import sys
-import tarfile
 import threading
 import time
 import traceback
@@ -90,7 +88,8 @@ def unpacked(name):
     """The package in an empty folder, and both stock images next to it."""
     base = folder(name)
     with zipfile.ZipFile(package()) as archive:
-        archive.extractall(base / "package")
+        archive.extractall(base)
+    (base / package().stem).rename(base / "package")
     (base / "stock-0.4.9.bin").write_bytes(sim.stock_049())
     (base / "stock-0.4.12.bin").write_bytes(sim.vendor_image())
     return base
@@ -173,7 +172,7 @@ def real_suite():
     target = suite.BUILD / "locked"
     target.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(package()) as archive:
-        app = archive.read("gimbal.bin")
+        app = archive.read(f"{package().stem}/gimbal.bin")
     for name, data in (("app.bin", app), ("app.elf", package().with_suffix(".elf").read_bytes())):
         temporary = target / f"{name}.{os.getpid()}"
         temporary.write_bytes(data)
@@ -225,6 +224,11 @@ def real_bench_test():
     step(0, ["100%", "DO THIS NOW", "SUCCESS"], "a8_update", "install", ".", "--stock", stock, "--allow-diagnostic", "--write")
     step(0, ["Saved 100 samples"], "a8_status", "measure", "--out", "my-gimbal-PRIVATE.json", "--interval", "0.01")
     step(0, ["healthy", "board: ok", "crashes: 0"], "a8_status", "status")
+    for number in range(10):            # step 8
+        desk.bus.power_cycle()
+        text = step(0, ["healthy", "board: ok", "crashes: 0"], "a8_status", "status")
+        need(re.search(r"unfinished_boots: [01]\n", text), f"restart {number + 1}\n{text}")
+    step(0, ["HEALTHY", "motors are locked"], "a8_update", "identify")
     step(0, ["SUCCESS. The gimbal runs stock"], "a8_update", "restore", stock, "--write")
     desk.finish()
     return f"pages changed: {same_as_start(start, desk.unit.flash(), 'restore')}"
@@ -433,53 +437,144 @@ def skipped_restart():
     return f"pages changed: {same_as_start(first, unit.flash(), 'restore')}"
 
 
-# --- problems that are still there ------------------------------------------------------
+# --- problems that were found in the review and must not come back ------------------------
 
-def finding_install_text():
-    """install.md, read next to the only package that exists."""
-    base = unpacked("install-text")
-    text = (base / "package/install.md").read_text()
-    need("Run the commands from `gimbal_mcu/tools`" in text and not (base / "package/gimbal_mcu").exists(), "folder")
-    code, out = command(base, "python3 a8_update.py check ..", "package/tools")
-    need(code == 2 and "If not, download the file again" in text, out)
-    need(not re.search(r"MT11_VERSION|mkfs|mtd-utils|make a8|UpgradeSD|release/A8|packaging/a8", text), "camera half is explained")
+def documents(base):
+    """Both texts with single spaces, and the commands in their code blocks and sentences."""
+    for name in ("install.md", "first-bench-test.md"):
+        text = (base / "package" / name).read_text()
+        yield name, " ".join(text.split()), re.findall(r"(?:^ *|`)((?:python3 tools/a8_|sha256sum )[^`\n]*)", text, re.M)
+
+
+def fixed_texts():
+    """Every printed command runs in the package as it stands. Both texts give the same rules."""
+    import a8_status
+    base, count = unpacked("texts"), 0
+    code, _ = command(base, "ls gimbal_mcu")
+    need(code, "the package has a second tools folder")
+    for name, text, commands in documents(base):
+        need(len(commands) >= 6, f"{name}: {commands}")
+        for line in commands:
+            words = line.replace("STOCK_FILE", "../stock-0.4.9.bin").split()
+            if words[0] == "sha256sum" or words[2] == "check":
+                code, out = command(base, " ".join(words))
+                need(code == 0, f"{name}: {line}\n{out}")
+            else:
+                (up if "update" in words[1] else a8_status).parser().parse_args(words[2:])
+                need((base / "package" / words[1]).is_file(), line)
+            count += 1
+        need("33 times in a row" in text and not re.search(r"\b(9|nine) times", text), f"{name}: number of starts")
+        need("read by SWD" in text and "`HEALTHY`" in text and "A8 mini Gimbal Firmware ... .bin" in text, name)
+        need("where `manifest.json` is" in text and "a8_update.py" in text, f"{name}: folder")
+    install = (base / "package/install.md").read_text()
+    for word in ("MT11_VERSION=vX.Y.Z", "mkfs.jffs2", "mtd-utils", "SIYI_4K_MINI_UpgradeSD.bin", "motors disabled",
+                 "not run on a camera", "camera v0.3.7 and gimbal 0.4.9"):
+        need(word in " ".join(install.split()), word)
+    card = " ".join((ROOT / "packaging/release/A8.md").read_text().split())
+    need("**v0.3.7** and gimbal firmware **v0.4.9**" in card and "accepts gimbal 0.4.12" in card, "A8.md names other versions")
     with zipfile.ZipFile(package()) as archive:
-        need(len({n.split("/")[0] for n in archive.namelist()}) > 1, "the zip has one top folder")
-    return "wrong folder, check fails as documented, no word on how to get the camera half"
+        need({n.split("/")[0] for n in archive.namelist()} == {package().stem}, "the zip has no top folder")
+    return f"{count} commands"
 
 
-def finding_calibration_in_package():
-    """The encoder neutrals of the captured unit stand in the package's source archive."""
+def fixed_calibration_in_package():
+    """No calibration of the captured unit in the package, and the builder would refuse it."""
+    import a8_bench_package as builder
     dump = original.load_image()
-    values = [int(struct.unpack_from("<f", dump, a)[0]) for a in (0x7E00C, 0x7E01C, 0x7E02C)]
-    need(all(struct.pack("<f", v) not in dump[0x3800:0x3800 + 258048] for v in values), "a default of the stock firmware")
+    neutrals = [struct.unpack_from("<f", dump, a)[0] for a in (0x7E00C, 0x7E01C, 0x7E02C)]
+    words = builder.unit_words(dump)
+    need(all(struct.pack("<f", v) in words for v in neutrals) and len(words) > 200, f"{len(words)} words")
     with zipfile.ZipFile(package()) as archive:
-        claim = archive.read("LICENSES.txt").decode()
-        sources = tarfile.open(fileobj=io.BytesIO(archive.read("source.tar.gz")))
-    need("no data from any gimbal" in claim, "claim")
-    found = [m.name for m in sources.getmembers() if m.isfile()
-             and all(re.search(rb"\b%d\b" % v, sources.extractfile(m).read()) for v in values)]
-    need("gimbal_mcu/sim/gimbal_plant.h" in found, found)
-    return f"{len(found)} files: {' '.join(found)}"
+        files = {n.partition("/")[2]: archive.read(n) for n in archive.namelist()}
+    need(b"no calibration value of the gimbal that was studied" in files["LICENSES.txt"], "claim")
+    builder.check_no_unit_data(files)
+    tensor = next(v for a in range(0x7E804, 0x7F000, 4) if dump[a:a + 4] in words
+                  for v in struct.unpack_from("<f", dump, a) if 1e-3 < abs(v) < 1e3)
+    for planted in (*(b"= %d;" % v for v in neutrals), *(b"{%.1ff}" % v for v in neutrals), b"x = %.5g" % tensor,
+                    b"%.9g" % tensor, b"0x" + struct.pack(">f", tensor).hex().upper().encode(),
+                    b"\0\0\0" + struct.pack("<f", tensor), b"\0" + struct.pack("<d", neutrals[0])):
+        need(builder.unit_data({"source/gimbal_mcu/a.h": planted}, dump), "a planted value was not found")
+    need(builder.unit_data({"source/include/a.h": b"%d %d" % tuple(neutrals[:2])}, dump), "two in a camera header")
+    need(not builder.unit_data({"a.h": b"0 1 1.5 3.14159 4096 0x08003800"}, dump), "ordinary numbers")
+    return f"{len(files)} files and the sources, {len(words)} words"
 
 
-def finding_late_owner():
-    """SUCCESS missed by a slow restart. identify then works, but never says whether all is well."""
+def fixed_late_owner():
+    """SUCCESS missed by a slow restart. identify says whether all is well."""
     base = WORK / "sweep"
     unit = sim.Unit()
     bus = sim.Bus(unit)
     code, owner = tool(bus, "install", package(), "--stock", base / "stock.bin", "--allow-diagnostic", "--write",
                        on_power_cycle=lambda: None)
-    need(code == up.NOT_CONFIRMED, owner.text)
+    need(code == up.NOT_CONFIRMED and "33 times in a row" in owner.text and " 9 times" not in owner.text, owner.text)
     unit.boot()
     code, owner = tool(bus, "identify")
-    need(code == 0 and "health 1, faults 0x00000000" in owner.text and "SUCCESS" not in owner.text
+    need(code == 0 and "health 1, faults 0x00000000" in owner.text and "the installation worked" in owner.text
          and "NEXT" not in owner.text, owner.text)
+    build = (b"", 2, 0, 0, 0, bytes(16), 0)
+    for health, faults, word, more in ((0, 0, "NOT READY", True), (2, 0, "NOT READY", True), (1, 4, "NOT WELL", True),
+                                       (3, 0, "NOT WELL", True), (1, 0, "HEALTHY", False)):
+        info = up.Info("replacement", "0.0.1", "", (*build[:3], health, build[4], build[5], faults))
+        text, step = up.verdict(info)
+        need(text.startswith(word) and bool(step) == more, (health, faults, text))
     return owner.lines[-1]
 
 
-def real_finding_nine_starts():
-    """A reply to identify is proof of USB too. SUCCESS was never shown, and 9 starts do not reach the loader."""
+def fixed_next_commands():
+    """A command in NEXT runs as it is printed, from where the owner started the tool."""
+    base = unpacked("next")
+    done = []
+    for folder, start in (("package", "tools/a8_update.py"), ("package/tools", "a8_update.py"), (".", "package/tools/a8_update.py")):
+        for key, (_, _, step) in up.STATES.items():
+            script = ("import sys; sys.path.insert(0, sys.argv[1]); import a8_update as up; stock = sys.argv[2]; "
+                      "key = sys.argv[3]; sys.argv[0] = sys.argv[4]; print(up.runnable(up.STATES[key][2], stock))")
+            r = subprocess.run([sys.executable, "-c", script, str(base / "package/tools"), "my stock.bin", key, start],
+                               capture_output=True, text=True, check=True)
+            for line in re.findall(r"python3 (?:(?! If |\n).)*", r.stdout):
+                words = shlex.split(line)
+                need((base / folder / words[1]).is_file(), line)
+                up.parser().parse_args(words[2:])
+                done.append(line)
+            need(r.stdout.count("a8_update.py") == r.stdout.count("python3 "), r.stdout)
+    code, text = command(base, "python3 tools/a8_status.py measure --out install.md")
+    need(code == 2 and "NEXT: " in text, text)
+    return f"{len(done)} commands"
+
+
+def fixed_held_back_output():
+    """DO THIS NOW reaches a pipe at once, without python3 -u."""
+    script = "import sys, time; sys.path.insert(0, sys.argv[1]); import a8_update as up; up.Console().power_cycle('x'); time.sleep(20)"
+    process = subprocess.Popen([sys.executable, "-c", script, str(TOOLS)], stdout=subprocess.PIPE,
+                               env={k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"})
+    try:
+        need(select.select([process.stdout], [], [], 10)[0], "held back")
+        return process.stdout.readline().decode().strip()
+    finally:
+        process.kill()
+        process.wait()
+
+
+def fixed_lost_request():
+    """USB goes away just as the restart is requested. The state must not claim the loader."""
+    unit = sim.Unit()
+    bus, first = sim.Bus(unit), unit.flash()
+    request = up.Updater.request_loader
+
+    def gone(self, size):
+        bus.unplug(unit, power=False, back=None)
+        request(self, size)
+    up.Updater.request_loader = gone
+    try:
+        code, owner = tool(bus, "restore", WORK / "sweep/stock.bin", "--write")
+    finally:
+        up.Updater.request_loader = request
+    need(code == up.IN_LOADER and "runs its old firmware or waits in the loader" in owner.text, owner.text)
+    need(unit.flash() == first and unit.mode != "loader", unit.mode)
+    return "old firmware or loader"
+
+
+def real_fixed_number_of_starts():
+    """33 short starts reach the loader, whether or not a computer ever had a reply. Nine do not always."""
     usb = real_suite()
     results = []
     for answered in (False, True):
@@ -488,21 +583,24 @@ def real_finding_nine_starts():
         m.run(0.7)
         if answered:
             usb.proven(m)           # one reply to the version question, as identify asks it
-        starts = 0
-        while starts < 40:
-            starts += 1
+        for starts in range(1, 34):
             need(m.boot(power_loss=True, loader=True) == "application", "already in the loader")
             if m.run(0.05) == "software":       # the guard cleared the ready word and restarted
                 need(m.boot(loader=True) != "application", "not in the loader")
                 break
+        else:
+            need(False, "33 short starts did not reach the loader")
+        for _ in range(starts, 33):             # the owner goes on counting: it stays in the loader
+            need(m.boot(power_loss=True, loader=True) != "application", "left the loader")
         results.append(starts)
-    need(results == [8, 33], results)    # the first start, before the loop, is one more
-    return f"switched on {results[0] + 1} times without, {results[1]} times after one answered identify"
+    need(results == [8, 33], results)
+    return f"in the loader after {results[0]} and {results[1]} short starts"
 
 
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
-    steps_without_gimbal, real_bench_test, wrong_files, desk_mistakes, skipped_restart, finding_install_text,
-    finding_calibration_in_package, finding_late_owner, real_finding_nine_starts)}
+    steps_without_gimbal, real_bench_test, wrong_files, desk_mistakes, skipped_restart, fixed_texts,
+    fixed_calibration_in_package, fixed_late_owner, fixed_next_commands, fixed_held_back_output, fixed_lost_request,
+    real_fixed_number_of_starts)}
 CASES.update({f"{w}-{d}": (sweep, w, d) for d in ("install", "restore") for w in (
     "cable", "power", "never-returns", "sleep-4h", "program-dies", "noise")})
 CASES.update({f"last-writes-{d}": (last_writes, d) for d in ("install", "restore")})
