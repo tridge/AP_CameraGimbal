@@ -344,6 +344,8 @@ src/recording/binlog.o $(SITL_OBJDIR)/c/src/recording/binlog.o \
  build/z1mini-host/c/src/recording/binlog.o \
  src/protocol/unigcs.o $(SITL_OBJDIR)/c/src/protocol/unigcs.o \
  build/$(CAMERA_BACKEND)/c/src/protocol/unigcs.o \
+ src/backends/a8/control.o $(SITL_OBJDIR)/c/src/backends/a8/control.o \
+ build/$(CAMERA_BACKEND)/c/src/backends/a8/control.o \
  build/zt30-sitl/c/src/backends/zt30/control.o \
  build/windows-zt30/c/src/backends/zt30/control.o: build/binlog_version.h
 

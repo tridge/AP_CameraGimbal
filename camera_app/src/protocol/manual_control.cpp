@@ -190,7 +190,8 @@ static void gimbal_request(struct ca_manual_control *c, apcam_gmcu_ipc &packet, 
         packet.camera_control = c->active ? APCAM_CONTROL_WEB :
             ca_mavlink_server_survey_owns_gimbal(c->mavlink) ? APCAM_CONTROL_SURVEY : APCAM_CONTROL_NONE;
         packet.result = 0;
-    } else if (packet.action == APCAM_GMCU_IPC_READ || packet.action == APCAM_GMCU_IPC_WRITE) {
+    } else if (packet.action == APCAM_GMCU_IPC_READ || packet.action == APCAM_GMCU_IPC_WRITE ||
+               packet.action == APCAM_GMCU_IPC_DISARM) {
         packet.result = mcu->submit(packet, peer, now);
         if (!packet.result) return; // answered by send_gimbal_reply()
     } else {

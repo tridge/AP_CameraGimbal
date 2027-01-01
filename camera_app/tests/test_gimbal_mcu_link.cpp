@@ -26,6 +26,8 @@ struct mcu {
     float stored = 10;
     unsigned sent = 0, writes = 0, lose = 0;
     bool deaf = false, corrupt = false;
+    uint8_t boot = 9;
+    unsigned disarms = 0;
     uint8_t result = APCAM_GMCU_STORED;
     uint32_t last = 0;
     apcam_gmcu_ipc reply{};
@@ -33,9 +35,11 @@ struct mcu {
     uint8_t pending[64], pending_command = 0;
     size_t pending_length = 0;
 };
+static uint8_t flags;  // 0 as from the first firmware
 static void status(mcu &m, uint8_t state = APCAM_GMCU_ACTIVE, uint8_t owner = 0)
 {
-    uint8_t p[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, state, 0, owner, 1, 1};
+    uint8_t p[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, state, 0, owner, 1, 1, 0, flags};
+    p[12] = m.boot;
     memcpy(p + 20, "v1\x01", 3);
     m.link->receive(APCAM_GMCU_STATUS, p, sizeof(p), m.now);
 }
@@ -57,6 +61,13 @@ static int mcu_send(void *opaque, uint8_t command, const uint8_t *p, size_t leng
         apcam_gmcu_put_float(out + 23, 5);
         apcam_gmcu_put_float(out + 27, 60);
         m.pending_length = APCAM_GMCU_READ_REPLY_SIZE;
+    } else if (command == APCAM_GMCU_DISARM) {
+        assert(length == APCAM_GMCU_DISARM_SIZE);
+        memcpy(out, p, 4);
+        out[4] = m.boot;
+        out[8] = p[4] != m.boot;
+        m.disarms += !out[8];
+        m.pending_length = APCAM_GMCU_DISARM_REPLY_SIZE;
     } else {
         assert(command == APCAM_GMCU_PARAM_WRITE && length == APCAM_GMCU_WRITE_SIZE);
         memcpy(out, p, 20);
@@ -181,6 +192,60 @@ static void test_parameters()
     assert(link.status().state == APCAM_GMCU_ACTIVE);
 }
 
+static void test_flags()
+{
+    ca_gimbal_mcu_link link;
+    mcu m; m.link = &link;
+    apcam_gmcu_ipc disarm{};
+    disarm.action = APCAM_GMCU_IPC_DISARM;
+    // The first firmware has neither the command nor the flags.
+    flags = 0;
+    status(m, APCAM_GMCU_ACTIVE, APCAM_GMCU_OWNER_VEHICLE);
+    assert(link.submit(disarm, {}, m.now) == -EOPNOTSUPP && link.owned_elsewhere(m.now));
+    assert(link.motion_error(m.now) == -EPERM);
+    flags = APCAM_GMCU_HAS_DISARM | APCAM_GMCU_CONTROL_FREE;
+    status(m, APCAM_GMCU_ACTIVE, APCAM_GMCU_OWNER_VEHICLE);
+    assert(!link.owned_elsewhere(m.now) && link.motion_error(m.now) == 0);
+
+    // Sent at once although a parameter request is waiting, and repeated until confirmed.
+    m.deaf = true;
+    assert(link.submit(write_request(1, 20), {}, m.now) == 0);
+    run(m, 20);
+    m.deaf = false;
+    m.lose = 1;
+    assert(link.submit(disarm, {}, m.now) == 0);
+    run(m, 20);
+    assert(m.disarms == 1 && !m.replies);
+    run(m, 1000);
+    // (the model keeps one answer, so one sent in the same step as another may be lost)
+    assert(m.disarms >= 2 && m.replies == 2 && m.stored == 20);
+    const unsigned disarms = m.disarms;
+    // The MCU restarted: its refusal is not a success, and the next try has the new boot_id.
+    m.boot = 10;
+    assert(link.submit(disarm, {}, m.now) == 0);
+    link.update(m.now, true, mcu_send, &m, done, &m);
+    link.receive(m.pending_command, m.pending, m.pending_length, m.now);
+    m.pending_length = 0;
+    assert(m.disarms == disarms);
+    run(m, 1000);
+    assert(m.disarms == disarms + 1 && m.replies == 3 && m.reply.result == 0);
+    m.deaf = true;
+    assert(exchange(m, disarm) == -ETIMEDOUT);
+    m.deaf = false;
+
+    // A value that is in use but not in storage is written, not reported as saved.
+    const unsigned writes = m.writes;
+    assert(exchange(m, write_request(2, 20)) == 0 && m.reply.unchanged && m.writes == writes);
+    flags |= APCAM_GMCU_UNSAVED;
+    assert(exchange(m, write_request(3, 20)) == 0 && !m.reply.unchanged && m.writes == writes + 1);
+    // Another application, with the same client number, is not taken for a repeat.
+    ca_gimbal_mcu_link restarted;
+    m.link = &restarted;
+    status(m);
+    assert(exchange(m, write_request(3, 30)) == 0 && m.stored == 30 && m.writes == writes + 2);
+    flags = 0;
+}
+
 static void test_lease()
 {
     mcu m; m.link = &link_state;
@@ -229,6 +294,7 @@ static void test_lease()
 int main()
 {
     test_parameters();
+    test_flags();
     test_lease();
     puts("PASS gimbal MCU settings, retries, freshness and web lease");
 }
