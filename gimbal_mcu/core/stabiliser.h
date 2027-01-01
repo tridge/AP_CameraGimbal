@@ -18,7 +18,12 @@
 //   8. CENTRE moves a joint that is more than 5 degrees away at rate_max_rads, gathering
 //      speed at 150 deg/s^2, not at full drive.
 //   9. The voltage limit is an input. It falls at once and recovers at 10 V/s.
-//      The vehicle heading steers yaw only after heading_settle_ms, when its filter has settled.
+//      The vehicle heading steers yaw only after 0.2 s, when its filter has settled.
+//      A locked heading survives a change of reference and a knock that LEVEL has to catch.
+//      Stock locks the joint's angle then, and may turn a camera that looks more than 90
+//      degrees to a side round to the other one. Yaw limits are the joint's, without
+//      stock's moving margin. Angles are kept within a few turns, so a day of circling costs
+//      no precision. Stock counts turns without end.
 //  10. Losing the attitude holds the joints where they are until it has converged again.
 //  11. point() adds a roll target and a compass heading. Stock has neither.
 //  12. Joint limits. A horizon or heading target beyond one waits there, and is followed
@@ -52,7 +57,9 @@ struct Stabiliser_Config {
     uint32_t tick_hz;                     // 1000, 2000, 4000 (stock) or 8000
     uint16_t neutral_count[AXIS_COUNT];   // encoder count at each joint's neutral
     Imu_Calibration imu;
-    uint32_t heading_settle_ms = 200;     // wait for the heading filter. Stock uses 0.
+    // For the comparison with stock only: lock onto the joint when the heading reference
+    // changes or after a knock, and use the vehicle heading before its filter has settled.
+    bool stock_heading = false;
     // Travel in joint_rad signs. The default stays just inside the stops stock assumes.
     float joint_min_rad[AXIS_COUNT] = {-0.4141748f, -2.2549521f, -2.8685445f};
     float joint_max_rad[AXIS_COUNT] = {0.4141748f, 0.7286410f, 2.8685445f};
@@ -142,6 +149,7 @@ private:
     void slew_angles(Yaw_Mode mode);
     void slew_to_point(Yaw_Mode mode);
     float heading_goal() const;
+    void turn_back();
     float reachable(uint8_t axis, float target_rad, float feedback_rad);
     void hold_heading(float joint_yaw_rad);
     void read_attitude();
@@ -191,7 +199,7 @@ private:
     float yaw_reference_{}, yaw_feedback_{};
     float heading_{}, heading_offset_{};
     float yaw_rate_{}, previous_yaw_{}, camera_yaw_{};
-    float follow_lp_{}, yaw_margin_{};
+    float follow_lp_{}, turn_left_{};
     float centre_lp_[AXIS_COUNT]{}, centre_aim_[AXIS_COUNT]{}, centre_rads_{};
 
     uint64_t last_us_{}, last_estimate_us_{};
@@ -200,7 +208,7 @@ private:
     uint16_t ticks_per_ms_{}, ticks_per_angle_{}, angle_tick_{};
     Yaw_Mode previous_mode_{Yaw_Mode::FOLLOW};
     bool configured_{}, centre_start_{true}, detect_mount_{true}, angle_active_{}, angle_started_{}, half_rate_{};
-    bool pointed_{}, heading_goal_{}, holding_{};
+    bool pointed_{}, heading_goal_{}, holding_{}, returning_{};
     uint8_t limited_axes_{};
     bool aided_{}, previous_aided_{}, overload_{}, roll_guarded_{};
 };

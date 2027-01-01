@@ -27,7 +27,7 @@ struct Rig {
     void step(const Command *c = nullptr) {
         plant.step(volts, vehicle(t())); tick++; in.time_us = us(); plant.imu(in.imu.accel, in.imu.gyro); in.imu_valid = true; in.imu.temperature = 3000;
         for (int i = 0; i < 3; i++) in.encoder.count[i] = plant.count(i, i == 0 ? 1330 : i == 1 ? 1611 : 1080);
-        in.encoder.valid_axes = ALL_AXES;
+        in.encoder.valid_axes = ALL_AXES; in.calibrated_axes = ALL_AXES;
         if (aided && tick % 80 == 0) { in.aircraft.valid = true; in.aircraft.time_us = us(); plant.quaternion(in.aircraft.quaternion_wxyz); }
         if (tamper) tamper(*this);
         if (auto_arm && !armed) armed = pointing.arm(Source::VEHICLE);
