@@ -1,0 +1,169 @@
+// Start order, tick supervision and the main loop.
+#include "../../drivers/heater_control.h"
+#include "../../drivers/supervisor.h"
+#include "board.h"
+#include "boot_guard.h"
+#include "registers.h"
+#include "retained.h"
+
+namespace Siyi_A8 {
+
+namespace {
+
+enum Main_Step : uint32_t { STEP_UARTS = 1, STEP_LINKS = 2, STEP_ADC = 4, STEP_HEATER = 8, ALL_STEPS = 15 };
+
+constexpr uint32_t CHECK_US = 20000;            // heater, LEDs and watchdog at 50 Hz
+constexpr uint32_t HEALTHY_US = 5000000;
+constexpr uint32_t CONTROL_STALL_US = 10000;
+constexpr uint32_t MAIN_STALL_US = 250000;
+constexpr uint32_t SENSOR_STALL_US = 50000;
+
+Calibration calibration;
+Gimbal::Heater_Control heater;
+Gimbal::Supervisor supervisor;
+volatile uint32_t control_ticks;
+volatile uint32_t main_passes;
+uint32_t tick_divider;
+
+// Tick interrupt state
+uint32_t seen_control, seen_main, seen_sensors;
+uint32_t control_quiet_us, main_quiet_us, sensor_quiet_us;
+
+// Time since a counter last moved.
+uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
+{
+    quiet_us = counter == seen ? quiet_us + clock_state.tick_us : 0;
+    seen = counter;
+    return quiet_us;
+}
+
+Sensor_Frame copy_frame()
+{
+    uint32_t primask;
+    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask));
+    const Sensor_Frame frame = sensors_latest();
+    __asm volatile("msr primask, %0" : : "r"(primask));
+    return frame;
+}
+
+void heater_step(uint64_t now)
+{
+    const Sensor_Frame frame = copy_frame();
+    const float degc = static_cast<float>(frame.temperature_raw) / 132.48f + 25.0f;
+    heater_output_set(heater.update(now, frame.time_us, frame.temperature_raw, degc,
+                                    frame.imu_valid && calibration.heater_setting_valid));
+}
+
+Gimbal::Progress progress(uint32_t steps)
+{
+    return {control_ticks, sensors_completed(), steps};
+}
+
+}  // namespace
+
+}  // namespace Siyi_A8
+
+using namespace Siyi_A8;
+
+extern "C" {
+
+// Highest priority. Starts the sensor read and watches everything below it, so that a
+// stall is caught within milliseconds and not by the 2 s watchdog.
+void tick_irq()
+{
+    tick_advance();
+    if (!stack_intact()) {
+        fault_raise(CAUSE_STACK_OVERFLOW);
+    }
+    if (!sensors_start()) {
+        motor_off();
+        reg32(SCB_ICSR) = ICSR_PENDSV;  // control still runs, on a stale frame
+    }
+    if (quiet_time(control_ticks, seen_control, control_quiet_us) >= CONTROL_STALL_US) {
+        fault_raise(CAUSE_CONTROL_STALL);
+    }
+    if (quiet_time(sensors_completed(), seen_sensors, sensor_quiet_us) >= SENSOR_STALL_US) {
+        fault_raise(CAUSE_SENSOR_STALL);
+    }
+    if (quiet_time(main_passes, seen_main, main_quiet_us) >= MAIN_STALL_US) {
+        fault_raise(CAUSE_MAIN_STALL);
+    }
+}
+
+// Lowest priority, pended when all four devices have been read.
+void control_irq()
+{
+    const Sensor_Frame frame = copy_frame();
+    const uint64_t now = time_us();
+    motor_tick(frame, now - frame.time_us < 2 * clock_state.tick_us);
+    if (++tick_divider >= 1000 / clock_state.tick_us) {
+        tick_divider = 0;
+        integration_tick(now, frame);
+    }
+    control_ticks = control_ticks + 1;
+}
+
+void main_loop()
+{
+    heater_output_kill();  // pin low before the slow part of startup
+    clock_init();
+    pins_init();
+    motor_init();
+    heater_output_init();
+    calibration_load(calibration);
+    heater.init({calibration.heater_setpoint_degc, 8.0f, 72.0f, -35.0f, 100000, 1000000,
+                 5000000, HEATER_OFF});
+    uarts_init();
+    adc_init();
+    sensors_init();
+    integration_init(calibration);
+    tick_start();
+    __asm volatile("cpsie i");
+
+    const uint32_t ticks_per_check = CHECK_US / clock_state.tick_us;
+    uint64_t next_check = time_us() + CHECK_US;
+    uint32_t steps = 0;
+    uint32_t blink = 0;
+    uint32_t last_timeouts = 0;
+    supervisor.init({ticks_per_check / 2, ticks_per_check / 2, ALL_STEPS, HEALTHY_US},
+                    progress(0), time_us());
+
+    for (;;) {
+        main_passes = main_passes + 1;
+        uarts_poll();
+        steps |= STEP_UARTS;
+        integration_poll(time_us());
+        steps |= STEP_LINKS;
+        adc_poll();
+        steps |= STEP_ADC;
+
+        const uint64_t now = time_us();
+        if (now >= next_check) {
+            next_check = now + CHECK_US;
+            heater_step(now);
+            steps |= STEP_HEATER;
+
+            // A late transfer counts as missing sensor progress for this check.
+            Gimbal::Progress seen = progress(steps);
+            if (sensors_timeouts() != last_timeouts) {
+                last_timeouts = sensors_timeouts();
+                seen.main_steps = 0;
+            }
+            const Gimbal::Verdict verdict = supervisor.check(seen, now);
+            if (verdict.feed) {
+                watchdog_feed();
+            }
+            if (verdict.became_healthy && integration_can_enter_loader()) {
+                boot_guard_mark_healthy(!motor_active());
+            }
+            steps = 0;
+
+            blink = (blink + 1) % 50;
+            const bool impaired = !clock_state.crystal_ok || !imu_identified();
+            leds_set(impaired && blink < 25, blink < 25);
+        }
+        __asm volatile("wfi");
+    }
+}
+
+}  // extern "C"
