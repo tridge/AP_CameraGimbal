@@ -44,6 +44,7 @@ void Trajectory::configure(const Axis_Profile &axis)
 void Trajectory::clear()
 {
     motion_ = Motion::HOLD;
+    returning_ = false;
     target_ = 0.0f;
     setpoint_rad_ = 0.0f;
     setpoint_rads_ = 0.0f;
@@ -52,6 +53,7 @@ void Trajectory::clear()
 void Trajectory::seed(float angle_rad, float rate_rads)
 {
     motion_ = Motion::HOLD;
+    returning_ = false;
     setpoint_rad_ = continuous_ ? wrap_angle(angle_rad) : clamp(angle_rad, min_rad_, max_rad_);
     setpoint_rads_ = clamp(rate_rads, -rate_max_rads_, rate_max_rads_);
 }
@@ -79,13 +81,41 @@ float Trajectory::error_rad(float measured_rad) const
     return continuous_ ? wrap_angle(error) : error;
 }
 
+void Trajectory::yield(float measured_rad, float max_error_rad)
+{
+    const float error = error_rad(measured_rad);
+    if (error <= max_error_rad && error >= -max_error_rad) {
+        return;
+    }
+    if (!returning_) {
+        returning_ = true;
+        return_rad_ = setpoint_rad_;
+    }
+    const float near_rad = measured_rad + clamp(error, -max_error_rad, max_error_rad);
+    setpoint_rad_ = continuous_ ? wrap_angle(near_rad) : clamp(near_rad, min_rad_, max_rad_);
+    setpoint_rads_ = 0.0f;
+}
+
+void Trajectory::expire(float measured_rad)
+{
+    if (returning_) {
+        motion_ = Motion::HOLD;
+    } else {
+        seed(measured_rad, 0.0f);
+    }
+}
+
 void Trajectory::advance(float dt_s)
 {
     float rate = 0.0f;
-    if (motion_ == Motion::RATE) {
+    const float goal = motion_ == Motion::ANGLE ? target_ : return_rad_;
+    if (returning_ && goal == setpoint_rad_) {
+        returning_ = false;
+    }
+    if (motion_ == Motion::RATE && !returning_) {
         rate = target_;
-    } else if (motion_ == Motion::ANGLE) {
-        const float distance = continuous_ ? wrap_angle(target_ - setpoint_rad_) : target_ - setpoint_rad_;
+    } else if (motion_ == Motion::ANGLE || returning_) {
+        const float distance = continuous_ ? wrap_angle(goal - setpoint_rad_) : goal - setpoint_rad_;
         rate = distance < 0.0f ? -stopping_rate(-distance, accel_max_radss_, dt_s)
                                : stopping_rate(distance, accel_max_radss_, dt_s);
     }
@@ -97,6 +127,10 @@ void Trajectory::advance(float dt_s)
     rate = clamp(rate, setpoint_rads_ - step_rads, setpoint_rads_ + step_rads);
     setpoint_rads_ = clamp(rate, -rate_max_rads_, rate_max_rads_);
     setpoint_rad_ += setpoint_rads_ * dt_s;
+    const float left = goal - setpoint_rad_;
+    if (returning_ && left < 1.0e-5f && left > -1.0e-5f) {
+        setpoint_rad_ = goal;  // rounding must not keep the return open
+    }
     if (continuous_) {
         setpoint_rad_ = wrap_angle(setpoint_rad_);
     } else if (setpoint_rad_ < min_rad_ || setpoint_rad_ > max_rad_) {

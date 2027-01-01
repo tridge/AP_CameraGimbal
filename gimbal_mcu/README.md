@@ -44,11 +44,21 @@ and voltage profiles without these thresholds are rejected. Each fault inhibits 
 
 | Fault | Meaning |
 | --- | --- |
-| `OPPOSED` | The joint travels against the demand without slowing, e.g. a reversed motor |
-| `STALLED` | The error persists while the joint stays still |
-| `TRACKING` | The error stays large |
+| `OPPOSED` | Our own demand drives the joint the wrong way, e.g. a reversed motor |
 | `SENSOR_MISMATCH` | Measured speed contradicts the change in measured angle |
 | `OVERSPEED` | Measured speed is beyond the profile's limit |
+| `STALLED`, `TRACKING` | Something held the joint away from its target for a minute at reduced demand |
+| `OVERLOAD` | High demand for about three minutes, to protect the motor from heat |
+
+A joint that moves against its demand may also be pushed by wind or a hand. To tell the
+two apart, the monitor turns the demand around for a few milliseconds. A wrongly driven
+joint brakes and comes back, and the fault latches. A pushed joint speeds up, and normal
+control returns.
+
+A joint that is held or kept far from its target is degraded, not faulted. It keeps trying
+at reduced demand, with its setpoint close to the joint, and goes back at normal speed once
+it is free. No new arm is needed. `Output::degraded_axes` and `degraded_reason` report it.
+Full demand remains available to brake a joint that moves faster than the speed limit.
 
 An optional start-up check limits demand after each arm until the joint follows a demand
 or holds its pose. Holding still is weak evidence, so the other checks stay on afterwards.
@@ -56,8 +66,8 @@ or holds its pose. Holding still is weak evidence, so the other checks stay on a
 Know the limits. The bounds in [test_protection.py](tests/test_protection.py) hold for the
 synthetic loads and gains, and count motion before inhibit only. A free joint coasts on.
 A reversed joint resting on its stop within the stall error trips only once it is asked to
-move further. Holding the camera away from its target for the stall time also trips, and
-so can a throw faster than the motor can brake.
+move further. A steady force above the degraded limit moves the joint to its stop. A throw
+beyond the overspeed limit still latches. A disconnected motor looks like a held joint.
 
 Not implemented yet: earth-frame control, which is refused, and the `pid_filtered` build.
 Target tick time is unverified.

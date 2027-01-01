@@ -17,7 +17,8 @@ namespace {
 constexpr float HUGE_LIMIT = 1.0e6f;
 // Valid but out of reach, for tests that hold a joint still or move it at will.
 constexpr Axis_Protection UNUSED_PROTECTION = {1.0f, 100.0f, 1.0f, 100.0f, 100.0f, 100000000, 200.0f,
-                                               100000000, 100.0f, 100000000, 0.0f, 0.0f, 0.0f, 0};
+                                               100000000, 100.0f, 100000000, 0.0f, 0.0f, 0.0f, 0,
+                                               1.0f, 1000, 2000, 1.0f, 101.0f, 2000, 200000000, 1.0f, 200000000};
 constexpr double PI_D = 3.14159265358979323846;
 
 // Limits chosen so each test sees only the limit it sets.
@@ -787,9 +788,10 @@ Profile guarded_profile()
 {
     Profile profile = bench_profile();
     for (Axis_Profile &axis : profile.axis) {
-        // 10% demand, 50 mrad of travel, half the speed; stall 20 mrad within 5 mrad for 50 ms;
+        // 10% demand, 50 mrad of travel, half the speed; held 20 mrad within 5 mrad for 50 ms;
         // tracking 400 mrad for 100 ms; 30 mrad of speed error within 50 ms.
-        axis.protection = {0.1f, 0.05f, 0.5f, 0.02f, 0.005f, 50000, 0.4f, 100000, 0.03f, 50000, 0.0f, 0.0f, 0.0f, 0};
+        axis.protection = {0.1f, 0.05f, 0.5f, 0.02f, 0.005f, 50000, 0.4f, 100000, 0.03f, 50000, 0.0f, 0.0f, 0.0f, 0,
+                           0.35f, 5000, 150000, 0.4f, 0.05f, 20000, 60000000, 1.0f, 60000000};
     }
     return profile;
 }
@@ -808,71 +810,223 @@ int ticks_to_fault(Rig &rig, uint8_t axis, float rate_rads, int limit)
     return 0;
 }
 
-void test_opposed_motion()
+// Protection against a damped inertia of 0.0002 kg m2 on a 0.02 N m drive, 100 rad/s2 at
+// full demand. gain -1 is a reversed motor. push_nm acts from outside.
+struct Plant_Rig : Rig {
+    float gain[AXIS_COUNT]{1.0f, 1.0f, 1.0f};
+    float push_nm[AXIS_COUNT]{};
+    bool held[AXIS_COUNT]{};
+
+    Plant_Rig() : Rig(plant_profile(), bench_gains(0.16f, 0.005f, 0.009f)) {}
+
+    static Profile plant_profile()
+    {
+        Profile profile = bench_profile();
+        profile.lease_us = 1000000000;
+        for (Axis_Profile &axis : profile.axis) {
+            axis.rate_max_rads = 1.0f;
+            axis.accel_max_radss = 20.0f;
+            axis.torque_max_nm = 0.02f;
+            // 25% demand, 17 mrad of travel; held at 26 mrad within 9 mrad for 300 ms; far at
+            // 260 mrad for 200 ms; no start-up check; 40% demand when degraded.
+            axis.protection = {0.25f, 0.0175f, 0.5f, 0.026f, 0.0087f, 300000, 0.26f, 200000, 0.105f, 100000,
+                               0.0f, 0.0f, 0.0f, 0, 0.35f, 5000, 150000, 0.4f, 0.052f, 200000, 60000000,
+                               0.38f, 174000000};
+        }
+        return profile;
+    }
+
+    void run(int ticks, const Command *first = nullptr)
+    {
+        for (int i = 0; i < ticks; i++) {
+            tick(i ? nullptr : first);
+            for (uint8_t axis = 0; axis < AXIS_COUNT; axis++) {
+                float &rate = sample.rate_rads[axis];
+                const float torque_nm = gain[axis] * output.axis[axis].torque_nm + push_nm[axis];
+                rate = held[axis] ? 0.0f : rate + (torque_nm - 0.0004f * rate) / 0.0002f * 0.001f;
+                sample.angle_rad[axis] += rate * 0.001f;
+                if (fabsf(sample.angle_rad[axis]) > 1.0f) {  // travel stop
+                    sample.angle_rad[axis] = copysignf(1.0f, sample.angle_rad[axis]);
+                    rate = 0.0f;
+                }
+            }
+        }
+    }
+};
+
+void test_reversed_or_pushed()
 {
     for (uint8_t axis = 0; axis < AXIS_COUNT; axis++) {
         for (const float sign : {1.0f, -1.0f}) {
-            Rig rig(guarded_profile(), bench_gains());
-            rig.activate();
-            // kp 1 and limit 0.5: 10% demand needs 50 mrad. At 1 rad/s that is tick 50, and
-            // 50 mrad more is tick 100. Allow two ticks for the demand to take effect.
-            near("trip tick", ticks_to_fault(rig, axis, sign, 300), 101, 2);
-            equal("cause", rig.output.fault_bits, fault_bit(Fault::OPPOSED));
-            yes("all axes inhibited", inhibited(rig.output));
-            rig.sample.rate_rads[axis] = 0.0f;
-            rig.controller.clear_fault();
-            rig.tick();
-            rig.controller.arm(Source::CAMERA);
-            rig.tick();
-            equal<int>("a new arm starts clean", rig.output.enabled_axes, ALL_AXES);
+            Plant_Rig reversed;
+            reversed.activate();
+            reversed.gain[axis] = -1.0f;
+            reversed.sample.rate_rads[axis] = sign * 0.3f;
+            reversed.run(300);
+            equal("reversed motor latches", reversed.output.fault_bits, fault_bit(Fault::OPPOSED));
+            yes("reversed motor inhibits all", inhibited(reversed.output));
+
+            // Stronger than the motor, so the joint is driven against full demand.
+            Plant_Rig pushed;
+            pushed.activate();
+            pushed.push_nm[axis] = sign * 0.03f;
+            pushed.run(300);
+            equal("a stronger push does not latch", pushed.output.fault_bits, 0U);
+            equal<int>("still trying", pushed.output.enabled_axes, ALL_AXES);
+            yes("the push really won", fabsf(pushed.sample.angle_rad[axis]) > 0.5f);
+
+            // Both at once: the drive adds to a push of a quarter of its strength.
+            Plant_Rig both;
+            both.activate();
+            both.gain[axis] = -1.0f;
+            both.push_nm[axis] = sign * 0.005f;
+            both.run(300);
+            equal("reversed and pushed latches", both.output.fault_bits, fault_bit(Fault::OPPOSED));
         }
     }
-    // Braking: the same travel against the demand, but losing speed, is healthy.
-    Rig braking(guarded_profile(), bench_gains());
-    braking.activate();
-    float rate = 4.0f;
-    for (int i = 0; i < 200; i++) {
-        rate *= 0.97f;  // travels 4/0.03 = 133 mrad in all, halving every 23 ticks
-        braking.sample.rate_rads[YAW] = rate;
-        braking.sample.angle_rad[YAW] += rate * 0.001f;
-        braking.tick();
+    // An abrupt end of the push during the test must not look like a reversed motor.
+    unsigned latched = 0;
+    for (int length = 10; length < 60; length++) {
+        Plant_Rig bump;
+        bump.activate();
+        bump.push_nm[YAW] = 0.03f;
+        bump.run(length);
+        bump.push_nm[YAW] = 0.0f;
+        bump.run(1500);
+        latched += bump.output.fault_bits != 0 || fabsf(bump.sample.angle_rad[YAW]) > 0.01f;
     }
-    equal("braking is not opposed motion", braking.output.fault_bits & fault_bit(Fault::OPPOSED), 0U);
+    equal("bumps of 10 to 59 ms that latch or do not recover", latched, 0U);
 }
 
-void test_stall_and_tracking()
+void test_reversed_on_a_stop()
 {
+    for (const float gain : {1.0f, -1.0f}) {
+        Plant_Rig rig;
+        rig.sample.angle_rad[PITCH] = 1.0f;
+        rig.activate();
+        rig.gain[PITCH] = gain;
+        rig.held[PITCH] = gain > 0.0f;  // a hand pins the healthy joint to the same stop
+        Command command = rig.command(Mode::ANGLE, 1000000);
+        command.angle_rad[PITCH] = 0.8f;
+        rig.run(600, &command);
+        equal("only the reversed motor latches", rig.output.fault_bits, gain < 0.0f ? fault_bit(Fault::OPPOSED) : 0U);
+    }
+}
+
+void test_held_and_released()
+{
+    for (const float offset_rad : {0.04f, -0.15f, 0.6f}) {
+        Plant_Rig rig;
+        rig.activate();
+        rig.sample.rate_rads[YAW] = 0.0f;
+        rig.held[YAW] = true;
+        for (int i = 0; i < 300; i++) {  // moved by hand at a steady speed
+            rig.sample.angle_rad[YAW] += offset_rad / 300.0f;
+            rig.sample.rate_rads[YAW] = offset_rad / 0.3f;
+            rig.tick();
+        }
+        rig.run(10000);
+        equal<int>("held: all axes still enabled", rig.output.enabled_axes, ALL_AXES);
+        equal<int>("held: reported", rig.output.degraded_axes, axis_bit(YAW));
+        yes("held: reason", rig.output.degraded_reason[YAW] == Degraded::HELD);
+        yes("held: demand at most 40%", fabsf(rig.output.axis[YAW].torque_nm) <= 0.00801f);
+        rig.held[YAW] = false;
+        float fastest = 0.0f, past = 0.0f;
+        for (int i = 0; i < 2500; i++) {
+            rig.run(1);
+            fastest = fmaxf(fastest, fabsf(rig.sample.rate_rads[YAW]));
+            past = fmaxf(past, -copysignf(1.0f, offset_rad) * rig.sample.angle_rad[YAW]);
+        }
+        near("released: back where it was", rig.sample.angle_rad[YAW], 0.0, 0.005);
+        yes("released: no faster than a commanded move", fastest < 1.25f);
+        yes("released: little overshoot", past < 0.026f);
+        equal<int>("released: full demand again", rig.output.degraded_axes, 0);
+        equal("released: no fault and no new arm", rig.output.fault_bits, 0U);
+    }
+}
+
+void test_motor_heat()
+{
+    Plant_Rig held;
+    held.activate();
+    held.held[PITCH] = true;
+    held.sample.angle_rad[PITCH] = 0.1f;
+    held.run(59000);
+    equal<int>("59 s hold stays enabled", held.output.enabled_axes, ALL_AXES);
+    held.run(2000);
+    equal("60 s hold inhibits", held.output.fault_bits, fault_bit(Fault::STALLED));
+    yes("60 s hold inhibits every axis", inhibited(held.output));
+
+    // 39% demand is under the 40% degraded limit, so only the long limit applies. The
+    // position error that gives 7.8 mN m is 49 mrad, which is also a hold.
+    Plant_Rig wind;
+    wind.activate();
+    wind.push_nm[YAW] = 0.0078f;
+    wind.run(170000);
+    equal("170 s at 39% stays enabled", wind.output.fault_bits, 0U);
+    wind.run(6000);
+    equal("about 174 s at 39% inhibits", wind.output.fault_bits, fault_bit(Fault::OVERLOAD));
+
+    Plant_Rig breeze;
+    breeze.activate();
+    breeze.push_nm[YAW] = 0.0072f;
+    breeze.run(200000);
+    equal("36% can go on", breeze.output.fault_bits, 0U);
+}
+
+void test_hold_limits()
+{
+    // 45% push against a 40% limit: the joint gives way, but full braking keeps it slow.
+    Plant_Rig losing;
+    losing.activate();
+    losing.push_nm[YAW] = 0.009f;
+    float fastest = 0.0f;
+    for (int i = 0; i < 4000; i++) {
+        losing.run(1);
+        fastest = fmaxf(fastest, fabsf(losing.sample.rate_rads[YAW]));
+    }
+    equal("giving way is not a fault", losing.output.fault_bits, 0U);
+    // Full braking starts at 1 rad/s. A probe can add 0.029 N m / 0.0002 kg m2 for about 8 ms.
+    yes("giving way stays slow", fastest > 0.1f && fastest < 1.0f + 1.16f + 0.15f);
+
     Rig rig(guarded_profile(), bench_gains());
     rig.activate();
     Command command = rig.command(Mode::ANGLE, 1000000);
-    command.angle_rad[PITCH] = 0.021f;  // just above the stall error, reached within 3 ticks
+    command.angle_rad[PITCH] = 0.021f;  // just above the hold error, reached within 3 ticks
     rig.tick(&command);
     int ticks = 0;
-    while (rig.output.state == State::ACTIVE && ticks < 300) {
+    while (!rig.output.degraded_axes && ticks < 300) {
         rig.tick();
         ticks++;
     }
-    near("stall tick", ticks, 52, 2);
-    equal("stall cause", rig.output.fault_bits, fault_bit(Fault::STALLED));
-    yes("stall inhibits all", inhibited(rig.output));
+    near("hold recognised", ticks, 52, 2);
+    equal<int>("only that axis is reduced", rig.output.degraded_axes, axis_bit(PITCH));
 
     Rig small(guarded_profile(), bench_gains());
     small.activate();
     command = small.command(Mode::ANGLE, 1000000);
     command.angle_rad[PITCH] = 0.019f;
+    int degraded = 0;
     for (int i = 0; i < 500; i++) {
         small.tick(i ? nullptr : &command);
+        degraded += small.output.degraded_axes != 0;
     }
-    equal("error below the stall limit is allowed", small.output.fault_bits, 0U);
+    equal("a smaller error is not a hold", degraded, 0);
 
-    // The joint creeps, so it is not stalled, but it stays 0.5 rad behind.
     Rig behind(guarded_profile(), bench_gains());
     behind.activate();
     command = behind.command(Mode::ANGLE, 1000000);
     command.angle_rad[YAW] = 0.9f;  // 10 rad/s, so the error passes 0.4 rad on tick 42
     behind.tick(&command);
-    near("tracking tick", 1 + ticks_to_fault(behind, YAW, 0.15f, 400), 142, 3);
-    equal("tracking cause", behind.output.fault_bits, fault_bit(Fault::TRACKING));
+    ticks = 1;
+    while (!behind.output.degraded_axes && ticks < 400) {
+        behind.sample.rate_rads[YAW] = 0.15f;  // creeps, so it is not held still
+        behind.sample.angle_rad[YAW] += 0.00015f;
+        behind.tick();
+        ticks++;
+    }
+    near("large error recognised", ticks, 142, 3);
+    yes("large error reason", behind.output.degraded_reason[YAW] == Degraded::TRACKING);
 }
 
 void test_sensor_mismatch()
@@ -940,8 +1094,12 @@ void test_startup()
 
     Rig wrong(profile, bench_gains(10.0f));
     wrong.activate();
-    int tick = ticks_to_fault(wrong, YAW, -1.0f, 200);
-    yes("wrong motion never proves the axis", tick > 0 && (wrong.output.fault_bits & fault_bit(Fault::OPPOSED)) != 0);
+    for (int i = 0; i < 200; i++) {
+        wrong.sample.rate_rads[YAW] = -1.0f;
+        wrong.sample.angle_rad[YAW] -= 0.001f;
+        wrong.tick();
+    }
+    yes("motion against the demand never proves the axis", (wrong.output.unproven_axes & axis_bit(YAW)) != 0);
 }
 
 // A joint with 100 rad/s2 of authority cannot follow a 1000 rad/s2 trajectory. It saturates
@@ -955,7 +1113,8 @@ void test_saturated_steps()
             axis.rate_max_rads = 2.0f;
             axis.torque_max_nm = 0.02f;
             axis.protection = {0.25f, 0.052f, 0.5f, 0.026f, 0.0087f, 500000, 0.26f, 200000, 0.052f, 100000,
-                               0.0f, 0.0f, 0.0f, 0};
+                               0.0f, 0.0f, 0.0f, 0, 0.35f, 5000, 150000, 0.4f, 0.052f, 200000, 60000000, 0.38f,
+                               174000000};
         }
         Rig rig(profile, bench_gains(3.2f, 0.005f, 0.04f));
         rig.activate();
@@ -991,8 +1150,11 @@ const Case CASES[] = {
     {"CORE-TRAJECTORY", "trajectory_limits", test_trajectory_limits},
     {"CORE-TRAJECTORY", "mode_change", test_mode_change},
     {"CORE-TRAJECTORY", "continuous_yaw", test_continuous_yaw},
-    {"CORE-PROTECTION", "opposed_motion", test_opposed_motion},
-    {"CORE-PROTECTION", "stall_and_tracking", test_stall_and_tracking},
+    {"CORE-PROTECTION", "reversed_or_pushed", test_reversed_or_pushed},
+    {"CORE-PROTECTION", "reversed_on_a_stop", test_reversed_on_a_stop},
+    {"CORE-PROTECTION", "held_and_released", test_held_and_released},
+    {"CORE-PROTECTION", "hold_limits", test_hold_limits},
+    {"CORE-PROTECTION", "motor_heat", test_motor_heat},
     {"CORE-PROTECTION", "sensor_mismatch", test_sensor_mismatch},
     {"CORE-PROTECTION", "startup", test_startup},
     {"CORE-PROTECTION", "saturated_steps", test_saturated_steps},

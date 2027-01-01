@@ -18,6 +18,11 @@ public:
     void move_to(float angle_rad);
     void move_at(float rate_rads);
     void advance(float dt_s);
+    // Keep the setpoint near a joint that something else is moving. Once it lets go, the
+    // setpoint returns to where it was, or to its target, within the normal limits.
+    void yield(float measured_rad, float max_error_rad);
+    // Stop a motion at once. A yielding axis still returns to the pose it was holding.
+    void expire(float measured_rad);
 
     bool moving() const { return motion_ != Motion::HOLD; }
     float setpoint_rad() const { return setpoint_rad_; }
@@ -34,7 +39,9 @@ private:
     float setpoint_rad_{};
     float setpoint_rads_{};
     float target_{};  // rad or rad/s, chosen by motion_
+    float return_rad_{};  // pose to go back to while returning_
     bool continuous_{};
+    bool returning_{};
     Motion motion_{Motion::HOLD};
 };
 

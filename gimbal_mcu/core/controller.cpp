@@ -201,11 +201,19 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
 uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
 {
     uint32_t faults = 0;
+    bool probe_started = false;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         if (present_axes_ & axis_bit(i)) {
             const float angle = sample.angle_rad[i];
+            const bool was_probing = axis_[i].monitor.probing();
             faults |= axis_[i].monitor.check(now_us, sample.time_us, angle, sample.rate_rads[i],
                                              axis_[i].trajectory.error_rad(angle));
+            probe_started = probe_started || (!was_probing && axis_[i].monitor.probing());
+        }
+    }
+    for (uint8_t i = 0; i < AXIS_COUNT && probe_started; i++) {
+        if (present_axes_ & axis_bit(i)) {
+            axis_[i].monitor.join_probe(now_us, sample.angle_rad[i], sample.rate_rads[i]);
         }
     }
     return faults;
@@ -327,6 +335,10 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
             continue;
         }
         Axis_State &axis = axis_[i];
+        if (axis.monitor.degraded() != Degraded::NONE) {
+            axis.trajectory.yield(sample.angle_rad[i], axis.monitor.limits().yield_error_rad);
+            axis.algorithm.reset();  // a long hold must not wind up the integrator
+        }
         axis.trajectory.advance(dt_s);
         bool saturated = false;
         if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
@@ -334,7 +346,7 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
                                  dt_s, axis.monitor.demand_limit(), demand[i], saturated)) {
             return false;
         }
-        axis.monitor.applied(demand[i]);
+        axis.monitor.shape(demand[i]);
         if (saturated) {
             saturated_axes |= axis_bit(i);
         }
@@ -363,6 +375,13 @@ void Controller::publish(Output &output) const
         output.setpoint_rads[i] = axis_[i].trajectory.setpoint_rads();
         if (state_ == State::ACTIVE && (present_axes_ & axis_bit(i)) && !axis_[i].monitor.proven()) {
             output.unproven_axes |= axis_bit(i);
+        }
+        if (state_ == State::ACTIVE && (present_axes_ & axis_bit(i))) {
+            output.degraded_reason[i] = axis_[i].monitor.degraded();
+            output.probing = output.probing || axis_[i].monitor.probing();
+            if (output.degraded_reason[i] != Degraded::NONE) {
+                output.degraded_axes |= axis_bit(i);
+            }
         }
     }
 }
@@ -414,7 +433,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
             // Freeze at once instead of ramping down: an expired rate must not integrate.
             for (uint8_t i = 0; i < AXIS_COUNT; i++) {
                 if (axis_[i].trajectory.moving()) {
-                    axis_[i].trajectory.seed(sample.angle_rad[i], 0.0f);
+                    axis_[i].trajectory.expire(sample.angle_rad[i]);
                     mode_[i] = Mode::HOLD;
                 }
             }

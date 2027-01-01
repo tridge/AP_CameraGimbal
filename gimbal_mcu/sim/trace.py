@@ -36,6 +36,7 @@ def profile_hash():
 def observed(output):
     return {"enabled_axes": output.enabled_axes, "state": output.state, "fault_bits": output.fault_bits,
             "command_result": output.command_result, "stop_reason": output.stop_reason,
+            "degraded_reason": list(output.degraded_reason), "probing": output.probing,
             "torque_nm": [pack(axis.torque_nm) for axis in output.axis],
             "voltage_v": [pack(axis.voltage_v) for axis in output.axis],
             "setpoint_rad": [pack(value) for value in output.setpoint_rad]}

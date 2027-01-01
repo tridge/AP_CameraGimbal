@@ -48,11 +48,12 @@ enum class Fault : uint8_t {
     OVERSPEED,
     DRIVE,            // actuator driver reported a failure
     CONTROL,          // control algorithm rejected its inputs
-    OPPOSED,          // joint runs away from the demand, e.g. a reversed motor
-    STALLED,          // joint does not move although its error persists
-    TRACKING,         // error stays large
+    OPPOSED,          // our own demand drives the joint the wrong way, e.g. a reversed motor
+    STALLED,          // held in place for Axis_Protection::held_max_us
+    TRACKING,         // kept far from its target for held_max_us
     SENSOR_MISMATCH,  // measured speed contradicts the change in measured angle
-    LAST = SENSOR_MISMATCH,
+    OVERLOAD,         // high demand for Axis_Protection::sustained_us
+    LAST = OVERLOAD,
     NONE = 255,
 };
 
@@ -60,6 +61,13 @@ constexpr uint32_t fault_bit(Fault fault)
 {
     return fault == Fault::NONE ? 0U : uint32_t{1} << static_cast<uint8_t>(fault);
 }
+
+// Why an axis works with reduced demand. It recovers by itself, without a new arm.
+enum class Degraded : uint8_t {
+    NONE,
+    HELD,      // something holds the joint still, away from its setpoint
+    TRACKING,  // something keeps the joint far from its setpoint
+};
 
 enum class Stop_Reason : uint8_t { NONE, DISARMED, LEASE_EXPIRED, FAULT, UPDATE };
 
@@ -130,6 +138,9 @@ struct Output {
     float setpoint_rad[AXIS_COUNT];
     float setpoint_rads[AXIS_COUNT];
     uint8_t unproven_axes;  // still limited by the start-up check
+    uint8_t degraded_axes;  // enabled, but yielding to an outside force
+    Degraded degraded_reason[AXIS_COUNT];
+    bool probing;           // a demand is briefly turned around to tell a push from a runaway
 };
 
 // Counters stop at their maximum instead of wrapping.
