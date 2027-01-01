@@ -1077,7 +1077,7 @@ MUTANTS = {
 }
 
 
-def verdicts(names, jobs):
+def verdicts(names, jobs, run):
     results = []
     with ProcessPoolExecutor(jobs, max_tasks_per_child=1) as pool:
         for future in as_completed([pool.submit(run, n) for n in names]):
@@ -1122,7 +1122,7 @@ def main():
         if result.returncode:
             print(f"gimbal-mcu-usbdev-test: BLOCKED, {variant} does not build\n{result.stderr}")
             return 2
-    results = verdicts(chosen, options.jobs)
+    results = verdicts(chosen, options.jobs, run)
     failed = sorted(r["case"] for r in results if r["state"] != "ok")
     (suite.BUILD / "results.json").write_text(json.dumps(sorted(results, key=lambda r: r["case"]), indent=1) + "\n")
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed {failed}")

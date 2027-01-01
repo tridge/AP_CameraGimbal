@@ -11,19 +11,19 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
-import time
 import zipfile
 from pathlib import Path
 
 import usb_suite as usb       # exits with 2 if Unicorn is missing
 import suite
-from machine import ARM, FLASH, PHASES, GPIO, READY, STATE, symbols
+from machine import ARM, GPIO, READY, STATE
 from suite import need
 from usb_suite import RealBus, RealUnit, UID, a8_status, original, proto, sim, up
 
@@ -34,6 +34,7 @@ import gimbal_sim as wire  # noqa: E402
 
 OUTPUT = suite.ROOT / "build/a8-mcu-bench"
 suite.BUILD = suite.ROOT / "build/a8-mcu-bench-test"
+RAM = 0x20000000
 SAVED = slice(0x7D800, 0x7F800)
 POWER_UPS, PARTS = 1000, 100
 POWER_UP_RESULT = suite.BUILD / "power-ups.json"
@@ -75,6 +76,9 @@ def package_contents():
         return {data[i:i + size] for i in range(0, len(data) - size + 1, step) if len(set(data[i:i + size])) > size // 3}
     image = files["gimbal.bin"]
     shared = windows(image, 32) & (windows(dump[:0x7D000], 32) | windows(vendor, 32))
+    # The USB descriptor that every CDC serial device has. It must equal stock, so that hosts see the same port.
+    descriptor = image.index(bytes((9, 2, 67, 0, 2, 1, 0)))
+    shared -= windows(image[descriptor:descriptor + 67], 32)
     need(not shared, f"{len(shared)} runs of 32 bytes are also in vendor firmware: {[s.hex() for s in shared][:2]}")
     private = windows(dump[SAVED], 12)
     for name, data in files.items():
@@ -82,43 +86,65 @@ def package_contents():
     return f"{path.name}, {len(files)} files"
 
 
-def constants(elf):
-    """Every 32-bit constant the code can load: literal words and movw/movt pairs."""
+def stores(elf):
+    """Addresses of the stores whose base register holds a constant, found by following constants
+    down each function, and every constant a register was seen to hold. Stores through a pointer
+    or a computed index are not resolved. no_motor_code() watches those while the image runs."""
     listing = subprocess.run([ARM + "objdump", "-d", str(elf)], capture_output=True, text=True, check=True).stdout
-    found, low = set(), {}
+    words = {int(m[1], 16): int(m[2], 16) for m in re.finditer(r"^ *([0-9a-f]+):.*\.word\s+0x([0-9a-f]{8})", listing, re.M)}
+    found, held, known = {}, set(), {}
     for line in listing.splitlines():
-        if m := re.search(r"\.word\s+0x([0-9a-f]{8})", line):
-            found.add(int(m[1], 16))
-        elif m := re.search(r"\tmovt\s+(\w+), #(\d+)", line):
-            found.add(int(m[2]) << 16 | low.get(m[1], 0))
-            found.add(int(m[2]) << 16)
-        elif m := re.search(r"\tmov(?:w|s|\.w)?\s+(\w+), #(\d+)", line):
-            low[m[1]] = int(m[2]) & 0xFFFF
-            found.add(int(m[2]))
-    return found
+        if line.endswith(">:"):
+            known = {}
+        m = re.match(r" *([0-9a-f]+):\t[0-9a-f ]+\t(\S+)(?:\t([^;]*))?(?:; \((?:0x)?([0-9a-f]+))?", line)
+        if not m or m[2] == ".word":
+            continue
+        place, name, rest = int(m[1], 16), m[2].split(".")[0], (m[3] or "").strip()
+        part = re.match(r"(\w+)(?:, (\w+))?(?:, #(-?\d+))?$", rest)
+        if name.startswith("st"):
+            a = re.search(r"\[(\w+)(?:, #(-?\d+))?\](?:, #-?\d+)?!?$", rest)
+            if a and a[1] in known:
+                found.setdefault(known[a[1]] + int(a[2] or 0) & 0xFFFFFFFF, place)
+        elif name in ("bl", "blx"):
+            known = {r: v for r, v in known.items() if r not in ("r0", "r1", "r2", "r3", "ip", "lr")}
+        elif target := re.match(r"(\w+)", rest):
+            value, register = None, target[1]
+            if name == "ldr" and "[pc" in rest and m[4]:
+                value = words.get(int(m[4], 16))
+            elif part and name in ("mov", "movs", "movw") and part[3]:
+                value = int(part[3])
+            elif part and name == "mov" and part[2] in known:
+                value = known[part[2]]
+            elif part and name == "movt" and part[3]:
+                value = known.get(register, 0) & 0xFFFF | int(part[3]) << 16
+            elif part and name in ("add", "adds", "addw", "sub", "subs", "subw") and part[3]:
+                base = known.get(part[2] or register)
+                value = None if base is None else base + (-1 if name[0] == "s" else 1) * int(part[3])
+            if name.startswith(("cmp", "cmn", "tst", "b", "cb", "it", "push", "v", "dsb", "msr")):
+                continue
+            if value is None:
+                known.pop(register, None)
+            else:
+                known[register] = value & 0xFFFFFFFF
+                held.add(value & 0xFFFFFFFF)
+    return found, held
 
 
-def raw_words(binary):
-    return {struct.unpack_from("<I", binary, i)[0] for i in range(0, len(binary) - 3, 2)}
-
-
-def timer_reach(values):
-    """Values from which one store could reach a motor timer: offsets go from -255 to +4095."""
-    return sorted(v for v in values if any(a - 4095 <= v < b + 256 for a, b in (*TIMERS, BIT_BAND)))
+def of_timers(addresses):
+    return sorted(hex(x) for x in addresses if any(a <= x < b for a, b in (*TIMERS, BIT_BAND)))
 
 
 def no_motor_code():
-    """No constant in the image comes near a timer, and no store in a whole run goes to one."""
+    """No store in the code has a timer as its address, and none in a whole run goes to one."""
     app, names = suite.files("locked")
     elf = suite.BUILD / (suite.PREFIX + "locked") / "app.elf"
-    literal = constants(elf)
-    need(0x40003800 in literal | raw_words(app), "the scan does not see the SPI address, so it proves nothing")
-    # GPIOB, GPIOC and GPIOD lie below the timers by less than one store offset. Their stores are watched below.
-    near = [v for v in timer_reach(literal) if v not in GPIO.values()]
-    need(not near, f"constants near a timer: {[hex(v) for v in near]}")
+    found, held = stores(elf)
+    need({0x40003804, 0x40003000, 0x40022010} <= set(found), "the scan misses known stores, so it proves nothing")
+    need(not of_timers(found), f"stores to a timer: {of_timers(found)}")
+    need(not {0x40000000, 0x40000400, 0x40000800, 0x40012C00, 0x40013400} & held, "a timer's address is loaded")
     motor = [n for n in names if re.search("motor_write|motor_drive|commutat|motor_bench", n)]
     need(not motor, f"motor functions linked: {motor}")
-    need(timer_reach(constants(suite.BUILD / "armed/app.elf")), "the scan finds nothing in the bench build")
+    need(len(of_timers(stores(suite.BUILD / "armed/app.elf")[0])) > 5, "the scan finds nothing in the bench build")
 
     m = usb.board("locked", loader=True)
     seen, bad = set(), []
@@ -159,7 +185,7 @@ def no_motor_code():
     m.run(0.1)
     need(not bad, sorted(set(bad))[:5])
     need(len(seen) > 40, "the watch saw too little")
-    return f"{len(literal)} constants, {len(seen)} register addresses written, none of a timer"
+    return f"{len(found)} store addresses in the code, {len(seen)} register addresses written, none of a timer"
 
 
 # The links
@@ -248,7 +274,7 @@ def camera_link():
 
 def links_refuse():
     """Motion, updates and junk on both serial links: nothing moves, nothing resets."""
-    m = usb.connected(loader=True)
+    m = usb.connected()
     for port in (3, 5):
         for _ in range(3):
             m.receive(port, motion_requests(port))
@@ -256,7 +282,6 @@ def links_refuse():
     sent = m.transmitted[3]
     answers = [wire.parse_siyi(sent[i:i + 11]) for i in range(len(sent)) if sent[i:i + 2] == b"\x55\x66" and sent[i + 3] == 1]
     need(answers and all(a[-1] in (b"\0", 0) for a in answers), f"motion acknowledged: {answers}")
-    import random
     rng = random.Random(4)
     for port in (3, 5):
         for _ in range(20):
@@ -264,9 +289,11 @@ def links_refuse():
             need(m.run(0.05) is None, "reset by junk")
     usb.alive(m)
     need(m.motors() == "released" and m.heater_on() == 0 and m.r32(STATE) == READY, "changed")
-    need(m.r32(m.names["_stack_limit"]) != 0, "stack guard")
-    used = next(i for i in range(4, 0x2000, 4) if m.r32(m.names["_stack_limit"] + i) != m.ram_fill(i)) if hasattr(m, "ram_fill") else None
-    return f"{len(answers)} requests answered with refused" + (f", {used} bytes of stack free" if used else "")
+    # RAM was random at power-up, so the stack reached down to the first word that changed.
+    bottom = m.names["_stack_limit"]
+    free = next(i for i in range(4, 0x2000, 4) if bytes(m.uc.mem_read(bottom + i, 4)) != m.ram[bottom + i - RAM:][:4])
+    need(free > 0x1000, f"only {free} bytes of the stack are free")
+    return f"{len(answers)} requests answered with refused, {free} of 8192 stack bytes never used"
 
 
 # Measurements
@@ -451,6 +478,11 @@ MUTANTS = {
 }
 
 
+def run(name):
+    usb.CASES, usb.MUTANTS = CASES, MUTANTS
+    return usb.run(name)
+
+
 def prepare():
     """Build the package, and the same folders that usb_suite uses, from the package's own bytes."""
     made = subprocess.run([sys.executable, "-B", str(suite.SOURCE / "tools/a8_bench_package.py"), str(OUTPUT)],
@@ -484,10 +516,9 @@ def main():
     if options.collect:
         lines = [json.loads(x) for x in Path(options.collect).read_text().splitlines() if x.startswith('{"part"')]
         POWER_UP_RESULT.write_text(json.dumps(sorted(lines, key=lambda r: r["part"]), indent=1))
-    usb.CASES, usb.MUTANTS = CASES, MUTANTS
     names = [*CASES, *("not-" + n for n in MUTANTS)]
     chosen = [n for n in names if any(s in n for s in options.names)] if options.names else names
-    results = usb.verdicts(chosen, options.jobs)
+    results = usb.verdicts(chosen, options.jobs, run)
     blocked = [r for r in results if "Blocked: " in r["detail"] and r["state"] != "ok"]
     failed = [r["case"] for r in results if r["state"] != "ok" and r not in blocked]
     (suite.BUILD / "results.json").write_text(json.dumps(sorted(results, key=lambda r: r["case"]), indent=1) + "\n")

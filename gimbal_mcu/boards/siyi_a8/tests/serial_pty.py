@@ -68,6 +68,7 @@ def transport():
     far = Terminal()                # a new terminal echoes, edits lines and acts on ^C
     os.write(far.master, b"before\n")
     time.sleep(0.05)
+    need(os.read(far.master, 100) == b"before\r\n", "a new terminal should echo")
     near = far.open()
     need(near.read(0.1) == b"", "kept bytes from before it was opened")
     mode = termios.tcgetattr(near.fd)
