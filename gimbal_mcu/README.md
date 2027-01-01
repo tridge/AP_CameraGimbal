@@ -5,22 +5,48 @@ Start with the [portable controller specification](../docs/gimbal-mcu.md) and
 planned work. The tests and code available today are described below.
 
 This is the experimental controller inside AP_CameraGimbal. Run its tests from the
-repository root with a host C compiler, Python 3 and Make.
+repository root. They need a host C and C++ compiler, Python 3, Make and, for the core
+and profile tests, the GNU Arm toolchain. Set `GIMBAL_ARM_PREFIX` if it is not in
+`/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-`.
 
 ```sh
-make -f tools/dev.mk gimbal-mcu-test
+make -f tools/dev.mk gimbal-mcu-test              # six baseline tests
+make -f tools/dev.mk gimbal-mcu-core-test         # controller rules, mutants, Cortex-M4F compile
+make -f tools/dev.mk gimbal-mcu-profiles-test     # profiles, linker maps, resource limits
+make -f tools/dev.mk gimbal-mcu-closed-loop-test  # A8 frames through controller and mechanics
 ```
 
-The test target builds [axis_pid.c](axis_pid.c) as a host library in
-`build/gimbal_mcu/`. The same C11 source can compile for Cortex-M4. Each joint
-owns its integral state. The caller supplies a position error in radians,
-measured speed in radians per second and sample interval in seconds. The output
-is bounded torque. An invalid sample resets the integrator and returns failure.
+The last three write `build/gimbal_mcu/<run_id>/<task>/report.json` with a log, maps and
+traces. Replay a recorded run with `python3 -m gimbal_mcu.sim.trace <trace.ndjson>`.
+
+## Controller
+
+[core/controller.h](core/controller.h) is the public interface. The caller owns each
+`Gimbal::Controller`, calls `init`, steps it until READY, calls `arm`, then supplies one
+sample and at most one command per tick. Rules worth knowing before changing it
+
+- Any failed check on a present axis inhibits all axes in that tick and latches.
+  `clear_fault` returns to the checks. Arming is a separate request.
+- A command describes the whole motion. Axes it does not select hold.
+- Motion stops at the command's own expiry. The lease lasts longer, and its expiry
+  inhibits. `KEEP_ALIVE` extends the lease but never the motion.
+- A command received before the arm, or older than the last accepted one, is refused.
+
+One algorithm is compiled in, `pid_min` or `servo_min`. `pid_min` calls the C11
+[axis_pid.c](axis_pid.c), which stays the numerical reference. Board profiles under
+`boards/` hold every hardware number. Both current profiles are synthetic.
+
+Not implemented yet: earth-frame control, which is refused, the `pid_filtered` build and
+a fault for an axis that runs away or stalls while staying within its speed and travel.
+Target tick time is unverified.
+
+## Simulation
 
 [MechanicalA8](simulation.py) reuses the [SITL gimbal](../sitl/gimbal_sim.py)
-for A8 private UART framing, SIYI commands, target limits and mounting transforms.
-The host advances independent roll, pitch and yaw joints in 1 ms steps. The
-controller sees simulated joint angles and rates. A torque pulse tests recovery.
+for A8 private UART framing, SIYI commands and mounting transforms. Targets, limits,
+timeouts and torque come from the C++ controller. The host advances independent roll,
+pitch and yaw joints in 1 ms steps. The controller sees only simulated sensors, which
+can add bias, quantization, delay, jitter and dropouts.
 
 The offline tuner searches a small grid per axis and scores integrated absolute
 angle error. It rejects excessive overshoot and final error. It keeps the baseline
@@ -28,6 +54,6 @@ unless a candidate improves both the nominal response and a reversed step with
 25% more inertia. Tests check a third load independently.
 
 All gains and mechanical parameters are synthetic. The model omits axis coupling,
-motor electronics, encoder noise and physical stops. The test target has no
-motor output or flashing path. The default SITL simulator and camera release
+gravity imbalance, base motion, dry friction and motor electronics. The test targets
+have no motor output or flashing path. The default SITL simulator and camera release
 packages are unchanged.

@@ -5,8 +5,12 @@ from itertools import product
 from math import degrees, radians
 from pathlib import Path
 
-from sitl.gimbal_sim import Gimbal, clamp
+from sitl.gimbal_sim import Gimbal
 from sitl.target_properties import transform
+from .sim import controller
+from .sim.controller import AXES
+from .sim.plant import Joint, Sensors
+from .sim.trace import Recorder
 
 DT = 0.001
 TORQUE_LIMIT = 0.020
@@ -74,18 +78,54 @@ def tune(inertia):
 
 
 class MechanicalA8(Gimbal):
-    """Use the existing A8 protocol and transforms with a deterministic clock."""
+    """A8 wire protocol and mechanics around the portable controller.
 
-    def __init__(self, mounting_direction, gains):
+    The parent class decodes frames and applies mounting transforms. Every joint
+    target, limit, timeout and torque comes from Gimbal::Controller. Joints move only
+    in advance(), on a virtual clock. The adapter arms once at start, like a stock
+    gimbal, and never again by itself.
+    """
+
+    TICK_US = 1000
+    # Synthetic adapter choices. A rate must be repeated, so a lost stop cannot run on.
+    RATE_LIFETIME_US = 600_000
+    ANGLE_LIFETIME_US = 5_000_000
+
+    def __init__(self, mounting_direction, gains, sensors=None, substeps=1, auto_arm=True, polarity=(1, 1, 1)):
         super().__init__(mounting_direction, "a8")
         self.roll_rate = 0.0
+        self.now_us = 0
+        self.substeps = substeps
+        self.sensors = sensors or Sensors()
+        self.polarity = polarity  # -1 models a motor wired backwards
+        ordered = [gains[name] for name in AXES]
+        self.controller = controller.Controller(ordered)
+        self.recorder = Recorder(ordered, self.sensors.seed)
+        self.expected = {}  # fields an observer expects from here on
+        self.output = None
         self.axes = {}
-        self.setpoints = {}
-        for name, inertia in INERTIA.items():
-            angle = getattr(self, name)
-            self.axes[name] = Axis(inertia, Controller(*gains[name], TORQUE_LIMIT),
-                                   radians(angle))
-            self.setpoints[name] = angle
+        for index, name in enumerate(AXES):
+            low, high, _, _ = controller.limits(index)
+            self.axes[name] = Joint(INERTIA[name], radians(getattr(self, name)), low=low, high=high)
+        self._motion = None
+        self._alive = False
+        self._events = []
+        if auto_arm:
+            self.advance(2)
+            self.arm()
+            self.advance(1)
+
+    def arm(self):
+        self._events.append("arm")
+        return self.controller.arm()
+
+    def disarm(self):
+        self._events.append("disarm")
+        self.controller.disarm()
+
+    def clear_fault(self):
+        self._events.append("clear_fault")
+        return self.controller.clear_fault()
 
     def wire_pose(self, channel="feedback", rates=False):
         if not rates:
@@ -94,29 +134,64 @@ class MechanicalA8(Gimbal):
                          (self.roll_rate, self.pitch_rate, self.yaw_rate), rates=True, inverse=True)
 
     def update(self):
-        # Protocol callbacks may request a wall-clock update. Only advance()
-        # moves the joints so command latency is repeatable across hosts.
+        # Protocol callbacks may request a wall-clock update. Only advance() moves.
         pass
 
-    def advance(self, ticks):
+    def handle_private(self, data):
+        reply = super().handle_private(data)
+        self._alive = True  # a valid frame shows the link is up
+        return reply
+
+    def handle_siyi(self, packet):
+        self.target = self.commanded_rates = None
+        reply = super().handle_siyi(packet)
+        self._queue_motion()
+        return reply
+
+    def apply_preset(self, preset):
+        super().apply_preset(preset)
+        self._queue_motion()
+
+    def _queue_motion(self):
+        """Turn a decoded request in degrees into one core command. The newest wins."""
+        if self.target is not None:
+            yaw, pitch = self.target
+            self._motion = self._command(controller.ANGLE, self.ANGLE_LIFETIME_US,
+                                         angle_rad=(0.0, radians(pitch), radians(yaw)))
+        elif self.commanded_rates is not None:
+            pitch, yaw = self.commanded_rates
+            self._motion = self._command(controller.RATE, self.RATE_LIFETIME_US,
+                                         rate_rads=(0.0, radians(pitch), radians(yaw)))
+        self.target = self.commanded_rates = None
+
+    def _command(self, mode, lifetime_us, **vectors):
+        return controller.Command(receipt_us=self.now_us, expiry_us=self.now_us + lifetime_us,
+                                  source=controller.CAMERA, mode=mode, axes=controller.ALL_AXES,
+                                  **{name: controller.Vector(*value) for name, value in vectors.items()})
+
+    def advance(self, ticks, disturbance=(0.0, 0.0, 0.0)):
+        """Run whole control ticks. Disturbance torque is in N m, roll, pitch, yaw."""
+        joints = [self.axes[name] for name in AXES]
         for _ in range(ticks):
-            for name, axis in self.axes.items():
-                target = 0.0  # Hold roll level.
-                if name != "roll":
-                    old = self.setpoints[name]
-                    if self.target is None:
-                        pitch_rate, yaw_rate = self.commanded_rates
-                        target = old + (pitch_rate if name == "pitch" else yaw_rate) * DT
-                    else:
-                        yaw, pitch = self.target
-                        step = self.properties["gimbal_rate_max"] * DT
-                        target = clamp(pitch if name == "pitch" else yaw, old-step, old+step)
-                    target = clamp(target, self.properties[f"gimbal_{name}_min"],
-                                   self.properties[f"gimbal_{name}_max"])
-                self.setpoints[name] = target
-                axis.step(radians(target))
-                setattr(self, name, degrees(axis.angle))
-                setattr(self, name + "_rate", degrees(axis.rate))
+            self.now_us += self.TICK_US
+            time_us, angles, rates = self.sensors.read(self.now_us, joints)
+            sample = controller.Sample(time_us=max(time_us, 0), angle_rad=controller.Vector(*angles),
+                                       rate_rads=controller.Vector(*rates), valid_axes=controller.ALL_AXES)
+            command = self._motion
+            if command is None and self._alive:
+                command = self._command(controller.KEEP_ALIVE, self.TICK_US * 2)
+            self._motion, self._alive = None, False
+            self.output = self.controller.step(self.now_us, sample, command)
+            self.recorder.add(self.now_us, self._events, sample, command, disturbance, self.output, dict(self.expected))
+            self._events = []
+            for index, joint in enumerate(joints):
+                enabled = self.output.enabled_axes >> index & 1
+                torque = self.output.axis[index].torque_nm * self.polarity[index] if enabled else 0.0
+                joint.step(torque + disturbance[index], self.TICK_US * 1e-6, self.substeps)
+            # Report what the sensors saw, never the plant's true state.
+            for index, name in enumerate(AXES):
+                setattr(self, name, degrees(angles[index]))
+                setattr(self, name + "_rate", degrees(rates[index]))
 
 
 INERTIA = {"roll": 0.00012, "pitch": 0.00020, "yaw": 0.00032}
