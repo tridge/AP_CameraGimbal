@@ -693,10 +693,35 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 	@mkdir -p $(@D)
 	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
 
+# Synthetic Cortex-M4 only. No device access.
+.PHONY: gimbal-mcu-renode-test gimbal-mcu-renode-plant-test
+gimbal-mcu-renode-test:
+	python3 -B gimbal_mcu/sim/renode/run.py 6
+
+gimbal-mcu-renode-plant-test:
+	python3 -B gimbal_mcu/sim/renode/run.py 7
+
 # Standalone, host-only controller tests. Never linked into a camera release.
 .PHONY: gimbal-mcu-test
 gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m unittest -v gimbal_mcu.test_simulation
+
+# SIYI A8 Mini board port, run offline against the captured factory firmware (A8_DUMP).
+# Needs Unicorn 2 in GIMBAL_MCU_PYTHON and the Arm GCC 10 toolchain. Independent cases run
+# in parallel. CASE="motor stalls" selects by substring.
+GIMBAL_MCU_PYTHON ?= $(HOME)/gimble/.venv/bin/python
+.PHONY: gimbal-mcu-port gimbal-mcu-port-test
+gimbal-mcu-port:
+	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/locked
+
+gimbal-mcu-port-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)
+
+# USB port of the A8 image against the original loader and stock application. Also needs the
+# vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
+.PHONY: gimbal-mcu-usbdev-test
+gimbal-mcu-usbdev-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
 
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
@@ -755,3 +780,9 @@ GIMBAL_MCU_PYTHON ?= python3
 .PHONY: gimbal-mcu-sd-test
 gimbal-mcu-sd-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/sd_gate.py
+
+# A8 USB install tool, against the original loader and stock applications in Unicorn 2.
+# Exits nonzero while anything in gimbal_mcu/tests/updater_gate.py was not run.
+.PHONY: gimbal-mcu-updater-test
+gimbal-mcu-updater-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py
