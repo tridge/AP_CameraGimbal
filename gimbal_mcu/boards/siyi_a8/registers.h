@@ -29,6 +29,7 @@ inline void reg_touch(uint32_t address)
 // Memory [vectors.base] [storage.state_page] [storage.preserve] [flash.page_size]
 constexpr uint32_t APP_BASE = 0x08003800;
 constexpr uint32_t STATE_PAGE = 0x0807F800;  // the loader's: word 0 is the ready word
+constexpr uint32_t SETTINGS_PAGE = 0x0807C000;  // and the next one, see settings_flash.h
 constexpr uint32_t MARK_PAGE = 0x0807D000;   // the boot guard's: last page of the application window
 constexpr uint32_t PAGE_WORDS = 2048 / 4;
 constexpr uint32_t READY_WORD = 0x55AA55AA;

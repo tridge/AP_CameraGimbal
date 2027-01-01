@@ -24,11 +24,14 @@ Gimbal::Heater_Control heater;
 Gimbal::Supervisor supervisor;
 volatile uint32_t control_ticks;
 volatile uint32_t main_passes;
-uint32_t tick_divider;
+
+// Control runs: asked for by the interrupts, taken by control. Equal when it has finished.
+volatile uint32_t control_wanted, control_finished, overruns;
 
 // Tick interrupt state
 uint32_t seen_control, seen_main, seen_sensors;
 uint32_t control_quiet_us, main_quiet_us, sensor_quiet_us;
+uint32_t late_transfers;  // in a row
 
 // Time since a counter last moved.
 uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
@@ -36,6 +39,18 @@ uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
     quiet_us = counter == seen ? quiet_us + clock_state.tick_us : 0;
     seen = counter;
     return quiet_us;
+}
+
+// Control that is still busy is not asked again: it skips this frame, which leaves the main
+// loop time to run. The late tick and the sensor interrupt never both ask for one frame.
+void request_control()
+{
+    if (control_finished != control_wanted) {
+        overruns = overruns + 1;
+        return;
+    }
+    control_wanted = control_wanted + 1;
+    reg32(SCB_ICSR) = ICSR_PENDSV;
 }
 
 Sensor_Frame copy_frame()
@@ -70,6 +85,18 @@ Gimbal::Progress progress(uint32_t steps)
 
 }  // namespace
 
+uint32_t control_overruns()
+{
+    return overruns;
+}
+
+// The motors follow every frame at once, whatever control is doing.
+void sensors_ready_irq()
+{
+    motor_tick(sensors_latest(), true);
+    request_control();
+}
+
 bool board_healthy()
 {
     return supervisor.healthy();
@@ -89,9 +116,13 @@ void tick_irq()
     if (!stack_intact()) {
         fault_raise(CAUSE_STACK_OVERFLOW);
     }
-    if (!sensors_start()) {
-        motor_off();
-        reg32(SCB_ICSR) = ICSR_PENDSV;  // control still runs, on a stale frame
+    if (sensors_start()) {
+        late_transfers = 0;
+    } else {
+        if (++late_transfers > RULES.late_transfers_max) {
+            motor_off();
+        }
+        request_control();  // on a stale frame, which it can tell
     }
     const uint32_t control_limit = clock_state.crystal_ok ? CONTROL_STALL_US : SLOW_CONTROL_STALL_US;
     if (quiet_time(control_ticks, seen_control, control_quiet_us) >= control_limit) {
@@ -105,17 +136,14 @@ void tick_irq()
     }
 }
 
-// Above USB only, pended when all devices have been read.
+// Above USB only. The tick, the sensor bus and the motors interrupt it at any point.
 void control_irq()
 {
+    const uint32_t wanted = control_wanted;
     const Sensor_Frame frame = copy_frame();
-    const uint64_t now = time_us();
-    motor_tick(frame, now - frame.time_us < 2 * clock_state.tick_us);
-    if (++tick_divider >= 1000 / clock_state.tick_us) {
-        tick_divider = 0;
-        integration_tick(now, frame);
-    }
+    integration_tick(time_us(), frame);
     control_ticks = control_ticks + 1;
+    control_finished = wanted;
 }
 
 void main_loop()

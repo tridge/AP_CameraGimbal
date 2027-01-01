@@ -191,6 +191,11 @@ size_t uart_write(Port index, const uint8_t *data, size_t length)
     return length;
 }
 
+bool uart_wants_data(Port index)
+{
+    return !ports[index].stopped && ports[index].transmit.used() < CHUNK;
+}
+
 const Port_Counters &uart_counters(Port index)
 {
     return ports[index].counters;

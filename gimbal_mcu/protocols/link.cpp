@@ -347,6 +347,7 @@ void Link::send_status(uint64_t now_us)
     for (size_t i = 0; i < APCAM_GMCU_VERSION && config_.build_id[i]; i++) {
         out[20 + i] = static_cast<uint8_t>(config_.build_id[i]);
     }
+    memcpy(out + APCAM_GMCU_STATUS_SHORT, status_.link_health, APCAM_GMCU_LINKS);
     send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_STATUS, out, sizeof(out), now_us);
 }
 

@@ -34,6 +34,10 @@ void motor_init()
     motor_off();
 }
 
+void motor_stop()
+{
+}
+
 bool motor_active()
 {
     return false;
@@ -41,6 +45,20 @@ bool motor_active()
 
 void motor_tick(const Sensor_Frame &, bool)
 {
+}
+
+void motor_demand(const Motor_Demand &)
+{
+}
+
+Motor_Follow motor_follow()
+{
+    return Motor_Follow::NO;
+}
+
+bool motor_tripped()
+{
+    return false;
 }
 
 #else
@@ -56,11 +74,13 @@ enum Permit : uint32_t {
 };
 extern "C" {
 volatile uint32_t motor_bench_permits;
-volatile uint32_t motor_bench_request;    // 0 to 1 starts, 0 stops and clears a trip
-volatile uint32_t motor_bench_deadline;   // tick_count() at which the demand expires
-volatile float motor_bench_demand_v[ENCODER_COUNT];
+volatile uint32_t motor_bench_request;    // from 0 to a Request starts, 0 stops and clears a trip
+volatile uint32_t motor_bench_deadline;   // FIXED only: tick_count() at which it expires
+volatile float motor_bench_demand_v[ENCODER_COUNT];  // FIXED only
 volatile uint32_t motor_trip_reasons;
 }
+
+enum Request : uint32_t { STOP = 0, FIXED = 1, CONTROLLER = 2 };
 
 enum Trip : uint32_t {
     TRIP_PERMIT = 1,
@@ -71,6 +91,8 @@ enum Trip : uint32_t {
     TRIP_CURRENT = 32,
     TRIP_DEMAND = 64,
     TRIP_EXPIRED = 128,
+    TRIP_CONTROL_LATE = 256,  // control has not finished a step for 1 ms
+    TRIP_STOPPED = 512,       // the controller itself stopped. No fault of the drive
 };
 
 namespace {
@@ -79,6 +101,13 @@ enum class Stage : uint8_t { RELEASED, ACTIVE, TRIPPED };
 volatile Stage stage;
 volatile uint32_t off_calls;
 uint32_t current_ticks;
+Motor_Demand latest;  // written by control under mask_shared()
+constexpr uint32_t DEMAND_TICKS_MAX = 4;
+
+uint32_t request()
+{
+    return RULES.needs_request ? motor_bench_request : CONTROLLER;
+}
 
 struct Compares {
     Gimbal::Phase_Compares axis[ENCODER_COUNT];
@@ -112,7 +141,7 @@ void timer_setup(uint32_t timer, uint32_t slave, uint32_t ccmod1, uint32_t enabl
     reg32(timer + TIM_CCEN) = enable;
 }
 
-uint32_t check(const Sensor_Frame &frame, bool healthy)
+uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[ENCODER_COUNT])
 {
     uint32_t trips = 0;
     if (motor_bench_permits != PERMIT_ALL) {
@@ -125,7 +154,7 @@ uint32_t check(const Sensor_Frame &frame, bool healthy)
         trips |= TRIP_UNHEALTHY;
     }
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        const float demand = motor_bench_demand_v[i];
+        const float demand = demand_v[i];
         if (!frame.encoder_valid[i]) {
             trips |= TRIP_ENCODER;
         }
@@ -133,23 +162,27 @@ uint32_t check(const Sensor_Frame &frame, bool healthy)
             trips |= TRIP_DEMAND;
         }
     }
-    if (static_cast<int32_t>(motor_bench_deadline - tick_count()) <= 0) {
+    if (request() == FIXED && static_cast<int32_t>(motor_bench_deadline - tick_count()) <= 0) {
         trips |= TRIP_EXPIRED;
+    }
+    if (tick_count() - latest.tick > DEMAND_TICKS_MAX) {
+        trips |= TRIP_CONTROL_LATE;
     }
 
     // Stock flags 10 V or below and ignores a zero reading. Here both inhibit, as does
     // a saturated or old one. The supply never scales the demand: stock assumes 9 V.
     const Adc_Frame &adc = adc_latest();
     const uint64_t now = time_us();
-    if (adc.time_us == 0 || now - adc.time_us > 200000 || adc.supply_raw == 0 ||
-        adc.supply_raw >= 4090 || !(adc.supply_v > 10.0f)) {
+    const bool missing = adc.time_us == 0 || now - adc.time_us > 200000;
+    if (missing ? adc.time_us == 0 || now - adc.time_us > RULES.readings_max_age_us
+                : adc.supply_raw == 0 || adc.supply_raw >= 4090 || !(adc.supply_v > 10.0f)) {
         trips |= TRIP_SUPPLY;
     }
     // Stock acts after 10 s above this reading [current_monitor]. Which motor each
     // reading belongs to is unknown, so any of them stops all motors after 100 ms.
     bool high = false;
     for (uint16_t raw : adc.current_raw) {
-        high = high || raw >= 2823;
+        high = high || (raw >= 2823 && !missing);
     }
     current_ticks = high ? current_ticks + 1 : 0;
     if (current_ticks >= 400) {
@@ -220,9 +253,40 @@ bool motor_active()
     return stage == Stage::ACTIVE;
 }
 
+void motor_stop()
+{
+    const uint32_t mask = mask_shared();
+    if (stage == Stage::ACTIVE) {
+        motor_trip_reasons = TRIP_STOPPED;
+        motor_off();
+    }
+    unmask_shared(mask);
+}
+
+void motor_demand(const Motor_Demand &demand)
+{
+    const uint32_t mask = mask_shared();
+    latest = demand;
+    unmask_shared(mask);
+}
+
+Motor_Follow motor_follow()
+{
+    if (motor_bench_permits != PERMIT_ALL || request() != CONTROLLER) {
+        return Motor_Follow::NO;
+    }
+    return RULES.needs_request ? Motor_Follow::ON_REQUEST : Motor_Follow::ON_COMMAND;
+}
+
+bool motor_tripped()
+{
+    return stage == Stage::TRIPPED && motor_trip_reasons != TRIP_STOPPED;
+}
+
 void motor_tick(const Sensor_Frame &frame, bool healthy)
 {
-    if (motor_bench_request != 1) {
+    const uint32_t wanted = request();
+    if (wanted != FIXED && wanted != CONTROLLER) {
         if (stage != Stage::RELEASED) {
             motor_off();
             stage = Stage::RELEASED;
@@ -230,11 +294,30 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
         motor_trip_reasons = 0;
         return;
     }
+    const bool follow = wanted == CONTROLLER;
     if (stage == Stage::TRIPPED) {
+        if (motor_trip_reasons == 0) {
+            motor_trip_reasons = TRIP_UNHEALTHY;  // the tick switched off
+        }
+        if (!RULES.needs_request && motor_trip_reasons == TRIP_STOPPED && !latest.enabled) {
+            stage = Stage::RELEASED;
+        }
         return;
     }
     const uint32_t off_before = off_calls;
-    const uint32_t trips = check(frame, healthy);
+    if (follow && !latest.enabled) {
+        if (stage == Stage::ACTIVE) {
+            motor_off();
+            motor_trip_reasons = TRIP_STOPPED;
+            stage = Stage::TRIPPED;
+        }
+        return;
+    }
+    float demand_v[ENCODER_COUNT];
+    for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
+        demand_v[i] = follow ? latest.voltage_v[i] : motor_bench_demand_v[i];
+    }
+    const uint32_t trips = check(frame, healthy, demand_v);
     if (trips != 0) {
         motor_off();
         motor_trip_reasons = trips;
@@ -243,7 +326,7 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     }
     Compares compares;
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        compares.axis[i] = Gimbal::commutate(frame.encoder_raw[i], motor_bench_demand_v[i]);
+        compares.axis[i] = Gimbal::commutate(frame.encoder_raw[i], demand_v[i]);
     }
     if (stage == Stage::RELEASED) {
         connect_pins();

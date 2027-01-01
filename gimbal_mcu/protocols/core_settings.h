@@ -39,6 +39,8 @@ public:
     // as a whole and the compiled ones are used.
     Config_Error begin(const Stored_Settings *stored);
 
+    Profile profile() const { return build(current_); }  // with the settings in use
+
     uint8_t count() const override;
     bool read(uint8_t index, apcam_gmcu_param &out) const override;
     apcam_gmcu_result write(uint8_t index, float value) override;

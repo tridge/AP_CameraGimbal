@@ -32,6 +32,7 @@ struct Retained {
     uint32_t reset_flags;    // hint only: no cause bits probably means a watchdog reset
     uint32_t fault_count;
     Fault_Record fault;
+    uint32_t boot_seed;      // see boot_id()
 };
 
 extern Retained retained;

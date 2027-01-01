@@ -17,6 +17,7 @@ from unicorn.arm_const import *
 
 ARM = os.environ.get("A8_ARM", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-")
 FLASH, APP, STATE, READY = 0x08000000, 0x08003800, 0x0807F800, 0x55AA55AA
+SETTINGS = 0x0807C000  # two pages of saved settings
 MARKS = 0x0807D000  # the guard's own page, the last of the application window
 RESET_FLAGS = 0x40021024
 FF = 0xFFFFFFFF
@@ -52,15 +53,16 @@ def symbols(elf):
     return found
 
 
-def calibration(heater=20.0):
+def calibration(heater=20.0, aims=(1000.0, 1200.0, 1400.0)):
     """Synthetic records in the recovered layout. No unit data."""
     page = bytearray(b"\0" * 0x2000)
     page[0] = 8
     page[0x800] = 7
-    for i, aim in enumerate((1000.0, 1200.0, 1400.0)):
+    for i, aim in enumerate(aims):
         struct.pack_into("<f", page, 0x80C + 16 * i, aim)
         page[0x810 + 16 * i] = 0x1C + 16 * i
     page[0x1000:0x1003] = bytes([5, 0x4C, 0x5C])
+    struct.pack_into("<3f", page, 0x1028, 1.0, 1.0, 1.0)
     page[0x1800] = 9
     struct.pack_into("<f", page, 0x181C, heater)
     return bytes(page)
@@ -99,6 +101,8 @@ class Machine:
         self.imu = {0x75: 0x3D}
         self.imu_noise = True
         self.temperature = 30.0
+        self.imu_raw = (0, 4096, 0, 0, 0, 0)  # level and still
+        self.sense = None        # called before each IMU read, to set imu_raw and encoders
         self.encoders = [1000, 1200, 1400]
         self.adc = {(1, c): 2048 for c in range(18)} | {(2, c): 2048 for c in range(18)}
         self.adc[2, 13] = 1400
@@ -232,8 +236,11 @@ class Machine:
         old = self.r32(a & ~3)
         if size != 4 or a & 3 or not self.r32(0x40022010) & 1 or self.unlocked < 2:
             self.violations.append(("bad flash store", hex(a), hex(u.reg_read(UC_ARM_REG_PC))))
-        if not STATE <= a < STATE + 0x800 and not MARKS <= a < MARKS + 0x800:
-            self.violations.append(("flash store outside the two guard pages", hex(a)))
+        if SETTINGS <= a < SETTINGS + 0x1000:
+            if self.motors() == "driven":
+                self.violations.append(("settings written while the motors are driven", hex(a)))
+        elif not STATE <= a < STATE + 0x800 and not MARKS <= a < MARKS + 0x800:
+            self.violations.append(("flash store outside the image's own pages", hex(a)))
         if old != FF and value != 0:
             self.violations.append(("programmed twice", hex(a), hex(old), hex(value)))
         mode = self._operation("program")
@@ -253,11 +260,13 @@ class Machine:
 
     def _erase(self):
         page = self.r32(0x40022014) & ~0x7FF
-        if page not in (STATE, MARKS) or self.unlocked < 2:
-            self.violations.append(("erase outside the two guard pages", hex(page)))
+        if page not in (STATE, MARKS, SETTINGS, SETTINGS + 0x800) or self.unlocked < 2:
+            self.violations.append(("erase outside the image's own pages", hex(page)))
             return
+        if page in (SETTINGS, SETTINGS + 0x800) and self.next_tick is not None:
+            self.violations.append(("settings erased after start", hex(page)))
         self.time += 20000
-        mode = self._operation("erase-ready" if page == STATE else "erase-marks")
+        mode = self._operation("erase-ready" if page == STATE else "erase-marks" if page == MARKS else "erase-settings")
         if mode != "before" and not self.flash_refuses:
             new = b"\xff" * 2048
             if mode == "torn":
@@ -390,7 +399,10 @@ class Machine:
     def _imu_sample(self):
         raw = round((self.temperature - 25) * 132.48)
         noise = self.random.randrange(-4, 5) if self.imu_noise else 0
-        for i, v in enumerate((raw + noise, 0, 0, 4096, noise, 0, 0)):
+        if self.sense:
+            self.sense(self)
+        ax, ay, az, gx, gy, gz = self.imu_raw
+        for i, v in enumerate((raw + noise, ax, ay, az, gx + noise, gy, gz)):
             b = struct.pack(">h", max(-32768, min(32767, v)))
             self.imu[0x1D + 2 * i], self.imu[0x1E + 2 * i] = b
 

@@ -22,6 +22,7 @@ from pathlib import Path
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UcError
 from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_SP
 
+import whole_path
 from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINED, STATE, Machine, PowerCut, \
     flash_image, symbols
 
@@ -46,8 +47,11 @@ VARIANTS = {
     "path": f"{TEST} -DSIYI_A8_HEATER=1 {KEEP}",
     "unlocked": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1",
     "flight": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1 {KEEP}",
+    "flightrules": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_FLIGHT_RULES=1 {KEEP}",
     "sleep": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1 -DSIYI_A8_OFF_DRIVES_PA9_LOW=1",
 }
+OUTPUT_STATE = 64         # offset of Output::state, which faults follow
+IMU_RECORD, IMU_VALID = 28, 852  # offsets in Calibration
 PREFIX = ""  # a mutant's directory while its check runs
 CHECKED = SOURCE  # the sources that host-logic compiles
 
@@ -90,8 +94,8 @@ def clean(m):
     """Conditions that hold in every run of every build."""
     flash = bytes(m.uc.mem_read(FLASH, 0x80000))
     need(not m.violations, m.violations[:3])
-    need(flash[:0x7D000] == m.original[:0x7D000] and flash[0x7D800:0x7F800] == m.original[0x7D800:0x7F800],
-         "flash outside the two guard pages changed")
+    need(flash[:0x7C000] == m.original[:0x7C000] and flash[0x7D800:0x7F800] == m.original[0x7D800:0x7F800],
+         "flash outside the image's own pages changed")
 
 
 def warm(m, ending=0):
@@ -1101,8 +1105,8 @@ def image_contract():
     need(struct.pack("<I", 0x40000400) not in app, "locked build refers to TIM3")
     for variant in ("path", "unlocked", "sleep"):
         need(files(variant)[0][0x200:0x202] == b"\0\0", f"{variant} build is installable")
-    flash_users = [p.name for p in (SOURCE / "boards/siyi_a8").glob("*.cpp") if "FLASH_CTRL" in p.read_text()]
-    need(flash_users == ["boot_guard.cpp"], f"flash writers {flash_users}")
+    flash_users = sorted(p.name for p in (SOURCE / "boards/siyi_a8").glob("*.cpp") if "FLASH_CTRL" in p.read_text())
+    need(flash_users == ["boot_guard.cpp", "settings_flash.cpp"], f"flash writers {flash_users}")
     return f"{len(app)} bytes"
 
 
@@ -1256,19 +1260,6 @@ def motor_sleep_option():
         need(m.pin("A", 9) == (3, level), f"{variant} PA9 {m.pin('A', 9)}")
 
 
-def with_controller():
-    """The image links the portable controller. Its board profile is incomplete on purpose,
-    so it must run on time, report a fault and enable nothing."""
-    if not (SOURCE / "core/controller.h").is_file():
-        raise Blocked("no gimbal_mcu/core in this tree")
-    m = machine("locked")
-    m.boot(power_loss=True)
-    need(m.run(1.5) is None and len(m.feeds) > 30, f"reset {m.reset_cause}")
-    need(m.get("config_error") & 0xFF != 0, "incomplete profile accepted")
-    need(m.get("output") & 0xFF == 0 and m.motors() == "released", "output enabled")
-    clean(m)
-
-
 def blocked_is_not_passed():
     """Missing prerequisites give status "blocked" and a nonzero exit, never a pass."""
     for change in ({"A8_DUMP": "/nonexistent"}, {"A8_ARM": "/nonexistent/arm-"}):
@@ -1294,7 +1285,9 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     link_status,
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
-    serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, with_controller, host_logic)}
+    serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, host_logic)}
+CASES.update({name: (function,) for name, function in whole_path.CASES.items()})
+whole_path.S = sys.modules[__name__]
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
     for _how in ("crash", "hang"):
         CASES[f"early-{_how}-{_place}"] = (early_crash, _place, _how)
@@ -1440,6 +1433,7 @@ def main():
         for variant in VARIANTS:
             result = build(variant)
             need(result.returncode == 0, result.stderr)
+        whole_path.plant_library()
         with ProcessPoolExecutor(options.jobs, max_tasks_per_child=1) as pool:
             for future in as_completed([pool.submit(run, n) for n in names]):
                 report(*future.result())

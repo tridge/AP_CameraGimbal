@@ -272,5 +272,5 @@ extern "C" void spi_dma_irq()
     }
     active = IDLE;
     finish();
-    reg32(SCB_ICSR) = ICSR_PENDSV;
+    sensors_ready_irq();
 }

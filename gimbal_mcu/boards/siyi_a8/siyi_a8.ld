@@ -2,13 +2,13 @@
 ENTRY(reset_handler)
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x08003800, LENGTH = 486K   /* 0x0807D000 holds the guard's marks */
+    FLASH (rx)  : ORIGIN = 0x08003800, LENGTH = 482K   /* settings at 0x0807C000, guard's marks at 0x0807D000 */
     RAM (rwx)   : ORIGIN = 0x20000000, LENGTH = 0x10400
     /* Inside the RAM that stock uses (to 0x200107C7) and above the loader's RAM. */
     RETAINED (rw) : ORIGIN = 0x20010400, LENGTH = 0x100
     FAULT_STACK (rw) : ORIGIN = 0x20010500, LENGTH = 0x200
 }
-_stack_size = 0x2000;
+_stack_size = 0x4000;  /* Pointing::init alone takes 8.5 KB. path-levels-and-points checks the margin */
 _fault_stack_top = ORIGIN(FAULT_STACK) + LENGTH(FAULT_STACK);
 
 SECTIONS

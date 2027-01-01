@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../../drivers/recovery.h"
+#include "rules.h"
 
 #ifndef SIYI_A8_MOTOR_UNLOCK
 #define SIYI_A8_MOTOR_UNLOCK 0
@@ -74,6 +75,13 @@ inline uint32_t mask_shared()
     __asm volatile("mrs %0, basepri\n msr basepri, %1\n isb" : "=&r"(previous) : "r"(0x40) : "memory");
     return previous;
 }
+// Holds back control (and USB) only. The sensor and motor interrupts go on.
+inline uint32_t hold_control()
+{
+    uint32_t previous;
+    __asm volatile("mrs %0, basepri\n msr basepri_max, %1\n isb" : "=&r"(previous) : "r"(0xC0) : "memory");
+    return previous;
+}
 inline void unmask_shared(uint32_t previous)
 {
     __asm volatile("msr basepri, %0" : : "r"(previous) : "memory");
@@ -95,6 +103,7 @@ void sensors_init();
 // Tick interrupt. Starts a read of the IMU and all encoders. Returns false if the previous read
 // had not finished, after aborting it.
 bool sensors_start();
+void sensors_ready_irq();      // in main.cpp, called from the sensor interrupt for every read
 bool sensors_running();
 const Sensor_Frame &sensors_latest();  // control tick, or under mask_shared()
 uint32_t sensors_completed();
@@ -115,6 +124,7 @@ void uarts_poll();
 Link_Health uart_health(Port port);
 size_t uart_read(Port port, uint8_t *data, size_t capacity);
 size_t uart_write(Port port, const uint8_t *data, size_t length);  // all or nothing
+bool uart_wants_data(Port port);  // less than one transfer is waiting
 const Port_Counters &uart_counters(Port port);
 
 // ADC
@@ -135,9 +145,17 @@ struct Joint_Calibration {
     float zero_counts;
     bool valid;
 };
+constexpr uint32_t GYRO_TABLE_SIZE = 65;  // whole degrees from 0
+struct Imu_Record {
+    float gyro_table[GYRO_TABLE_SIZE][3];
+    float gyro_offset[3], accel_offset[3], accel_scale[3];
+    float gyro_about_x_rad, gyro_about_z_rad;
+    bool valid;
+};
 struct Calibration {
     Joint_Calibration joint[ENCODER_COUNT];
-    bool imu_factory_present;   // recognized, but its correction is not applied yet
+    bool imu_factory_present;
+    Imu_Record imu;
     float heater_setpoint_degc;
     bool heater_setting_valid;
 };
@@ -154,13 +172,26 @@ bool heater_output_killed();
 
 // Motors
 void motor_init();
-void motor_off();           // any context
+void motor_off();           // any context. Counts as a trip if they were driven
+void motor_stop();          // main loop, on request. Off, and no fault
 bool motor_active();
-void motor_tick(const Sensor_Frame &frame, bool healthy);  // control tick
+// Sensor interrupt, for every new frame. It interrupts control, so it uses the last complete
+// demand, and turns the drives off when that gets old. Nothing else drives a motor.
+void motor_tick(const Sensor_Frame &frame, bool healthy);
+struct Motor_Demand {
+    float voltage_v[ENCODER_COUNT];  // stock q voltage, positive towards lower counts
+    bool enabled;
+    uint32_t tick;  // tick_count() when the control step behind it began
+};
+void motor_demand(const Motor_Demand &demand);  // control, all or nothing
+enum class Motor_Follow : uint8_t { NO, ON_REQUEST, ON_COMMAND };
+Motor_Follow motor_follow();  // whether the controller may arm, and what for
+bool motor_tripped();         // the drive refused. A fault to the controller
 
-// Integration with the portable controller and protocols, in integration.cpp only
+// Integration with the portable controller (control.cpp) and protocols (integration.cpp)
 void integration_init(const Calibration &calibration);
-void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control tick, 1 kHz
+void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control, every frame
+uint32_t control_overruns();  // sensor frames that control was too slow for
 void integration_poll(uint64_t now_us);
 struct Controller_Status {
     uint8_t state;         // Gimbal::State, 0xFF without a controller

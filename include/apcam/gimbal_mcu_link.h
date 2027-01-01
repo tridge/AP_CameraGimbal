@@ -29,6 +29,9 @@
  *      u32 boot_id         differs after every MCU reset
  *      u32 uptime_ms
  *      char version[24]    running firmware
+ *      u8  link_health[4]  external serial, camera serial, ADC, USB. Values as health,
+ *                          0 if not fitted. The first firmware ends before these, and
+ *                          readers must accept both lengths.
  *
  * 61 PARAM_READ, Linux -> MCU, flags 09. Reads the stored value.
  *      u8 index (255: look up by name), char name[16]
@@ -76,6 +79,12 @@ enum apcam_gmcu_state : uint8_t {
     APCAM_GMCU_BOOT, APCAM_GMCU_CHECKS, APCAM_GMCU_READY,
     APCAM_GMCU_ACTIVE, APCAM_GMCU_FAULT, APCAM_GMCU_UPDATE_PENDING,
 };
+enum apcam_gmcu_health : uint8_t {
+    APCAM_GMCU_HEALTH_UNKNOWN, APCAM_GMCU_HEALTH_OK, APCAM_GMCU_HEALTH_DEGRADED, APCAM_GMCU_HEALTH_FAILED,
+};
+enum apcam_gmcu_link_index : uint8_t {
+    APCAM_GMCU_LINK_EXTERNAL, APCAM_GMCU_LINK_CAMERA, APCAM_GMCU_LINK_ADC, APCAM_GMCU_LINK_USB,
+};
 enum apcam_gmcu_owner : uint8_t {
     APCAM_GMCU_OWNER_NONE, APCAM_GMCU_OWNER_CAMERA, APCAM_GMCU_OWNER_VEHICLE,
     APCAM_GMCU_OWNER_WEB, APCAM_GMCU_OWNER_DIAGNOSTIC,
@@ -90,7 +99,9 @@ enum apcam_gmcu_result : uint8_t {
 #define APCAM_GMCU_NAME 16U
 #define APCAM_GMCU_UNIT 8U
 #define APCAM_GMCU_VERSION 24U
-#define APCAM_GMCU_STATUS_SIZE 44U
+#define APCAM_GMCU_LINKS 4U
+#define APCAM_GMCU_STATUS_SHORT 44U /* without link_health */
+#define APCAM_GMCU_STATUS_SIZE 48U
 #define APCAM_GMCU_READ_SIZE 17U
 #define APCAM_GMCU_READ_REPLY_SIZE 43U
 #define APCAM_GMCU_WRITE_SIZE 24U
@@ -102,6 +113,7 @@ struct apcam_gmcu_status {
     uint8_t state, mode, owner, health, param_count, stop_reason, flags;
     uint32_t faults, boot_id, uptime_ms;
     char version[APCAM_GMCU_VERSION + 1];
+    uint8_t link_health[APCAM_GMCU_LINKS];
 };
 struct apcam_gmcu_param {
     uint8_t index, type, writable;
@@ -139,7 +151,7 @@ static inline void apcam_gmcu_get_text(char *out, const uint8_t *in, size_t widt
 }
 static inline bool apcam_gmcu_parse_status(const uint8_t *p, size_t length, apcam_gmcu_status *out)
 {
-    if (length != APCAM_GMCU_STATUS_SIZE || p[0] != APCAM_GMCU_LAYOUT) return false;
+    if ((length != APCAM_GMCU_STATUS_SIZE && length != APCAM_GMCU_STATUS_SHORT) || p[0] != APCAM_GMCU_LAYOUT) return false;
     out->state = p[1]; out->mode = p[2]; out->owner = p[3];
     out->health = p[4]; out->param_count = p[5];
     out->stop_reason = p[6]; out->flags = p[7];
@@ -147,6 +159,8 @@ static inline bool apcam_gmcu_parse_status(const uint8_t *p, size_t length, apca
     out->boot_id = apcam_gmcu_get_u32(p + 12);
     out->uptime_ms = apcam_gmcu_get_u32(p + 16);
     apcam_gmcu_get_text(out->version, p + 20, APCAM_GMCU_VERSION);
+    memset(out->link_health, 0, APCAM_GMCU_LINKS);
+    if (length == APCAM_GMCU_STATUS_SIZE) memcpy(out->link_health, p + APCAM_GMCU_STATUS_SHORT, APCAM_GMCU_LINKS);
     return true;
 }
 static inline bool apcam_gmcu_parse_param(const uint8_t *p, size_t length, apcam_gmcu_param *out)

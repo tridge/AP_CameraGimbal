@@ -65,6 +65,7 @@ struct Status {
     uint8_t refusal;
     uint8_t degraded_axes;
     uint8_t stop_reason;
+    uint8_t link_health[APCAM_GMCU_LINKS];
 };
 
 // Settings that the camera can list, read and write. Calls are made while receiving, in
