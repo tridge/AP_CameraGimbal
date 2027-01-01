@@ -224,6 +224,7 @@ def real_bench_test():
     step(0, ["100%", "DO THIS NOW", "SUCCESS"], "a8_update", "install", ".", "--stock", stock, "--allow-diagnostic", "--write")
     step(0, ["Saved 100 samples"], "a8_status", "measure", "--out", "my-gimbal-PRIVATE.json", "--interval", "0.01")
     step(0, ["healthy", "board: ok", "crashes: 0"], "a8_status", "status")
+    last = None
     for number in range(10):            # step 8
         desk.bus.power_cycle()
         text, end = "", time.monotonic() + 300
