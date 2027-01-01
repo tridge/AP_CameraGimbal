@@ -59,18 +59,19 @@ GUARD_CODE void erase_page(uint32_t page)
     reg32(FLASH_CTRL) = 0;
 }
 
-// A word that fails to verify is left behind and the next one is tried, unless it stayed
-// blank: used words never have a gap. Moves index past the word written.
+// Words that are in use, or that do not take the mark, are passed over. Moves index past the
+// word written.
 GUARD_CODE bool append(uint32_t &index, uint32_t mark)
 {
-    for (uint32_t tries = 0; tries < 4 && index < PAGE_WORDS; tries++) {
-        const bool written = program(MARK_PAGE, index, mark);
+    for (uint32_t failed = 0; failed < BAD_WORDS && index < PAGE_WORDS; index++) {
         if (word(MARK_PAGE, index) != 0xFFFFFFFF) {
-            index++;
+            continue;
         }
-        if (written) {
+        if (program(MARK_PAGE, index, mark)) {
+            index++;
             return true;
         }
+        failed++;
     }
     return false;
 }
@@ -96,16 +97,8 @@ GUARD_CODE void scan_marks(Scan &result)
     const uint32_t identity = identity_word();
     for (uint32_t i = 0; i < PAGE_WORDS; i++) {
         const uint32_t mark = word(MARK_PAGE, i);
-        if (mark == 0xFFFFFFFF) {
+        if (mark == 0xFFFFFFFF) {  // not used yet, or it refused a mark
             continue;
-        }
-        if (next != i) {  // a gap: an interrupted erase or foreign data, so nothing counts
-            next = PAGE_WORDS;
-            crashes = 0;
-            unfinished = 0;
-            own = false;
-            proven = false;
-            break;
         }
         next = i + 1;
         if ((mark & IDENTITY_TAG_MASK) == IDENTITY_TAG) {
@@ -136,6 +129,19 @@ GUARD_CODE void scan_marks(Scan &result)
     result.proven = proven;
 }
 
+// Starts this image's section on an erased page with what is known so far, so that an erase
+// never forgets a failed start.
+GUARD_CODE bool rewrite(const Scan &scan, uint32_t mark)
+{
+    erase_page(MARK_PAGE);
+    uint32_t next = 0;
+    bool ok = append(next, identity_word()) && (!scan.proven || append(next, MARK_HEALTHY));
+    for (uint32_t i = 0; ok && i < scan.unfinished; i++) {
+        ok = append(next, i < scan.unfinished - scan.crashes ? MARK_STARTED : MARK_CRASHED);
+    }
+    return ok && append(next, mark);
+}
+
 GUARD_CODE Guard_Status record_start(bool crashed)
 {
     if (word(STATE_PAGE, 0) != READY_WORD) {
@@ -155,15 +161,14 @@ GUARD_CODE Guard_Status record_start(bool crashed)
     }
     const uint32_t mark = crashed ? MARK_CRASHED : MARK_STARTED;
     uint32_t next = scan.next;
-    bool recorded = false;
-    recorded = (scan.own || append(next, identity_word())) && append(next, mark);
-    if (!recorded && next >= PAGE_WORDS) {  // full, or not in use as a mark page yet
-        erase_page(MARK_PAGE);
-        next = 0;
-        recorded = append(next, identity_word()) && (!scan.proven || append(next, MARK_HEALTHY)) &&
-                   append(next, mark);
+    if (((scan.own || append(next, identity_word())) && append(next, mark)) || rewrite(scan, mark)) {
+        return status;
     }
-    return recorded || status != Guard_Status::RECORDED ? status : Guard_Status::WRITE_FAILED;
+    if (status == Guard_Status::RECORDED) {
+        enter_loader();  // a start that cannot be counted must not repeat
+        status = Guard_Status::WRITE_FAILED;
+    }
+    return status;
 }
 
 }  // namespace
@@ -177,18 +182,20 @@ bool boot_guard_usb_proven()
 
 GUARD_CODE void enter_loader()
 {
-    __asm volatile("cpsid i");
+    uint32_t primask;
+    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask));
     Scan scan;
     scan_marks(scan);
     uint32_t next = scan.next;
-    if (!append(next, identity_word())) {  // ends this section
-        erase_page(MARK_PAGE);
-    }
+    const bool ended = append(next, identity_word());  // this section
     erase_page(STATE_PAGE);
     if (word(STATE_PAGE, 0) == READY_WORD) {
         program(STATE_PAGE, 0, 0);
     }
     if (word(STATE_PAGE, 0) != READY_WORD) {
+        if (!ended) {  // only now, so that a refusal costs the running unit one erase
+            erase_page(MARK_PAGE);
+        }
         retained.cookie = 0;
         __asm volatile("dsb");
         reg32(SCB_AIRCR) = AIRCR_RESET;
@@ -196,6 +203,7 @@ GUARD_CODE void enter_loader()
         for (;;) {  // reset is already requested, outputs are off, watchdog is not fed
         }
     }
+    __asm volatile("msr primask, %0" : : "r"(primask));
 }
 
 // Until the start is recorded this touches only the stack, three retained words, the reset
@@ -226,7 +234,7 @@ bool boot_guard_mark_healthy(bool erase_allowed)
     scan_marks(scan);
     uint32_t next = scan.next;
     const bool ok = (scan.unfinished == 0 && scan.proven) || append(next, MARK_HEALTHY);
-    if (erase_allowed && PAGE_WORDS - scan.next < RECLAIM_BELOW) {
+    if (erase_allowed && (!ok || PAGE_WORDS - scan.next < RECLAIM_BELOW)) {
         erase_page(MARK_PAGE);
         next = 0;  // a cut before both are written only forgets the proof
         return append(next, identity_word()) && append(next, MARK_HEALTHY);

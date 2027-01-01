@@ -875,7 +875,7 @@ def proof_cannot_be_written():
     m = connected()
     m.flash_refuses = True
     need(replies(ask(m, IDENTIFY)), "no reply")
-    m.run(7)
+    need(m.run(7) is None, f"reset: {m.reset_cause}")
     need(replies(ask(m, BUILD))[0][1][3] == 2 and "usb_proof_recorded" not in alive(m)["health"], "claimed")
 
 

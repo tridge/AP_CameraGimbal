@@ -753,6 +753,134 @@ def flash_refuses():
             need(m.time - began < 3.3e6, f"took {(m.time - began) / 1e6:.1f} s, a fast watchdog fires after 3.3 s")
 
 
+def boots_to_loader(m, crash):
+    """Starts of a crashing image, or of one that only ever loses power, before the loader keeps the unit."""
+    if crash:
+        m.at("startup", undefined)
+    for boot in range(40):
+        if m.boot(power_loss=boot == 0 or not crash) == "loader":
+            return boot
+        m.run(0.2 if crash else 0.05)
+        if m.r32(STATE) != READY:
+            return boot
+    raise AssertionError(f"still not in the loader after 40 starts, marks {[hex(w) for w in m.marks()][:12]}")
+
+
+def bad_mark_words():
+    """A mark word that refuses never stops the count. If nothing can be recorded, the loader it is."""
+    words = {"none": (), "identity": (0,), "first mark": (1,), "second mark": (2,), "several": (0, 1, 2, 4, 7),
+             "a block": range(2, 30), "a long block": range(3, 400), "almost all": range(12, 512),
+             "all but the identity": range(1, 512), "all": range(512)}
+    for label, bad in words.items():
+        hopeless = label.startswith("all")
+        for variant, crash, limit in (("path", True, CRASH_LIMIT), ("path", False, UNPROVEN_LIMIT),
+                                      ("locked", False, UNPROVEN_LIMIT)):
+            m = machine(variant)
+            m.bad_words = bad
+            count = boots_to_loader(m, crash)
+            # Too few words to hold the count: the loader comes early, never late.
+            expected = count if label == "a long block" and 0 < count <= limit else 0 if hopeless else limit
+            need(count == expected, f"{label}, {variant}, crash {crash}: {count} starts")
+            clean(m)
+        m = machine("path")
+        m.bad_words = bad
+        for start in range(0 if hopeless else 2 * UNFINISHED_LIMIT):
+            need(guard_boot(m, True), f"{label}: a healthy unit in the loader at start {start}")
+            m.call("boot_guard_mark_healthy", 1)
+            m.hooks_at.pop(m.names["startup"], None)
+    few = machine("path")
+    few.bad_words = range(5, 512)       # room for four marks: the count cannot reach eight
+    need(0 < boots_to_loader(few, False) <= UNPROVEN_LIMIT, "few good words")
+
+
+def erase_refused():
+    """A full page that cannot be erased takes no mark, so the unit goes to the loader."""
+    for history in ("full", "nearly-full"):
+        m = machine("path", marks=[identity("path"), *HISTORIES[history]])
+        m.erase_refuses = MARKS
+        for start in range(600):
+            if not guard_boot(m, True):
+                break
+            m.call("boot_guard_mark_healthy", 1)
+        need(start < 30 and m.r32(STATE) != READY, f"{history}: {start} starts without a record")
+
+
+def bad_proof_word():
+    """The USB proof has the same fault: it goes to another word, or it is missing and says so."""
+    for bad, recorded in (((2,), True), (range(2, 20), True), (range(2, 512), True), (range(1, 512), None)):
+        m = machine("usb")
+        m.bad_words = bad
+        m.boot(power_loss=True)
+        m.run(6.5)
+        if recorded is None:
+            need(m.r32(STATE) != READY, "an image that cannot be counted runs")
+            continue
+        need(m.marks().count(HEALTHY) == 1, f"{bad}: {m.marks()}")
+        for start in range(2 * UNPROVEN_LIMIT):
+            need(guard_boot(m, True), f"{bad}: the proof does not count at start {start}")
+    m = machine("path", marks=[identity("path")])
+    m.bad_words = range(2, 512)
+    for start in range(UNPROVEN_LIMIT):     # motors run, so no erase: every start stays unproven
+        need(guard_boot(m, True), f"start {start}")
+        before = m.flash_log.count("erase-marks")
+        m.call("boot_guard_mark_healthy", 0)
+        need(m.flash_log.count("erase-marks") == before and HEALTHY not in m.marks(), "erased, or proof invented")
+        if m.marks()[1:] and start == 0:
+            continue
+        break
+
+
+def refused_loader_entry():
+    """request_loader() returns Loader_Refusal::FLASH when flash refuses, and the board runs on."""
+    m = machine("path")
+    m.boot(power_loss=True)
+    need(m.run(1.0) is None, "not running")
+    m.flash_refuses = True
+    m.put("test_update_request", 1)
+    need(m.run(1.0) is None, f"a refused request ends in a {m.reset_cause} reset")
+    need(m.get("test_update_answer") == 3 and not m.uc.reg_read(UC_ARM_REG_PRIMASK), "interrupts stay masked")
+    m.flash_refuses = False
+    m.put("test_update_request", 1)
+    need(m.run(1.0) == "software" and m.r32(STATE) != READY, "a later request is refused too")
+
+
+def guard_details():
+    """Small rules of the guard that no longer history covers."""
+    m = machine("path")                     # the loader's page cannot be erased, but overwritten
+    need(guard_boot(m, True), "no start")
+    m.erase_refuses = STATE
+    m.hooks_at.clear()
+    m.run(1.0)
+    m.put("test_update_request", 1)
+    need(m.run(1.0) == "software" and m.r32(STATE) == 0, "the ready word was not overwritten")
+    need(m.r32(RETAINED) != COOKIE, "the next image would take this entry for a crash")
+
+    m = machine("path", marks=[identity("path"), COLD])     # a watchdog bit that the loader left
+    m.reset(False)
+    warm(m)
+    m.flags = 1 << 29
+    m.handoff()
+    done = []
+    m.at("startup", lambda x: (done.append(1), x.uc.emu_stop()))
+    m.run(2, until=lambda _: done)
+    need(m.marks()[-1] == WARM, "a watchdog reset was not recorded as a crash")
+
+    marks = [identity("path"), *HISTORIES["nearly-full"]]
+    for allowed in (0, 1):
+        m = machine("path", marks=marks + [COLD, HEALTHY] * 3)
+        need(guard_boot(m, True), "no start")
+        m.call("boot_guard_mark_healthy", allowed)
+        need(("erase-marks" in m.flash_log) == bool(allowed), f"erase with motors {'off' if allowed else 'on'}")
+
+    m = machine("path", marks=[identity("path"), *HISTORIES["full"]])
+    need(guard_boot(m, True) and m.marks() == [identity("path"), HEALTHY, COLD, COLD],
+         f"a full page lost the proof or the count: {m.marks()[:5]}")
+    m = machine("path", marks=[identity("path")] + [COLD, HEALTHY] * 254 + [COLD, WARM, WARM])
+    m.reset()
+    warm(m, FAULTED)
+    need(not guard_boot(m, False), "a full page lost the crashes")
+
+
 def guard_minimal():
     """What runs before the boot is recorded, on every state the loader can leave."""
     listing = subprocess.run([ARM + "objdump", "-d", BUILD / (PREFIX + "path") / "app.elf"], capture_output=True,
@@ -795,7 +923,7 @@ def guard_minimal():
     start, size = int(guard[2], 16), int(guard[1], 16)
     need(all(start <= pc < start + size for pc in ran), "code outside the guard section runs before the record")
     # Each is a chance to fail uncounted. All are in the guard and touch only what is allowed above.
-    need(len(ran) <= 170, f"{len(ran)} instructions before the record")
+    need(len(ran) <= 180, f"{len(ran)} instructions before the record")
     need(not any(text[pc].startswith(("v", "svc", "bkpt", "udf")) for pc in ran), "unexpected instruction")
     (BUILD / "guard-risk.txt").write_text("".join(f"{a:08x}  {t}\n" for a, t in sorted(risky.items())))
     return f"{states} states, {len(ran)} distinct instructions, {len(risky)} touch memory (guard-risk.txt)"
@@ -1297,7 +1425,8 @@ def host_logic():
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     loader_ignores_marks, stack_margin, good_image_after_failures, no_usb_fallback, command_expiry, long_serial_fault,
     link_status,
-    usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts, guard_minimal, masked_sections,
+    usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts,
+    bad_mark_words, erase_refused, bad_proof_word, refused_loader_entry, guard_details, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
     serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, with_controller, host_logic)}
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
@@ -1318,6 +1447,16 @@ OFF = "    motor_off();\n    heater_output_kill();"
 PHASE_BC = "+ 4) = compares.axis[i].{};\n        reg16(FIRST[i] + 8) = compares.axis[i].{};"
 # name: (check that must fail, its variant, file, original text, defect)
 MUTANTS = {
+    "bad-word-ends-it": ("bad-mark-words", "path", B + "boot_guard.cpp", "        failed++;\n", "        return false;\n"),
+    "uncounted-start-runs": ("bad-mark-words", "path", B + "boot_guard.cpp", "        enter_loader();  // a start that", "        // a start that"),
+    "erase-forgets-starts": ("bad-mark-words", "path", B + "boot_guard.cpp", "for (uint32_t i = 0; ok && i <", "for (uint32_t i = 0; ok && !ok && i <"),
+    "erase-forgets-proof": ("guard-details", "path", B + "boot_guard.cpp", "(!scan.proven || append(next, MARK_HEALTHY));\n    for", "(!scan.proven || next != 0);\n    for"),
+    "proof-not-retried": ("bad-proof-word", "usb", B + "boot_guard.cpp", "(!ok || PAGE_WORDS", "(PAGE_WORDS"),
+    "erase-while-driving": ("guard-details", "path", B + "boot_guard.cpp", "if (erase_allowed && (", "if ((erase_allowed || true) && ("),
+    "entry-stays-masked": ("refused-loader-entry", "path", B + "boot_guard.cpp", "msr primask, %0", "@ %0"),
+    "no-overwrite": ("guard-details", "path", B + "boot_guard.cpp", "        program(STATE_PAGE, 0, 0);\n", ""),
+    "cookie-kept": ("guard-details", "path", B + "boot_guard.cpp", "        retained.cookie = 0;\n", ""),
+    "watchdog-bit-ignored": ("guard-details", "path", B + "boot_guard.cpp", "causes == 0 || (causes & RESET_BY_WATCHDOG) != 0;", "causes == 0;"),
     "no-crash-limit": ("early-crash-startup", "path", B + "boot_guard.h", "CRASH_LIMIT = 3", "CRASH_LIMIT = 300"),
     "foreign-marks-count": ("good-image-after-failures", "path", B + "boot_guard.cpp",
                             "        if (!own) {\n            continue;\n        }\n", ""),
@@ -1326,9 +1465,9 @@ MUTANTS = {
     "warm-means-crash": ("dips-and-crashes-0", "path", B + "boot_guard.cpp", "kept && (", "kept && (true || "),
     "hangs-not-counted": ("dips-and-crashes-3", "path", B + "boot_guard.cpp", "|| watchdog)", "|| (watchdog && false))"),
     "boot-not-recorded": ("power-cuts-boot-healthy", "path", B + "boot_guard.cpp",
-                          "recorded = (scan.own || append(next, identity_word())) && append(next, mark);", "recorded = true;"),
+                          "if (((scan.own || append(next, identity_word())) && append(next, mark)) ||", "if (next <= PAGE_WORDS ||"),
     "count-survives-loader": ("good-image-after-failures", "path", B + "boot_guard.cpp",
-                              "if (!append(next, identity_word())) {  // ends this section", "if (next > PAGE_WORDS) {"),
+                              "const bool ended = append(next, identity_word());", "const bool ended = next <= PAGE_WORDS;"),
     "loader-from-serial": ("update-request", "path", B + "integration.cpp", "link != Request_Link::USB", "link == static_cast<Request_Link>(99)"),
     "loader-while-driving": ("motor-trips", "unlocked", B + "integration.cpp", "    if (motor_active()) {", "    if (false) {"),
     "usb-fault-ignored": ("usb-faults", "usb", B + "main.cpp", "(usb_entry_alive() && usb_host_served())", "usb_host_served()"),

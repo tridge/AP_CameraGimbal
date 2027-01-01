@@ -47,6 +47,9 @@ the application window. An image must therefore end below that address; the link
 * **The healthy mark needs a USB driver.** Only a build with `SIYI_A8_USB_LOADER_ENTRY=1` contains it,
   and that build does not link without the driver's `usb_loader_entry()`. Until USB is proven the driver
   must also have called `usb_entry_report()` within the last 0.1 s.
+* **A start that cannot be recorded goes to the loader.** A mark word that refuses is passed over, and an
+  erase writes the known count again. If even that fails, nothing could stop a crash from repeating.
+  So a unit whose mark page is worn out always waits in its loader, and only stock firmware runs on it.
 * **Recovery needs USB.** The loader does not listen on the serial links. `request_loader()` therefore
   refuses requests from them, and any request while motors run.
 * **New image, new count.** Marks follow an identity word made from the linker's build ID.
