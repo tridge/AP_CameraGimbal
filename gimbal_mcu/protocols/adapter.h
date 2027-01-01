@@ -30,13 +30,15 @@ inline Gimbal::Command controller_command(const Motion_Command &in)
     }
     out.earth_axes = in.earth_axes;
     out.axes = in.axes;
-    out.takeover = false;  // ownership changes are the integrator's decision
+    out.takeover = in.takeover;
     return out;
 }
 
 static_assert(static_cast<uint8_t>(State::UPDATE_PENDING) == APCAM_GMCU_UPDATE_PENDING &&
                   static_cast<uint8_t>(Source::DIAGNOSTIC) == APCAM_GMCU_OWNER_DIAGNOSTIC &&
-                  static_cast<uint8_t>(Mode::RECENTER) == 3,
+                  static_cast<uint8_t>(Mode::RECENTER) == 3 && static_cast<uint8_t>(Stop_Reason::DISARMED) == 1 &&
+                  static_cast<uint8_t>(Stop_Reason::LEASE_EXPIRED) == 2 && static_cast<uint8_t>(Stop_Reason::FAULT) == 3 &&
+                  static_cast<uint8_t>(Stop_Reason::UPDATE) == 4,
               "6B/60 uses the controller's own numbers");
 
 inline Gimbal::Attitude aircraft_attitude(const Vehicle_Attitude &in)
@@ -89,6 +91,7 @@ public:
         }
         out.state = static_cast<uint8_t>(output.state);
         out.owner = static_cast<uint8_t>(output.lease_source);
+        out.stop_reason = static_cast<uint8_t>(output.stop_reason);
         out.health = HEALTH_OK;
         if (output.state == State::FAULT) {
             out.health = HEALTH_FAILED;

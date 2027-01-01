@@ -33,6 +33,7 @@ struct Motion_Command {
     Motion motion;
     uint8_t axes;
     uint8_t earth_axes;  // axes whose target is fixed to the horizon or north
+    bool takeover;       // may end another source's control, see Link::submit()
 };
 
 // Vehicle attitude as last received, for the stabiliser. Newest by receipt time.
@@ -61,6 +62,7 @@ struct Status {
     uint8_t mode;
     uint8_t owner;
     uint8_t health;
+    uint8_t stop_reason;
 };
 
 // Settings that the camera can list, read and write. Calls are made while receiving, in
@@ -81,6 +83,8 @@ struct Config {
     uint32_t rate_lifetime_us = 500000;
     uint32_t angle_lifetime_us = 5000000;
     uint32_t keep_alive_lifetime_us = 1000000;
+    uint32_t vehicle_hold_us = 5000000;  // control stays with the vehicle this long after its last request
+    uint32_t listen_us = 3000000;        // wait for other autopilots before taking a system ID
     uint32_t pose_max_age_us = 100000;
     uint32_t camera_gap_us = 20000;     // pause that ends an unfinished private frame
     uint32_t external_gap_us = 50000;
@@ -89,21 +93,21 @@ struct Config {
     uint32_t camera_bytes_per_s = 23040;
     uint32_t external_bytes_per_s = 11520;
 
-    uint8_t system_id = 0;  // 0 follows the autopilot heartbeat and is silent before it
+    uint8_t system_id = 0;  // the vehicle's. 0 learns it, and is silent before
     uint8_t component_id = 154;
     // With stabilised set, roll and pitch are always relative to the horizon. MAVLink calls
     // that the default of a stabilising gimbal, and ArduPilot relies on it: it sends no lock
     // flags when only yaw follows the vehicle. Joint roll and pitch are then not offered.
     bool stabilised = false;
     uint16_t capability_flags = 0x036E;  // neutral, three axes, vehicle-relative only
-    uint32_t firmware_version = 0;       // 0 leaves the SDK version request unanswered
+    uint32_t firmware_version = 0;       // gimbal part of the SDK version reply, 0 if unknown
     uint32_t hardware_version = 0;
     uint64_t uid = 0;
     uint32_t boot_id = 0;                // must differ after every reset
     const char *build_id = "";           // up to 24 characters, sent in 6B/60
     const char *vendor_name = "SIYI";
     const char *model_name = "A8 mini";
-    const char *siyi_hardware_id = nullptr;  // up to 12 characters, null leaves 02 unanswered
+    const char *siyi_hardware_id = "73";  // up to 12 characters. 73 is the A8 mini, the rest would be a serial number
     float angle_min_rad[AXES] = {-0.52359878f, -1.57079633f, -2.35619449f};
     float angle_max_rad[AXES] = {0.52359878f, 0.43633231f, 2.35619449f};
 };
