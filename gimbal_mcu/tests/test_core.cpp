@@ -967,6 +967,18 @@ void test_mode_change()
     Command centre = rig.command(Mode::RECENTER, 1000000);
     rig.tick(&centre);
     smooth("rate to recenter");
+    Command brief = rig.command(Mode::RATE, 1500);
+    brief.rate_rads[YAW] = -2.0f;
+    rig.tick(&brief);
+    rig.tick();
+    yes("still moving before expiry", fabsf(rig.output.setpoint_rads[YAW]) > 0.1f);
+    const float stopped_rad = rig.output.setpoint_rad[YAW];
+    rig.tick();
+    near("expiry stops at once, without a ramp", rig.output.setpoint_rads[YAW], 0, 0);
+    near("and without a step", rig.output.setpoint_rad[YAW], stopped_rad, 0);
+    rig.tick(&centre);
+    centre = rig.command(Mode::RECENTER, 1000000);
+    rig.tick(&centre);
     for (int i = 0; i < 900; i++) {
         rig.sample.angle_rad[YAW] = rig.output.setpoint_rad[YAW];
         rig.tick();
