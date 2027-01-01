@@ -269,7 +269,7 @@ Disarm and fault handling outrank every control source. Use a single active sour
 lease with explicit takeover, source identity and a local expiry. Reject competing
 motion requests while the lease is active. An owner whose target is refused for its frame,
 missing attitude or missing heading keeps its lease, so the joints stay held. Such a message never starts
-or extends motion, and after a whole lease time of refusals another source may take over. Keep camera operations independent.
+or extends motion. If it takes control from another source, it also ends that source's motion. Keep camera operations independent.
 
 ## 5. Linux and ArduPilot compatibility
 

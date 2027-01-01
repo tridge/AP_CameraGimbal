@@ -48,8 +48,9 @@ Core_Settings::Core_Settings(Controller &controller, const Profile &profile, con
 
 Config_Error Core_Settings::begin(const Stored_Settings *stored)
 {
-    failed_ = stored && !valid(*stored);
-    current_ = stored && !failed_ ? *stored : default_;
+    in_storage_ = stored && valid(*stored);
+    failed_ = stored && !in_storage_;
+    current_ = in_storage_ ? *stored : default_;
     return controller_.init(build(current_), gains_);
 }
 
@@ -120,7 +121,7 @@ apcam_gmcu_result Core_Settings::write(uint8_t index, float value)
     if (state == State::ACTIVE || state == State::FAULT || state == State::UPDATE_PENDING) {
         return APCAM_GMCU_BUSY;
     }
-    if (value == param.value) {
+    if (value == param.value && in_storage_) {
         return APCAM_GMCU_STORED;
     }
     Stored_Settings next = current_;
@@ -130,7 +131,8 @@ apcam_gmcu_result Core_Settings::write(uint8_t index, float value)
     if (validate_config(profile, gains_, Controller::algorithm()) != Config_Error::NONE) {
         return APCAM_GMCU_RANGE;
     }
-    failed_ = !storage_.save(next);
+    in_storage_ = storage_.save(next);
+    failed_ = !in_storage_;
     if (failed_) {
         return APCAM_GMCU_STORAGE;
     }

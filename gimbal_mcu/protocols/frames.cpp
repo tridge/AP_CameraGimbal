@@ -39,9 +39,6 @@ Scan scan_mavlink(const uint8_t *data, size_t size, bool accept_unknown)
     const uint32_t id = v2 ? data[7] | (data[8] << 8) | (static_cast<uint32_t>(data[9]) << 16) : data[5];
     uint8_t extra = 0;
     const bool known = mavlink_crc_extra(id, extra);
-    if (!known && !accept_unknown) {
-        return bad();
-    }
     const size_t checked = header + data[1];
     const size_t total = checked + 2 + (v2 && (data[2] & MAVLINK2_SIGNED) ? 13 : 0);
     if (size < total) {
@@ -52,6 +49,17 @@ Scan scan_mavlink(const uint8_t *data, size_t size, bool accept_unknown)
         if (crc != get_u16(data + checked)) {
             return bad();
         }
+    } else if (!accept_unknown) {
+        // The message's own byte ends the checksum. Any value that completes it will do, so
+        // that the contents are skipped as a whole and never searched for SDK packets.
+        const uint16_t body = crc16_mavlink(data + 1, checked - 1);
+        for (unsigned guess = 0; guess < 256; guess++) {
+            extra = static_cast<uint8_t>(guess);
+            if (crc16_mavlink(&extra, 1, body) == get_u16(data + checked)) {
+                return complete(Frame::Kind::UNKNOWN_MAVLINK, total);
+            }
+        }
+        return bad();
     }
     return complete(Frame::Kind::MAVLINK, total);
 }

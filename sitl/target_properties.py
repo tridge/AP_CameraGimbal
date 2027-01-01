@@ -23,6 +23,7 @@ def load_targets():
         dependencies = list((root / 'include/apcam').glob('*.h')) + [root / 'tools/export_targets.py']
         if not path.exists() or any(p.stat().st_mtime > path.stat().st_mtime for p in dependencies):
             subprocess.run([sys.executable, str(root / 'tools/export_targets.py')], check=True)
+            path.touch()  # unchanged contents keep the old date, which would repeat this at every start
         candidates = (path,)
     for path in candidates:
         if path.is_file():

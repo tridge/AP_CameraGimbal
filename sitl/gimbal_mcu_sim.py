@@ -6,7 +6,7 @@ controller: it does not run gimbal_mcu/core. The motion model is gimbal_sim.py.
 
 --settings keeps parameters over a restart. --journal records each motion command
 and storage write. --control is a JSON file, read whenever it changes, which sets:
-state, mode, owner, health, faults, status (false stops STATUS), deaf (ignore
+state, mode, owner, health, faults, yielding, refusal (a number), status (false stops STATUS), deaf (ignore
 parameter requests), drop_replies (lose the next N write replies), storage_fails.
 """
 
@@ -22,7 +22,8 @@ try:
 except ImportError:
     import gimbal_sim as stock
 
-STATUS, PARAM_READ, PARAM_WRITE = 0x60, 0x61, 0x62
+STATUS, PARAM_READ, PARAM_WRITE, DISARM = 0x60, 0x61, 0x62, 0x63
+CONTROL_FREE, HAS_DISARM, UNSAVED, REDUCED, REFUSAL_SHIFT = 1, 2, 4, 8, 4
 STATES = ("boot", "checks", "ready", "active", "fault", "update_pending")
 OWNERS = ("none", "camera", "vehicle", "web", "diagnostic")
 STORED, UNKNOWN, OUT_OF_RANGE, BUSY, STORAGE, READ_ONLY = range(6)
@@ -65,6 +66,7 @@ class ReplacementGimbal(stock.Gimbal):
         self.boot_id = int.from_bytes(os.urandom(4), "little")
         self.next_status = 0
         self.last_write = None
+        self.disarmed = self.unsaved = False
 
     def log(self, **event):
         if self.journal:
@@ -81,9 +83,15 @@ class ReplacementGimbal(stock.Gimbal):
             if not self.accepts_motion():
                 self.target, self.commanded_rates = None, (0.0, 0.0)
 
+    def state(self):
+        state = self.control.get("state", "active")
+        return "ready" if self.disarmed and state == "active" else state
+
+    def control_free(self):
+        return self.control.get("owner", "none") not in ("vehicle", "diagnostic")
+
     def accepts_motion(self):
-        return (self.control.get("state", "active") == "active" and
-                self.control.get("owner", "none") not in ("vehicle", "diagnostic"))
+        return self.state() == "active" and self.control_free()
 
     def extra_frames(self, now):
         self.read_control()
@@ -91,9 +99,12 @@ class ReplacementGimbal(stock.Gimbal):
             return ()
         self.next_status = now + 0.2
         mode = 1 if self.target else 2 if any(self.commanded_rates) else 0
-        payload = struct.pack("<BBBBBBHIII24s", 1, STATES.index(self.control.get("state", "active")),
+        flags = HAS_DISARM | (CONTROL_FREE if self.control_free() else 0) | (UNSAVED if self.unsaved else 0)
+        flags |= (REDUCED if self.control.get("yielding") else 0) | self.control.get("refusal", 0) << REFUSAL_SHIFT
+        payload = struct.pack("<BBBBBBBBIII24s", 1, STATES.index(self.state()),
                               self.control.get("mode", mode), OWNERS.index(self.control.get("owner", "none")),
-                              self.control.get("health", 1), len(PARAMETERS), 0, self.control.get("faults", 0),
+                              self.control.get("health", 1), len(PARAMETERS), int(self.disarmed), flags,
+                              self.control.get("faults", 0),
                               self.boot_id, int((now - self.started) * 1000) & 0xFFFFFFFF, VERSION.encode())
         return (self.frame(0x08, STATUS, payload),)
 
@@ -113,18 +124,28 @@ class ReplacementGimbal(stock.Gimbal):
     def handle_private(self, data):
         self.read_control()
         _flags, _sequence, source, destination, link, command, payload = stock.parse_a8_private(data)
-        if (link != stock.PRIVATE_LINK or command not in (PARAM_READ, PARAM_WRITE) or
+        if (link != stock.PRIVATE_LINK or command not in (PARAM_READ, PARAM_WRITE, DISARM) or
                 source != stock.A8_CAMERA_CPU or destination != stock.GIMBAL_MCU):
             return super().handle_private(data)
         if self.control.get("deaf"):
             return None
         if command == PARAM_READ:
             return self.read_parameter(payload)
+        if command == DISARM:
+            return self.disarm(payload)
         reply = self.write_parameter(payload)
         if self.control.get("drop_replies", 0) > 0:
             self.control["drop_replies"] -= 1
             return None
         return self.frame(0x0A, PARAM_WRITE, reply)
+
+    def disarm(self, payload):
+        request, boot_id = struct.unpack("<II", payload)
+        if boot_id == self.boot_id:
+            self.disarmed = True
+            self.target, self.commanded_rates = None, (0.0, 0.0)
+            self.log(disarmed=True)
+        return self.frame(0x0A, DISARM, struct.pack("<IIB", request, self.boot_id, boot_id != self.boot_id))
 
     def read_parameter(self, payload):
         index, name = struct.unpack("<B16s", payload)
@@ -140,12 +161,12 @@ class ReplacementGimbal(stock.Gimbal):
 
     def write_parameter(self, payload):
         request, raw, value = struct.unpack("<I16sf", payload)
-        if self.last_write and self.last_write[0] == request:
+        if self.last_write and self.last_write[0] == payload:
             return self.last_write[1]
         name = raw.rstrip(b"\0").decode("ascii", "replace")
         result = self.store(name, value)
         reply = struct.pack("<I16sBf", request, raw, result, self.values.get(name, 0))
-        self.last_write = (request, reply)
+        self.last_write = (payload, reply) if result == STORED else None
         return reply
 
     def store(self, name, value):
@@ -157,11 +178,12 @@ class ReplacementGimbal(stock.Gimbal):
         if not math.isfinite(value) or not f32(low) <= value <= f32(high) or (kind == 1 and value != int(value)):
             return OUT_OF_RANGE
         # A change restarts the controller, so the MCU refuses it while armed or in fault.
-        if self.control.get("state", "active") in ("active", "fault", "update_pending"):
+        if self.state() in ("active", "fault", "update_pending"):
             return BUSY
-        if value == self.values[name]:
+        if value == self.values[name] and not self.unsaved:
             return STORED
-        if self.control.get("storage_fails"):
+        self.unsaved = bool(self.control.get("storage_fails"))
+        if self.unsaved:
             return STORAGE
         values = {**self.values, name: value}
         if self.settings:

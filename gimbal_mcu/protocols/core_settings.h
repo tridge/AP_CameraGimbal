@@ -57,6 +57,7 @@ private:
     uint8_t axes_[AXES]{};
     uint8_t axis_count_{};
     bool failed_{};
+    bool in_storage_{};  // current_ is what storage holds
 };
 
 }  // namespace Protocol

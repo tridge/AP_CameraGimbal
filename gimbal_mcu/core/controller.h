@@ -74,7 +74,6 @@ private:
     uint64_t last_us_{};
     uint64_t last_sample_us_{};
     uint64_t lease_start_us_{};
-    uint64_t refused_us_{};  // the owner has had nothing but refused targets since. 0 if not
     uint64_t last_receipt_us_{};
     uint64_t motion_expiry_us_{};
     uint64_t fault_time_us_{};

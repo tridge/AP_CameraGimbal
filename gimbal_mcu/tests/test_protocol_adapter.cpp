@@ -59,10 +59,10 @@ int main()
     CHECK(output.setpoint_rads[Gimbal::YAW] == 0.0f);  // both native stops lost
     CHECK(output.state == Gimbal::State::ACTIVE && output.fault_bits == 0);
 
-    // The camera owns the lease, so the vehicle is refused. Earth-frame targets too.
+    // The vehicle takes control from the camera at once. Earth-frame targets are refused.
     for (uint8_t byte : Vectors::sa_vehicle) link.receive_external(byte, now_us);
     tick();
-    CHECK(output.command_result == Gimbal::Command_Result::LEASE_HELD);
+    CHECK(output.command_result == Gimbal::Command_Result::ACCEPTED && output.lease_source == Gimbal::Source::VEHICLE);
     controller.disarm();
     tick();
     tick();
@@ -128,6 +128,22 @@ int main()
         encode_heartbeat(heartbeat, status);
         CHECK(get_u32(attitude + 32) == flag);
         CHECK(get_u32(heartbeat) == output.fault_bits && heartbeat[7] == 5);
+    }
+    {
+        Gimbal::Sample moving{};
+        moving.valid_axes = Gimbal::ALL_AXES;
+        for (uint8_t i = 0; i < 3; i++) {
+            moving.angle_rad[i] = 0.1f * static_cast<float>(i + 1);
+            moving.rate_rads[i] = -0.3f * static_cast<float>(i + 1);
+        }
+        Gimbal::Output idle{};
+        idle.stop_reason = Gimbal::Stop_Reason::LEASE_EXPIRED;
+        Reporter fresh;
+        const Status status = fresh.report(1, moving, nullptr, idle, Mounting::UPRIGHT);
+        for (uint8_t i = 0; i < 3; i++) {
+            CHECK(status.angle_rad[i] == moving.angle_rad[i] && status.rate_rads[i] == moving.rate_rads[i]);
+        }
+        CHECK(status.stop_reason == 2);
     }
     printf("%s adapter: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;

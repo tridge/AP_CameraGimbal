@@ -16,9 +16,15 @@
  *      u8  owner           0 none, 1 camera, 2 vehicle, 3 web, 4 diagnostic
  *      u8  health          0 unknown, 1 ok, 2 degraded, 3 failed
  *      u8  param_count
- *      u8  refusal         why a motion command was refused within the last second, in the
- *                          order of Gimbal::Command_Result there. 0 none
- *      u8  degraded_axes   work with reduced demand. Bits 0-2 held, 3-5 far from target
+ *      u8  stop_reason     why motion last stopped: 0 never or unknown, 1 disarmed,
+ *                          2 no sender, 3 fault, 4 update
+ *      u8  flags           bit 0 a camera motion request would be given control
+ *                          bit 1 DISARM (63) is understood
+ *                          bit 2 the settings in use are not all in storage
+ *                          bit 3 an axis yields to an outside force with less drive
+ *                          bits 4-7 why a motion command was refused within the last second,
+ *                          in the order of Gimbal::Command_Result there. 0 none
+ *      Both were sent as 0 by the first firmware and ignored by the first readers.
  *      u32 faults          bits in the order of Gimbal::Fault in gimbal_mcu/core/types.h
  *      u32 boot_id         differs after every MCU reset
  *      u32 uptime_ms
@@ -38,9 +44,19 @@
  *    result: 0 stored, 1 no such parameter, 2 out of range, 3 busy (refused while
  *    motion is active), 4 storage failed, 5 read only.
  *    The MCU validates and stores the value before it replies. A failure keeps the
- *    previous value. It must not write storage when the value is already stored,
- *    nor when it repeats the last request number: it then repeats the last reply.
+ *    previous value. It must not write storage when the value is already stored.
+ *    "Stored" is only answered when storage holds the value. A request with the number,
+ *    name and value of the last stored one repeats its reply. Any other is a new request,
+ *    so a refused write can be tried again and a restarted sender may reuse numbers.
+ *    Linux numbers these itself. The number in the web request is a separate one.
  *    A write never arms, moves or releases a drive.
+ *
+ * 63 DISARM, Linux -> MCU, flags 09. Releases the motors, whoever is in control.
+ *      u32 request, u32 boot_id (from STATUS)
+ *    Reply, flags 0A, once the motors are off:
+ *      u32 request, u32 boot_id (the MCU's own), u8 result
+ *    result: 0 motors off, 1 other boot_id and nothing done.
+ *    Repeating it is harmless. Only sent while STATUS has flag bit 1.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -50,6 +66,11 @@ enum apcam_gmcu_command : uint8_t {
     APCAM_GMCU_STATUS = 0x60,
     APCAM_GMCU_PARAM_READ = 0x61,
     APCAM_GMCU_PARAM_WRITE = 0x62,
+    APCAM_GMCU_DISARM = 0x63,
+};
+enum apcam_gmcu_flag : uint8_t {
+    APCAM_GMCU_CONTROL_FREE = 1, APCAM_GMCU_HAS_DISARM = 2, APCAM_GMCU_UNSAVED = 4, APCAM_GMCU_REDUCED = 8,
+    APCAM_GMCU_REFUSAL_SHIFT = 4, APCAM_GMCU_REFUSAL_MASK = 15,
 };
 enum apcam_gmcu_state : uint8_t {
     APCAM_GMCU_BOOT, APCAM_GMCU_CHECKS, APCAM_GMCU_READY,
@@ -74,9 +95,11 @@ enum apcam_gmcu_result : uint8_t {
 #define APCAM_GMCU_READ_REPLY_SIZE 43U
 #define APCAM_GMCU_WRITE_SIZE 24U
 #define APCAM_GMCU_WRITE_REPLY_SIZE 25U
+#define APCAM_GMCU_DISARM_SIZE 8U
+#define APCAM_GMCU_DISARM_REPLY_SIZE 9U
 
 struct apcam_gmcu_status {
-    uint8_t state, mode, owner, health, param_count, refusal, degraded_axes;
+    uint8_t state, mode, owner, health, param_count, stop_reason, flags;
     uint32_t faults, boot_id, uptime_ms;
     char version[APCAM_GMCU_VERSION + 1];
 };
@@ -119,7 +142,7 @@ static inline bool apcam_gmcu_parse_status(const uint8_t *p, size_t length, apca
     if (length != APCAM_GMCU_STATUS_SIZE || p[0] != APCAM_GMCU_LAYOUT) return false;
     out->state = p[1]; out->mode = p[2]; out->owner = p[3];
     out->health = p[4]; out->param_count = p[5];
-    out->refusal = p[6]; out->degraded_axes = p[7];
+    out->stop_reason = p[6]; out->flags = p[7];
     out->faults = apcam_gmcu_get_u32(p + 8);
     out->boot_id = apcam_gmcu_get_u32(p + 12);
     out->uptime_ms = apcam_gmcu_get_u32(p + 16);
@@ -145,6 +168,7 @@ static inline bool apcam_gmcu_parse_param(const uint8_t *p, size_t length, apcam
 #define APCAM_GMCU_IPC_MAGIC UINT32_C(0x474d4331)
 enum apcam_gmcu_ipc_action : uint32_t {
     APCAM_GMCU_IPC_STATUS = 1, APCAM_GMCU_IPC_READ, APCAM_GMCU_IPC_WRITE,
+    APCAM_GMCU_IPC_DISARM,
 };
 enum apcam_camera_control : uint8_t {
     APCAM_CONTROL_NONE, APCAM_CONTROL_WEB, APCAM_CONTROL_SURVEY,

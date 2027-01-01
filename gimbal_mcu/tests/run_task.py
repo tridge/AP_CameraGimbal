@@ -25,7 +25,7 @@ MUTATIONS = (
     ("fault_self_clears", "controller.cpp", "state_ == State::CHECKS && !uncalibrated_axes_) {", "state_ == State::CHECKS || state_ == State::FAULT) {"),
     ("rate_never_expires", "controller.cpp", "now_us >= motion_expiry_us_", "false"),
     ("lease_never_expires", "controller.cpp", "now_us - lease_start_us_ >= profile_.lease_us", "false"),
-    ("takeover_without_flag", "controller.cpp", "available = command.takeover ||", "available = true ||"),
+    ("takeover_without_flag", "controller.cpp", "!command.takeover ||", "false ||"),
     ("old_command_accepted", "controller.cpp", "command.receipt_us < last_receipt_us_", "false"),
     ("yield_jumps", "trajectory.cpp", "clamp(excess, -step, step)", "clamp(excess, -1.0e6f * step, 1.0e6f * step)"),
     ("expiry_ramps_down", "trajectory.cpp", "        if (!returning_) {\n            setpoint_rads_ = 0.0f;\n        }\n", ""),

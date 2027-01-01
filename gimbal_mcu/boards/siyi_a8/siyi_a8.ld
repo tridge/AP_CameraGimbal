@@ -18,6 +18,7 @@ SECTIONS
     .guard : { *(.guard*) } > FLASH
     /* Identity of this exact image, for the boot guard. */
     .identity : { _build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > FLASH
+    .fwid : { KEEP(*(.fwid)) } > FLASH
     .text : { *(.text*) *(.rodata*) . = ALIGN(8); } > FLASH
     .init_array : { KEEP(*(.preinit_array*)) KEEP(*(.init_array*)) } > FLASH
     .ARM.exidx : { *(.ARM.exidx* .ARM.extab*) } > FLASH

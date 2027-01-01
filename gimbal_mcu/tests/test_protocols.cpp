@@ -1,6 +1,7 @@
 // Behaviour of the protocol layer against bytes from independent encoders.
 #include <initializer_list>
 
+#include "../protocols/a8_units.h"
 #include "protocol_check.h"
 #include "protocol_vectors.h"
 
@@ -197,6 +198,8 @@ static void test_presets()
     }
 }
 
+static void readdress(uint8_t *frame, size_t total, unsigned source, unsigned group);
+
 template <size_t N> static void refuse(const uint8_t (&bytes)[N], bool to_camera)
 {
     Rig rig;
@@ -206,7 +209,15 @@ template <size_t N> static void refuse(const uint8_t (&bytes)[N], bool to_camera
     CHECK(rig.drain(true).none());
     CHECK(rig.drain(false).none());
     // The next valid frame is accepted straight after.
-    to_camera ? rig.camera(V::rate_1_0_private) : rig.external(V::rate_1_0_sdk);
+    if (to_camera) {  // numbered after every vector, as it would be
+        const uint8_t full[] = {100, 100};
+        uint8_t next[32];
+        const size_t total = build_a8(next, sizeof(next), 8, 0x200, 0x06, full, sizeof(full));
+        readdress(next, total, 0x2c, 0x6b);
+        rig.camera(next, total);
+    } else {
+        rig.external(V::rate_1_0_sdk);
+    }
     CHECK(!rig.still());
 }
 
@@ -282,14 +293,16 @@ static void test_no_replay()
 {
     Rig rig;
     Motion_Command command;
-    rig.camera(V::rate_1_0_private);
+    rig.camera(V::angle_1_1_private);
     CHECK(rig.motion(command) && rig.still());
-    rig.camera(V::rate_1_0_private);  // delivered twice
+    rig.camera(V::angle_1_1_private);  // delivered twice, inside the tunnel
     CHECK(rig.still() && rig.link.counters().duplicates == 1);
-    rig.camera(V::angle_1_1_private);
+    rig.camera(V::rate_1_0_private);
     CHECK(rig.motion(command));
-    rig.camera(V::angle_1_1_private);
+    rig.camera(V::rate_1_0_private);
     CHECK(rig.still() && rig.link.counters().duplicates == 2);
+    rig.camera(V::angle_1_1_private);  // late, so older than what has run
+    CHECK(rig.still() && rig.link.counters().duplicates == 3);
     rig.camera(V::stop_private);
     CHECK(rig.motion(command) && command.motion == Motion::HOLD);
     rig.camera(V::stop_private);  // a stop is never filtered
@@ -324,6 +337,8 @@ static void test_no_replay()
     CHECK(lost.still());
 }
 
+static void learn(Rig &rig);
+
 static void test_keep_alive()
 {
     Rig rig;
@@ -337,6 +352,100 @@ static void test_keep_alive()
     CHECK(!rig.link.take_command(rig.now_us, command));
     rig.camera(V::private_17);
     CHECK(rig.link.take_command(rig.now_us, command) && command.axes == 0);
+}
+
+// The vehicle is present while it asks, not while replies or other systems are heard.
+static void test_vehicle_keep_alive()
+{
+    Rig rig;
+    learn(rig);
+    Motion_Command command;
+    const auto present = [&] {
+        const bool any = rig.link.take_command(rig.now_us, command);
+        rig.now_us += 100000;
+        return any && command.motion == Motion::KEEP_ALIVE && command.source == Link_Source::VEHICLE && !command.takeover;
+    };
+    present();
+    rig.external(V::pose_request_sdk);
+    CHECK(present() && command.expiry_us == command.receipt_us + 1000000);
+    rig.external(V::bad_sdk_ack);  // a reply, such as our own echoed
+    CHECK(!present());
+    rig.external(V::gcs_heartbeat);
+    CHECK(!present());
+    rig.external(V::fc_heartbeat);
+    CHECK(present());
+}
+
+// Rates and a pose on the other side of zero. ArduPilot and the SIYI manual: yaw left is
+// positive upright and right inverted, tenths of a degree, in the order yaw, pitch, roll.
+static void test_rates_reported()
+{
+    for (const Mounting mounting : {Mounting::UPRIGHT, Mounting::INVERTED}) {
+        Status status{};
+        status.mounting = mounting;
+        const double rates[] = {1.5, -20, 33};
+        for (int i = 0; i < 3; i++) {
+            status.rate_rads[i] = static_cast<float>(rad(rates[i]));
+        }
+        status.angle_rad[YAW_AXIS] = static_cast<float>(rad(-30));
+        uint8_t out[12], message[ATTITUDE_STATUS_SIZE];
+        CHECK(sdk_pose(status, out));
+        const int sign = mounting == Mounting::UPRIGHT ? 1 : -1;
+        CHECK(get_i16(out + 6) == -330 * sign && get_i16(out + 8) == -200 * sign && abs(get_i16(out + 10)) == 15);
+        CHECK(get_i16(out) == 300 * sign);
+        if (mounting == Mounting::UPRIGHT) {
+            CHECK(get_i16(out + 10) == 15);
+            CHECK(private_pose(status, out) && get_i16(out) == 3300 && get_i16(out + 2) == 0);  // 0 to 360, right positive
+        }
+        encode_attitude_status(message, status, 0);
+        for (int i = 0; i < 3; i++) {
+            CHECK(close_to(get_float(message + 20 + 4 * i), rad(rates[i]), 1e-6));
+        }
+    }
+}
+
+// What counts as the same frame again: number and contents, for a second, over seven others.
+static void test_duplicate_rules()
+{
+    Rig rig;
+    Motion_Command command;
+    const auto tunnel = [&](uint16_t outer, uint8_t opcode, std::initializer_list<uint8_t> data) {
+        uint8_t sdk[32], frame[64];
+        const size_t size = build_siyi(sdk, sizeof(sdk), 1, 5, opcode, data.begin(), data.size());
+        const size_t total = build_a8(frame, sizeof(frame), 8, outer, 0x16, sdk, size);
+        readdress(frame, total, 0x2c, 0x6b);
+        rig.camera(frame, total);
+        return rig.motion(command);
+    };
+    CHECK(tunnel(100, 0x07, {50, 0}));
+    CHECK(!tunnel(100, 0x07, {50, 0}));
+    CHECK(tunnel(101, 0x07, {50, 0}));  // the same request in a new frame is a new request
+    CHECK(tunnel(102, 0x07, {0, 0}) && command.motion == Motion::HOLD);
+    CHECK(!tunnel(101, 0x07, {50, 0}) && !tunnel(99, 0x08, {1}) && !tunnel(98, 0x0e, {0, 0, 0, 0}));
+    CHECK(tunnel(90, 0x07, {0, 0}) && command.motion == Motion::HOLD);  // a stop is never late
+    CHECK(!tunnel(95, 0x07, {50, 0}));                                  // nor does it turn back the count
+    rig.now_us += 1000000;
+    CHECK(tunnel(3, 0x07, {50, 0}));  // a restarted camera
+    CHECK(tunnel(0xffff, 0x07, {0, 0}));
+    rig.now_us += 1000000;
+    CHECK(tunnel(0xffff, 0x07, {50, 0}) && tunnel(0, 0x07, {50, 0}) && !tunnel(0xffff, 0x07, {50, 0}));
+
+    // Delegated actions, such as the recording toggle.
+    const auto record = [&](uint16_t sequence) {
+        uint8_t sdk[32];
+        const uint8_t toggle = 2;
+        const uint32_t before = rig.link.counters().delegated;
+        rig.external(sdk, build_siyi(sdk, sizeof(sdk), 1, sequence, 0x0c, &toggle, 1));
+        return rig.link.counters().delegated - before;
+    };
+    for (uint16_t i = 1; i <= 8; i++) {
+        CHECK(record(i) == 1);
+    }
+    for (uint16_t i = 1; i <= 8; i++) {
+        CHECK(record(i) == 0);
+    }
+    rig.now_us += 1000000;
+    CHECK(record(1) == 1);
 }
 
 static void test_stale_pose()
@@ -785,7 +894,7 @@ static void test_no_loader_entry()
     // Every group and command on the camera link, from the camera and from a PC.
     const uint8_t image_size[] = {0x28, 0xea, 3, 0};
     const uint8_t private_motion[] = {0x06, 0x07};
-    const uint8_t private_reply[] = {0x15, 0x17};
+    const uint8_t private_reply[] = {0x0d, 0x15, 0x17};
     unsigned wrong = 0;
     Rig rig;
     silence(rig);
@@ -802,7 +911,7 @@ static void test_no_loader_entry()
                     wrong += effect.external_size != 0;
                     wrong += effect.motion && !(known && listed(code, private_motion, 2));
                     wrong += effect.camera_size &&
-                             !(known && listed(code, private_reply, 2) && effect.camera[10] == code);
+                             !(known && listed(code, private_reply, 3) && effect.camera[10] == code);
                 }
             }
         }
@@ -811,8 +920,8 @@ static void test_no_loader_entry()
 
     // Every SDK opcode, external and tunnelled. Only camera functions may be passed on.
     const uint8_t sdk_motion[] = {0x07, 0x08, 0x0e};
-    const uint8_t sdk_reply[] = {0x07, 0x08, 0x0c, 0x0d, 0x0e, 0x19};
-    const uint8_t sdk_delegated[] = {0x04, 0x05, 0x06, 0x0a, 0x0c, 0x0f, 0x10, 0x11,
+    const uint8_t sdk_reply[] = {0x01, 0x02, 0x07, 0x08, 0x0c, 0x0d, 0x0e, 0x19};
+    const uint8_t sdk_delegated[] = {0x01, 0x04, 0x05, 0x06, 0x0a, 0x0c, 0x0f, 0x10, 0x11,
                                      0x14, 0x16, 0x18, 0x1a, 0x1b, 0x20, 0x21, 0x30};
     for (unsigned opcode = 0; opcode < 256; opcode++) {
         for (size_t size : {size_t{0}, size_t{1}, size_t{4}}) {
@@ -858,6 +967,8 @@ int main()
         {"replies", test_replies},               {"presets", test_presets},
         {"refused frames", test_refused_frames}, {"damage", test_damage},
         {"timeout", test_timeout},               {"no replay", test_no_replay},
+        {"vehicle keep alive", test_vehicle_keep_alive}, {"rates reported", test_rates_reported},
+        {"duplicate rules", test_duplicate_rules},
         {"keep alive", test_keep_alive},         {"stale pose", test_stale_pose},
         {"delegation", test_delegation},         {"camera mavlink", test_camera_mavlink},
         {"set attitude", test_set_attitude},     {"device messages", test_device_messages},

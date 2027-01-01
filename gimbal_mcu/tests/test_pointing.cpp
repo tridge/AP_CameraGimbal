@@ -89,6 +89,7 @@ struct Flight {
     static P::Config config()
     {
         P::Config c;
+        c.listen_us = 0;  // one vehicle, and targets sooner than any autopilot sends them
         c.stabilised = true;
         return c;
     }
@@ -246,6 +247,7 @@ struct Flight {
         if (tamper) tamper(*this);
         P::Motion_Command request;
         Command command{};
+        if (link.take_disarm()) pointing.disarm();
         const bool any = !quiet && tick % 4 == 2 && link.take_command(now_us, request);
         if (any) command = P::controller_command(request);
         if (has_direct) command = direct;
@@ -692,36 +694,40 @@ void lease()
         }
         f.healthy();
         below("joints still, deg", moved, 1.0);
-        test = "another source need not wait for an owner that is only refused";
-        result("a second source, no takeover", f.send(f.message(C, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::ACCEPTED);
-        result("the first one is then refused", f.send(f.message(V, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::LEASE_HELD);
+        test = "refusals of others do not keep a silent owner's lease";
+        result("no control without takeover", f.send(f.message(C, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::LEASE_HELD);
         f.quiet = true;
-        for (int i = 0; i < 20; i++) {  // and its refusals do not keep the camera's lease
+        for (int i = 0; i < 14; i++) {
             f.run(0.4);
-            Command c = f.message(V, Mode::ANGLE, HEADING, -0.5, 1);
-            c.takeover = i % 2;
-            f.send(c);
+            f.send(f.message(C, Mode::ANGLE, HEADING, -0.5, 1));
         }
-        yes("lease of the silent camera ends", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
+        yes("lease ended", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
     }
-    test = "taking over";
+    test = "the vehicle takes control with a refused target";
     {
         Flight f(Driver::MAVLINK, false);
         f.attitude_hz = 0;
         f.start();
-        result("owner at work", f.send(f.message(V, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::ACCEPTED);
-        result("no takeover from a fresh owner", f.send(f.message(C, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::LEASE_HELD);
-        Command c = f.message(C, Mode::ANGLE, HEADING, -0.2, 0);
-        c.takeover = true;
-        result("takeover with a refused target", f.send(c), Command_Result::NO_HEADING);
-        yes("takes nothing", f.output.lease_source == V);
-        result("the owner is refused once", f.send(f.message(V, Mode::ANGLE, HEADING, -0.2, 0)), Command_Result::NO_HEADING);
+        f.quiet = true;
+        const auto takeover = [&](Source source, Mode mode, uint8_t earth, double yaw) {
+            Command c = f.message(source, mode, earth, 0, yaw, 3000000);
+            c.takeover = true;
+            return f.send(c);
+        };
+        result("camera moves", takeover(C, Mode::RATE, LEVEL, 0.5), Command_Result::ACCEPTED);
+        f.run(0.5);
+        between("moving, deg/s", -f.plant.joint_rads()[YAW] / DEG, 15, 40);
+        result("refused target", takeover(V, Mode::ANGLE, HEADING, 1), Command_Result::NO_HEADING);
+        yes("the vehicle has control", f.output.lease_source == V);
+        f.run(0.2);
+        const double at = f.joint_deg(YAW);
         f.run(1.0);
-        result("and still owns the lease", f.send(f.message(C, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::LEASE_HELD);
-        c = f.message(C, Mode::HOLD, 0);
-        c.takeover = true;
-        result("takeover with a stop", f.send(c), Command_Result::ACCEPTED);
-        yes("takes the lease", f.output.lease_source == C);
+        below("the camera's motion has ended, moved later deg", fabs(f.joint_deg(YAW) - at), 1.0);
+        result("the camera is refused", f.send(f.message(C, Mode::RATE, LEVEL, 0, 0.5)), Command_Result::LEASE_HELD);
+        result("a takeover that is accepted moves", takeover(V, Mode::ANGLE, LEVEL, 0), Command_Result::ACCEPTED);
+        f.run(2.0);
+        below("there, deg", fabs(f.joint_deg(YAW)), 1.0);
+        f.healthy();
     }
     test = "one refused message, repeated";
     {

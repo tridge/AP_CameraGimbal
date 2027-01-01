@@ -226,7 +226,6 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     }
     lease_source_ = source;
     lease_start_us_ = now_us;
-    refused_us_ = 0;
     stopped_ = false;
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
@@ -259,8 +258,7 @@ Command_Result Controller::check_command(uint64_t now_us, const Command &command
     if (command.mode > Mode::KEEP_ALIVE) {
         return Command_Result::BAD_MODE;
     }
-    const bool available = command.takeover || (refused_us_ && now_us - refused_us_ >= profile_.lease_us);
-    if (command.source != lease_source_ && (!available || command.mode == Mode::KEEP_ALIVE)) {
+    if (command.source != lease_source_ && (!command.takeover || command.mode == Mode::KEEP_ALIVE)) {
         return Command_Result::LEASE_HELD;
     }
     if (command.mode == Mode::KEEP_ALIVE) {
@@ -291,7 +289,6 @@ void Controller::accept(const Command &command)
     if (command.mode == Mode::KEEP_ALIVE) {
         return;
     }
-    refused_us_ = 0;
     motion_expiry_us_ = command.expiry_us;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         if (!(present_axes_ & axis_bit(i))) {
@@ -449,13 +446,16 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
             accept(command);
         } else {
             count_up(counters_.rejected_commands);
-            if (pointing_ && command.source == lease_source_ && output.command_result == pointing_->frame_result) {
-                // The owner is there, only its target is refused. The same message may not start
-                // motion later, and another source need not wait for an owner that is only refused.
+            if (pointing_ && output.command_result == pointing_->frame_result) {
+                // The sender is there and has control, only its target is refused. A new owner ends
+                // the motion of the last one. The same message may not start motion later.
+                if (command.source != lease_source_) {
+                    lease_source_ = command.source;
+                    motion_expiry_us_ = command.receipt_us;
+                }
                 lease_start_us_ = command.receipt_us;
                 last_receipt_us_ = command.receipt_us;
                 stopped_ = true;
-                refused_us_ = refused_us_ ? refused_us_ : command.receipt_us;
             }
         }
     }

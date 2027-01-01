@@ -6,6 +6,7 @@ It has only run offline, in an emulator. **Do not flash it yet**: see the open p
 ```sh
 make -f tools/dev.mk gimbal-mcu-port        # build/siyi_a8/locked/app.bin
 make -f tools/dev.mk gimbal-mcu-port-test   # all offline tests, in parallel; a blocked test is not a pass
+make -f tools/dev.mk gimbal-mcu-usbdev-test # USB, against the original loader and stock applications
 ```
 
 Register values cite fact IDs such as `[heater.output]` from the evidence files
@@ -18,7 +19,7 @@ Register values cite fact IDs such as `[heater.output]` from the evidence files
 | Default | Locked. No motor code is linked and the motor pins stay released | Valid |
 | `SIYI_A8_MOTOR_UNLOCK=1` | Bench only, behind a runtime gate that a debugger must open | Invalid, so the loader refuses it |
 | `SIYI_A8_HEATER=1` | No change. Turns on the IMU heater, whose gains are unmeasured. Off by default | Valid |
-| `SIYI_A8_USB_LOADER_ENTRY=1` | No change. Needs a linked USB driver, see below | Valid |
+| `SIYI_A8_USB_LOADER_ENTRY=0` | No change. Leaves the USB driver out. It is in by default | Valid |
 | `SIYI_A8_TEST_UPDATE_ENTRY=1` | Emulator tests only | Invalid |
 
 With `SIYI_A8_OFF_DRIVES_PA9_LOW=1` the bench build also lowers PA9 when motors go off. It is off by
@@ -67,6 +68,38 @@ the ready word, the mark page and the flash controller. The test `guard-minimal`
 clock and reset state that the loader was seen to leave, and lists each load and store in
 `build/siyi_a8/guard-risk.txt`. A fault there repeats without being counted, and only SWD recovers it.
 
+## USB
+
+The port appears as the same CDC serial device as stock (0483:5740) and accepts the stock "pc link"
+frames. `usb.cpp` is the driver, `usb_requests.cpp` the requests.
+
+| Request | Answer |
+| --- | --- |
+| `0x0A` identify | Application version, loader version read from flash (0 if not recognised), hardware ID |
+| `0x20` update, size `0x204` to `0x7A000` | Motors and heater off, ready word cleared, reset into the loader. As in stock there is **no reply**. A bad size gets `F3 00`, a failed flash write `E1 00` |
+| `0x70` status, read only | Build, boot counts, reset cause, health, faults: `gimbal_mcu/tools/a8_status.py` decodes it |
+| `0xB0` build and health | What `a8_update.py` needs to confirm an installation |
+| Anything else | `EE 00` |
+
+* **Everything runs in the USB interrupt**, at the lowest priority, so loader entry does not need the
+  main loop or the controller. It never masks interrupts except on the way into the loader, and
+  control preempts it. While control itself hangs USB waits, for at most the 2 ms to the reset.
+* **A host that stops reading** loses replies. It blocks nothing. One serial packet is taken per
+  millisecond, which limits what a flood can cost the main loop.
+* **"Serviced" is measured.** Every 20 ms the main loop pends the interrupt, which passes a canned update
+  request through the real parser without acting on it. The registers must also hold their values.
+* **Without the crystal there is no USB.** The image then never becomes healthy and the boot guard
+  returns to the loader.
+* **Second transfers.** Entry clears the ready word, so power loss in any later transfer stays in the
+  loader. But the loader sets the word when a transfer *finishes* and keeps running. Starting another
+  transfer in that same session and then losing power leaves a broken image that only SWD can repair.
+  This image cannot prevent that; `a8_update.py` does, by requiring a restart in between.
+* **Differences from stock:** priority `0xC0` instead of `0x80`, USB interrupt 19 off.
+
+The test model follows the STM32F1 USB peripheral and was checked by running the stock drivers on it.
+It cannot show signal levels, the pull-up, 48 MHz accuracy, real host timing, chip errata or how long
+an interrupt takes in cycles.
+
 ## Stalls
 
 The tick has the highest priority and no running code masks it. Shared data is protected with
@@ -92,10 +125,10 @@ fault stays where it is. These are all paths into the reset:
 | `CAUSE_SENSOR_STALL` | No complete sensor read for 50 ms. Motors are already off after the first late one | Reset |
 | `CAUSE_MAIN_STALL` | Main loop stopped for 50 ms, whichever service hangs in it | Reset |
 | `CAUSE_STACK_OVERFLOW` | Guard word overwritten | Reset |
-| Exception or unexpected interrupt | Code defect or memory fault. Only the sensor DMA interrupt is enabled | Reset |
+| Exception or unexpected interrupt | Code defect or memory fault. Only the sensor DMA and USB interrupts are enabled | Reset |
 | Watchdog, feed withheld | Less than half the expected control passes or sensor reads in 20 ms, for 0.1 s | Reset |
 | Watchdog, nobody feeds | Core hung or core clock lost | Reset, without braking first |
-| `request_loader()` | Update request over USB | Refused while motors run |
+| `request_loader()` | Update request over USB | The USB handler turns the motors off first, then enters the loader |
 
 These never reset, never withhold a feed and never count as a crash:
 
@@ -103,7 +136,7 @@ These never reset, never withhold a feed and never count as a crash:
 | --- | --- |
 | Serial port stopped: receiver, transmitter or DMA | That port restarts up to 6 times in 1.3 s, then reports `FAILED` and retries once a second. One second without a fault makes it healthy again. Nothing else changes, and the last command expires as usual |
 | Overrun, noise, cable unplugged or shorted | Counted in `uart_counters()`. The port is not restarted |
-| USB dead | No effect |
+| USB dead | The driver restarts itself once a second. Nothing else changes |
 | Heater or temperature fault | Heater off until the next power-up |
 | ADC stops | Converters restart the same way, which the axes do not notice. If readings stay away for 0.2 s the bench build **stops its motors**, because supply and current are then unguarded |
 | One late sensor transfer | The bench build stops its motors until a new request. Only the healthy mark is delayed |

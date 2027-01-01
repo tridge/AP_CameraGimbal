@@ -422,6 +422,7 @@ class Machine:
     # Exceptions
     def _enter(self, number):
         u = self.uc
+        self.asleep = False     # also when the interrupt was already due as the core went to sleep
         sp = u.reg_read(UC_ARM_REG_SP)
         frame = (sp - 32) & ~7
         values = [u.reg_read(r) for r in REGS] + [u.reg_read(UC_ARM_REG_XPSR)]
