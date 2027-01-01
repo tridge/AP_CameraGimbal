@@ -37,6 +37,29 @@ The motor settings and limits are copied from stock firmware 0.4.9. The table, w
 
 ## Build and test
 
-`make -f tools/dev.mk gimbal-mcu-core-test` needs only a C++ compiler and Python. The board image also needs Arm GCC
-(`gimbal-mcu-port`). Its tests need Unicorn and a stock flash image in `A8_MCU_IMAGE`.
-The default image cannot drive the motors.
+```sh
+git clone -b gimbal-mcu-for-review https://github.com/fredgaffey/AP_CameraGimbal
+git clone https://github.com/fredgaffey/gimble-rev
+cd AP_CameraGimbal
+make -f tools/dev.mk gimbal-mcu-core-test     # needs a C++ compiler and Python
+make -f tools/dev.mk gimbal-mcu-port          # needs Arm GCC (arm-none-eabi). Builds the locked image
+
+pip install unicorn==2.1.4                    # the board tests run the real image in emulation
+export A8_MCU_IMAGE=$PWD/../gimble-rev/firmware/share/SIYI-A8-mini-V3-N32G4FR-full-512KiB.bin
+python3 -B gimbal_mcu/boards/siyi_a8/tests/suite.py off-wins motor-equal-0    # single cases by name
+```
+
+The full board suite takes more than 20 minutes on a fast laptop. Run single cases first.
+
+## If an AI model does the review
+
+* **Review only.** Do not flash, connect to a gimbal, push, or open issues and pull requests.
+* Work through one file or one question at a time, and read the callers too. The whole project is too much for one pass.
+* Do not trust comments, documents or passing tests, including ours. The code was largely written by an AI model, so
+  it may share your blind spots. Check claims against the chip's documents and the original firmware.
+* Look for what the tests do **not** cover. A test that cannot fail proves nothing.
+* Reproduce a fault with a small test when you can. Otherwise call it a suspicion.
+* Report each finding with: severity, `file:line`, the exact sequence that goes wrong, what happens to the hardware,
+  how you checked it, and how sure you are. Real faults first. Leave out style.
+* Say what you did not check.
+* A person must confirm the hardware facts: driver dead time, pin wiring, motor supply, and motor direction.
