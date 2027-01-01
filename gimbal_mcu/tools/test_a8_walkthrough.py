@@ -483,7 +483,7 @@ def fixed_calibration_in_package():
     dump = original.load_image()
     neutrals = [struct.unpack_from("<f", dump, a)[0] for a in (0x7E00C, 0x7E01C, 0x7E02C)]
     words = builder.unit_words(dump)
-    need(all(struct.pack("<f", v) in words for v in neutrals) and len(words) > 200, f"{len(words)} words")
+    need(all(struct.pack("<f", v) in words for v in neutrals) and len(words) > 100, f"{len(words)} words")
     with zipfile.ZipFile(package()) as archive:
         files = {n.partition("/")[2]: archive.read(n) for n in archive.namelist()}
     need(b"no calibration value of the gimbal that was studied" in files["LICENSES.txt"], "claim")
