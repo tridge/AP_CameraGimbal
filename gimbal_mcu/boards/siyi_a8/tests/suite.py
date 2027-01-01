@@ -405,8 +405,8 @@ def serial_faults(ports):
         x.keep_writing = [index[p] for p in ports]
     zeros, noise = (lambda: bytes(6)), (lambda: chatter.randbytes(6))
     return same_flight({
-        "receive DMA off once": (dma_off, health((WORKING,)), 0.4),
-        "transmit stuck once": (transmit_stuck(0.15), health((WORKING, RECOVERING)), 0.5),
+        "receive DMA off once": (dma_off, health((WORKING,)), 1.2),
+        "transmit stuck once": (transmit_stuck(0.15), health((WORKING,)), 1.6),
         "overrun storm": (traffic(noise, 8), health((WORKING,)), 0.4),
         "line held low, one break": (lambda x: [x.receive(p, b"\0") for p in ports]
                                      and x.__setattr__("serial_error", {p: 2 for p in ports}), health((WORKING,)), 0.4),
@@ -1193,7 +1193,7 @@ MUTANTS = {
                           "const bool recoverable = usb_entry_alive() || true;"),
     "trusted-without-usb": ("usb-capability", "locked", B + "main.cpp", "#if SIYI_A8_USB_LOADER_ENTRY", "#if 1"),
     "link-fault-resets": ("serial-faults-camera", "flight", B + "main.cpp", "        steps |= STEP_UARTS;\n",
-                          "        steps |= uart_health(PORT_CAMERA) == Link_Health::WORKING ? STEP_UARTS : 0;\n"),
+                          "        steps |= uart_health(PORT_CAMERA) == Link_Health::WORKING ? uint32_t{STEP_UARTS} : 0U;\n"),
     "link-not-restarted": ("serial-faults-camera", "flight", B + "uart.cpp", "            start(i);  // again\n", ""),
     "tick-masked": ("masked-sections", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();",
                     "const uint32_t mask = mask_shared();\n    __asm volatile(\"cpsid i\\n cpsie i\");"),

@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../drivers/recovery.h"
+
 #ifndef SIYI_A8_MOTOR_UNLOCK
 #define SIYI_A8_MOTOR_UNLOCK 0
 #endif
@@ -30,6 +32,8 @@
 #endif
 
 namespace Siyi_A8 {
+
+using Gimbal::Link_Health;
 
 // Clock and time
 struct Clock_State {
@@ -95,15 +99,18 @@ uint32_t sensors_completed();
 uint32_t sensors_timeouts();
 bool imu_identified();
 
-// Serial ports
+// Serial ports. A fault stays in its port: the port is restarted a few times and then marked
+// failed. A failed port reads nothing and refuses writes.
 enum Port : uint8_t { PORT_EXTERNAL, PORT_CAMERA, PORT_COUNT };
 struct Port_Counters {
     uint32_t receive_overflows;   // receive gaps: unread bytes were dropped
     uint32_t transmit_overflows;  // refused transmit requests
     uint32_t line_errors;
+    uint32_t restarts;            // after a stopped receiver or a stuck transmission
 };
 void uarts_init();
-bool uarts_poll();  // false while a receiver is stopped or a transmission is stuck
+void uarts_poll();
+Link_Health uart_health(Port port);
 size_t uart_read(Port port, uint8_t *data, size_t capacity);
 size_t uart_write(Port port, const uint8_t *data, size_t length);  // all or nothing
 const Port_Counters &uart_counters(Port port);

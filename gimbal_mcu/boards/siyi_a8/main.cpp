@@ -142,9 +142,8 @@ void main_loop()
     watchdog_tighten();
     for (;;) {
         main_passes = main_passes + 1;
-        if (uarts_poll()) {
-            steps |= STEP_UARTS;
-        }
+        uarts_poll();  // a link fault is never a reason to stop feeding
+        steps |= STEP_UARTS;
         integration_poll(time_us());
         steps |= STEP_LINKS;
         adc_poll();
@@ -179,7 +178,9 @@ void main_loop()
             steps = 0;
 
             blink = (blink + 1) % 50;
-            const bool impaired = !clock_state.crystal_ok || !imu_identified();
+            const bool impaired = !clock_state.crystal_ok || !imu_identified() ||
+                                  uart_health(PORT_EXTERNAL) != Link_Health::WORKING ||
+                                  uart_health(PORT_CAMERA) != Link_Health::WORKING;
             leds_set(impaired && blink < 25, blink < 25);
         }
         __asm volatile("wfi");
