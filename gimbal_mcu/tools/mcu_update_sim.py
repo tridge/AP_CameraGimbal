@@ -17,8 +17,7 @@ import argparse
 import sys
 
 from a8_loader_protocol import (
-    LoaderModel, NullTransport, validate_image, byte_sum,
-    begin_frame, data_frame, finish_frame, BLOCK, ST_OK,
+    LoaderModel, NullTransport, Transfer, TransferError,
 )
 
 
@@ -34,36 +33,24 @@ def run_update(image: bytes, loader: LoaderModel, *, drop_at=None, drop_block=No
     for "data", drop_block is the 0-based block after which the link dies.
     Returns (ok, detail).
     """
-    v = validate_image(image)
-    if not v.ok:
-        for r in v.reasons:
-            log(f"  reject (pre-write): {r}")
+    try:
+        transfer = Transfer(image, loader.exchange)
+    except TransferError as error:
+        log(f"  {error}")
         return False, "image rejected before any write"
-
-    # Frames are built so the encoder is exercised even though the model is
-    # driven in-process; building them proves the wire format is well-formed.
-    _ = begin_frame(len(image))
     if drop_at == "begin":
         raise Disconnect("link lost during begin (no flash change committed)")
-    if loader.begin(len(image)) != ST_OK:
-        return False, "loader rejected begin"
-
-    nblocks = (len(image) + BLOCK - 1) // BLOCK
-    for b in range(nblocks):
-        chunk = image[b * BLOCK:(b + 1) * BLOCK]
-        _ = data_frame(b, chunk)
-        st = loader.data(b, chunk)
-        if st != ST_OK:
-            return False, f"loader rejected block {b} (status 0x{st:02x})"
-        if drop_at == "data" and b == (drop_block if drop_block is not None else 0):
-            raise Disconnect(f"link lost after data block {b}")
-
-    _ = finish_frame(len(image), byte_sum(image))
-    if drop_at == "finish":
-        raise Disconnect("link lost before finish ack (ready word not written)")
-    st = loader.finish(len(image), byte_sum(image))
-    if st != ST_OK:
-        return False, f"loader rejected finish (status 0x{st:02x})"
+    try:
+        transfer.begin()
+        while transfer.next_block < transfer.blocks:
+            transfer.send_block()
+            if drop_at == "data" and transfer.next_block - 1 == (drop_block or 0):
+                raise Disconnect(f"link lost after data block {transfer.next_block - 1}")
+        if drop_at == "finish":
+            raise Disconnect("link lost before finish (ready word not written)")
+        transfer.finish()
+    except TransferError as error:
+        return False, str(error)
     return True, "committed"
 
 

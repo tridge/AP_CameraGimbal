@@ -735,3 +735,11 @@ gimbal-mcu-usb-capability-test: gimbal-mcu-usb-test
 	@echo "  camera image over USB: relay inference, not demonstrated"
 	@echo "  -> release blocked; see gimbal_mcu/docs/usb-feasibility.md"
 	@exit 1
+
+# microSD install study (task 9). Runs the original loader and stock application in Unicorn 2.
+# A8_MCU_IMAGE names the captured 512 KiB controller image, which is not in this repository.
+# Always exits nonzero while anything in gimbal_mcu/tests/sd_gate.py is unproven.
+GIMBAL_MCU_PYTHON ?= python3
+.PHONY: gimbal-mcu-sd-test
+gimbal-mcu-sd-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/sd_gate.py
