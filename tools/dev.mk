@@ -721,8 +721,8 @@ gimbal-mcu-port-test:
 # vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
 .PHONY: gimbal-mcu-usbdev-test
 gimbal-mcu-usbdev-test:
-	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
-	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_review.py $(CASE)
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE); first=$$?; \
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_review.py $(CASE) && exit $$first
 
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
