@@ -33,8 +33,10 @@ struct Response {
     uint32_t fault_bits, primary_fault, state, stop_reason, command_result, lease_source, saturated_axes;
     uint32_t unproven_axes;
     float setpoint_rad[3], setpoint_rads[3];
-    uint32_t reserved, commit;
+    uint64_t drive_fault_time_us;
+    uint8_t degraded_reason[3], degraded_axes, uncalibrated_axes, probing, reserved[2];
+    uint32_t reserved2, commit;
 };
-static_assert(sizeof(Response) == 120 && offsetof(Response, commit) == 116);
+static_assert(sizeof(Response) == 136 && offsetof(Response, drive_fault_time_us) == 112 && offsetof(Response, commit) == 132);
 
 }  // namespace Mailbox

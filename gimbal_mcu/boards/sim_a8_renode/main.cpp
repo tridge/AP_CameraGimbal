@@ -104,7 +104,12 @@ static float demand(const Axis_Output &axis)
         out.lease_source = static_cast<uint32_t>(output.lease_source);
         out.saturated_axes = output.saturated_axes;
         out.unproven_axes = output.unproven_axes;
+        out.drive_fault_time_us = output.drive_fault_time_us;
+        out.degraded_axes = output.degraded_axes;
+        out.uncalibrated_axes = output.uncalibrated_axes;
+        out.probing = output.probing;
         for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+            out.degraded_reason[i] = static_cast<uint8_t>(output.degraded_reason[i]);
             out.kind[i] = static_cast<uint32_t>(output.axis[i].kind);
             out.demand[i] = demand(output.axis[i]);
             out.setpoint_rad[i] = output.setpoint_rad[i];

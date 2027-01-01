@@ -21,11 +21,12 @@ HERE = Path(__file__).resolve().parent
 PERIOD_US = 1000
 # Mirrors boards/sim_a8_renode/mailbox.h, which asserts the same sizes.
 REQUEST = struct.Struct("<4I2Q6f2I6I2Q6f2I")
-RESPONSE = struct.Struct("<4I2Q3I3f8I3f3f2I")
-assert (REQUEST.size, RESPONSE.size) == (136, 120)
+RESPONSE = struct.Struct("<4I2Q3I3f8I3f3fQ3B3B2x2I")
+assert (REQUEST.size, RESPONSE.size) == (136, 136)
 EVENTS = {"arm": 1, "disarm": 2, "clear_fault": 4}
 SCALARS = "fault_bits primary_fault state stop_reason command_result lease_source saturated_axes unproven_axes".split()
 TORQUE = 1  # Drive_Kind::TORQUE
+EXTRAS = "degraded_axes uncalibrated_axes probing".split()
 NO_COMMAND = (0,) * 8 + (0.0,) * 6
 
 
@@ -53,14 +54,15 @@ class Exchange:
         schema, epoch, number, enabled, now_us, fault_time_us = v[:6]
         response = dict(zip(SCALARS, v[12:20]), schema=schema, epoch=epoch, tick=number, enabled_axes=enabled,
                         now_us=now_us, fault_time_us=fault_time_us, kind=list(v[6:9]), demand=list(v[9:12]),
-                        setpoint_rad=list(v[20:23]), setpoint_rads=list(v[23:26]), commit=v[27])
+                        setpoint_rad=list(v[20:23]), setpoint_rads=list(v[23:26]), drive_fault_time_us=v[26],
+                        degraded_reason=list(v[27:30]), **dict(zip(EXTRAS, v[30:33])), commit=v[34])
         check("schema", PLANT["protocol"], schema)
         check("epoch", self.epoch, epoch)
-        if number < tick or v[27] < tick:
-            raise ExchangeError("stale", tick, tick, [number, v[27]])
+        if number < tick or v[34] < tick:
+            raise ExchangeError("stale", tick, tick, [number, v[34]])
         if number > tick:
             raise ExchangeError("out_of_order", tick, tick, number)
-        check("commit", tick, v[27])
+        check("commit", tick, v[34])
         check("timestamp", tick * PERIOD_US, now_us)
         check("mask", 0, enabled & ~core.ALL_AXES)
         check("kind", [TORQUE * (enabled >> i & 1) for i in range(3)], response["kind"])
@@ -176,7 +178,10 @@ quit
                              command_result=response["command_result"], lease_source=response["lease_source"],
                              saturated_axes=response["saturated_axes"],
                              unproven_axes=response["unproven_axes"], setpoint_rad=core.Vector(*response["setpoint_rad"]),
-                             setpoint_rads=core.Vector(*response["setpoint_rads"]))
+                             setpoint_rads=core.Vector(*response["setpoint_rads"]),
+                             drive_fault_time_us=response["drive_fault_time_us"],
+                             degraded_reason=(core.ct.c_uint8 * 3)(*response["degraded_reason"]),
+                             **{name: response[name] for name in EXTRAS})
         for i in range(3):
             output.axis[i].kind, output.axis[i].torque_nm = response["kind"][i], response["demand"][i]
         self.recorder.add(now_us, list(events), sample, command, disturbance, output, {})
@@ -235,7 +240,8 @@ def replay_native(path):
             records.append(kind(**fields) if values else None)
         output = controller.step(record["now_us"], *records)
         wire = record["wire"]
-        native = {name: getattr(output, name) for name in SCALARS + ["enabled_axes", "fault_time_us"]}
+        native = {name: getattr(output, name) for name in SCALARS + EXTRAS + ["enabled_axes", "fault_time_us", "drive_fault_time_us"]}
+        native["degraded_reason"] = list(output.degraded_reason)
         native["kind"] = [axis.kind for axis in output.axis]
         for name, value in native.items():
             if wire[name] != value:
