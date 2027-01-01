@@ -1,5 +1,7 @@
 // ArduPilot's messages through the links, the controller and the stabiliser to a camera.
-// Usage: test_pointing CASE   one JSON line per check. The plant is SYNTHETIC.
+// Usage: test_pointing CASE               one JSON line per check
+//        test_pointing sweep FIRST COUNT  one JSON line per random plant
+// The plant is SYNTHETIC.
 //
 // The senders below follow ArduPilot 87b13f301d, AP_Mount_MAVLink.cpp and AP_Mount_Siyi.cpp:
 // same fields, flags, sentinels and rates. Errors are measured between true directions in
@@ -16,6 +18,7 @@
 #include "../protocols/mavlink_device.h"
 #include "../protocols/wire.h"
 #include "../sim/gimbal_plant.h"
+#include "random_plant.h"
 
 using namespace Gimbal;
 namespace P = Gimbal::Protocol;
@@ -643,10 +646,51 @@ const struct { const char *name, *id; void (*run)(); } CASES[] = {
     {"reach", "POINT-LIMIT", reach},
 };
 
+// The whole chain on random plants: all axes swinging, lock, a 95 degree turn, then follow.
+int sweep(uint32_t first, uint32_t count)
+{
+    int failed = 0;
+    for (uint32_t seed = first; seed < first + count; seed++) {
+        const bool inverted = seed & 1;
+        Flight f(Driver::MAVLINK, inverted, [](double t) { return swing(3, t); }, Test::random_plant(seed));
+        f.run(0.01);
+        f.pointing.arm(Source::VEHICLE);
+        f.run(4.0);
+        const bool aligned = f.pointing.status().state == Stabiliser_State::STABILISE;
+        double heading = 0.4 + 40 * DEG;
+        bool lock = true;
+        f.autopilot = [&](Flight &x) { x.mavlink_angles(0, -20 * DEG, lock ? heading : 0.0, lock); };
+        Error error, level;
+        const auto measure = [&] {
+            if (f.tick % 40) return;
+            const View v = f.camera();
+            error.add(angle_deg(v.forward, wanted(0, -20 * DEG, lock ? heading : atan2(v.forward[1], v.forward[0])).forward));
+            level.add(asin(std::clamp(v.right[2], -1.0, 1.0)) / DEG);
+        };
+        f.run(3.0);
+        f.run(4.0, measure);
+        heading -= 95 * DEG;
+        f.run(3.0);
+        f.run(4.0, measure);
+        lock = false;
+        f.run(3.0);
+        f.run(4.0, measure);
+        const bool pass = aligned && !f.refused && !f.output.fault_bits && !f.pointing.status().sensor_faults &&
+                          f.output.state == State::ACTIVE && error.rms() <= 1 && error.peak <= 3 && level.rms() <= 1 && level.peak <= 3;
+        failed += !pass;
+        printf("{\"key\":%u,\"pass\":%s,\"aligned\":%d,\"refused\":%u,\"faults\":%u,\"sensor\":%u,\"rms\":%.3f,\"peak\":%.3f,\"roll_peak\":%.3f}\n",
+               seed, pass ? "true" : "false", aligned, f.refused, f.output.fault_bits, f.pointing.status().sensor_faults, error.rms(), error.peak, level.peak);
+    }
+    return failed ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "sweep")) {
+        return sweep(static_cast<uint32_t>(atoi(argv[2])), static_cast<uint32_t>(atoi(argv[3])));
+    }
     bool found = false;
     for (const auto &c : CASES) {
         if (argc == 2 && strcmp(argv[1], c.name)) continue;

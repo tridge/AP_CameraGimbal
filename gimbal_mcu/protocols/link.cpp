@@ -656,7 +656,8 @@ void Link::vehicle_attitude(Attitude_Source source, const float q[4], uint64_t n
 void Link::add_horizon(Motion_Command &command) const
 {
     if (config_.stabilised) {
-        command.earth_axes |= command.axes & ((1U << ROLL_AXIS) | (1U << PITCH_AXIS));
+        constexpr uint8_t LEVEL_AXES = (1U << ROLL_AXIS) | (1U << PITCH_AXIS);
+        command.earth_axes = static_cast<uint8_t>(command.earth_axes | (command.axes & LEVEL_AXES));
     }
 }
 

@@ -327,7 +327,9 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
             continue;
         }
         Axis_State &axis = axis_[i];
-        axis.trajectory.advance(dt_s);
+        if (!pointing_) {
+            axis.trajectory.advance(dt_s);
+        }
         bool saturated = false;
         if (pointing_) {
             const float limit = axis.monitor.demand_limit(), wanted = pointing_->voltage_v[i];

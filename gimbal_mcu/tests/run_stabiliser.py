@@ -149,6 +149,11 @@ def stabiliser(evidence):
     plants = [json.loads(line) for part in parts for line in part.result().stdout.splitlines()]
     evidence.check("STAB-SWEEP", "synthetic plants in the declared range", len(plants) == 120 and all(p["pass"] for p in plants),
                    120, sum(p["pass"] for p in plants))
+    chain = chain_jobs["optimized"].result()
+    parts = [workers.submit(evidence.run, [chain, "sweep", first, 8], check=False) for first in range(0, 40, 8)]
+    plants = [json.loads(line) for part in parts for line in part.result().stdout.splitlines()]
+    evidence.check("STAB-SWEEP", "the whole chain on synthetic plants in the declared range",
+                   len(plants) == 40 and all(p["pass"] for p in plants), 40, sum(p["pass"] for p in plants))
     for axis, (low, high) in DECLARED.items():
         for delay in (0, 1, 2):
             bottom, top = stabiliser_margins.window(axis, delay)

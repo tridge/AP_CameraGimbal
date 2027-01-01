@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "random_plant.h"
 #include "stabiliser_rig.h"
 
 using namespace Gimbal;
@@ -86,30 +87,7 @@ int main(int argc, char **argv)
     int failed = 0;
     const uint32_t first = static_cast<uint32_t>(atoi(argv[1]));
     for (uint32_t seed = first; seed < first + static_cast<uint32_t>(atoi(argv[2])); seed++) {
-        std::mt19937 random(seed);
-        const auto log_uniform = [&random](double low, double high) {
-            return low * std::pow(high / low, std::uniform_real_distribution<double>(0, 1)(random));
-        };
-        Sim::Plant_Config c;
-        c.seed = seed;
-        // Declared range. What matters is K, the joint acceleration per volt: pitch 50 to
-        // 400, roll and yaw 20 to 200 rad/s^2 per V, each for motors of 1.5 to 6 mN m per V.
-        // Every axis draws its own values, so neighbours can differ by more than ten times.
-        double inertia[AXIS_COUNT];
-        for (int i = 0; i < 3; i++) {
-            c.torque_nm_per_v[i] = log_uniform(1.5e-3, 6.0e-3);
-            c.back_emf_nms[i] = 0.02 * c.torque_nm_per_v[i];
-            inertia[i] = c.torque_nm_per_v[i] / (i == PITCH ? log_uniform(50, 400) : log_uniform(20, 200));
-            c.coulomb_nm[i] = log_uniform(5e-5, 8e-4);
-            c.viscous_nms[i] = log_uniform(1e-6, 3e-5);
-            c.camera_moment_kgm[i] = std::uniform_real_distribution<double>(-3e-5, 3e-5)(random);
-        }
-        c.camera_inertia = {inertia[PITCH], 0.6 * inertia[ROLL], 0.4 * inertia[YAW]};
-        c.roll_frame_inertia = {0, 0.4 * inertia[ROLL], 0.3 * inertia[YAW]};
-        c.yaw_frame_inertia = {0, 0, 0.3 * inertia[YAW]};
-        c.winding_s = log_uniform(5e-5, 4e-4);
-        c.demand_delay_ticks = random() % 2;
-        c.imu_delay_ticks = random() % 2;
+        const Sim::Plant_Config c = Test::random_plant(seed);
         const Result r = fly(c, 1);
         print("random", seed, c, r);
         failed += !r.pass;
