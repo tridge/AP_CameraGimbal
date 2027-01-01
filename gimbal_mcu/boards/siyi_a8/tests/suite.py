@@ -290,7 +290,7 @@ def usb_capability():
         marks = "boot_guard_mark_healthy" in names
         path = "usb_loader_entry" in names and any("request_loader" in name for name in names)
         need(path or not marks, f"{variant} can trust itself without USB")
-        need(marks == ("USB_LOADER_ENTRY=1" in VARIANTS[variant]), f"{variant}: healthy mark linked: {marks}")
+        need(marks == ("USB_LOADER_ENTRY=0" not in VARIANTS[variant]), f"{variant}: healthy mark linked: {marks}")
     folder = f"no-driver-{os.getpid()}"
     try:
         VARIANTS[folder] = "-DSIYI_A8_USB_LOADER_ENTRY=1"

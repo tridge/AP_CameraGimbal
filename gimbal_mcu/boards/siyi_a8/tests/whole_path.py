@@ -784,6 +784,7 @@ def timing():
     need(max(x[0] for x in slots) < 0.8 * 36000, "a tick does not fit")
     need(sum(x[1] for x in slots) / len(slots) < 0.8 * 36000, "ticks do not fit on average without a cache")
     long = sum(x[1] > 36000 for x in slots)
+    need(long == 0, f"{long} ticks do not fit without a cache")
 
     text = (f"us of 250: control {figures(done[PENDSV])}, all interrupts {figures(slots)}, {long} of {len(slots)} slow "
             "ticks too long")
@@ -799,8 +800,9 @@ def timing():
         m.elapsed = elapsed
         before = m.get("overruns")
         m.run(0.5)
-        need(m.reset_cause is None and m.motors() == "driven", f"slow core: {m.motors()}, {trips(m):#x}, {faults(m):#x}")
-        text += f", {m.get('overruns') - before} overruns in 0.5 s at {part} times the slow figure"
+        need(m.reset_cause is None, f"{text}; reset at {part} times the slow figure")
+        need(part > 1 or m.motors() == "driven", f"{text}; slow core: {m.motors()}, {trips(m):#x}, {faults(m):#x}")
+        text += f", {m.get('overruns') - before} overruns in 0.5 s at {part} times the slow figure, motors {m.motors()}"
     return text
 
 

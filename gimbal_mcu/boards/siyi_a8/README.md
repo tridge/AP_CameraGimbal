@@ -51,9 +51,10 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   shows, so a round starts with an empty receiver, counts its bytes and ends with the IMU identity.
 * **Disarm** turns the motors off at once in the main loop and is passed to control, which obeys before
   its next step. Nothing received later overtakes it.
-* **Timing is an estimate** from counted instructions, see `path-timing`. Control takes 48 us on
-  average and 95 at worst without wait states. If every fetch had to wait for flash it would take 109
-  and 211, and one tick in four would overrun. Measure it on the part.
+* **Timing is an estimate** from counted instructions, see `path-timing`. Control takes 49 us on
+  average and 61 at worst without wait states, and every interrupt of one tick together 83. If every
+  fetch had to wait for flash these would be 109, 138 and 203, still inside the 250 us. A core another
+  30 percent slower misses deadlines, and the motors go off. Measure it on the part.
 
 ## Settings
 
