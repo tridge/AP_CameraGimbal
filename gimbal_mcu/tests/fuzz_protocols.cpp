@@ -472,6 +472,9 @@ static void fuzz_link(World &world, uint16_t serial)
         probe[26] = static_cast<uint8_t>(crc >> 8);
         size = 27;
     }
+    // Before it is sent: a damaged settings write may end inside it by a checksum collision.
+    const size_t damage = in.size;
+    in.add(probe, size);
     for (size_t i = 0; i < size; i++) {
         camera ? world.link.receive_camera(probe[i], world.now_us) : world.link.receive_external(probe[i], world.now_us);
     }
@@ -479,8 +482,6 @@ static void fuzz_link(World &world, uint16_t serial)
         world.tick(5000);
         world.pull(200);
     }
-    const size_t damage = in.size;
-    in.add(probe, size);
     bool delivered = false;
     while (world.link.take_command(world.now_us, command)) {
         check_command(command, in, camera, world.now_us);
