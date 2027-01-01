@@ -1575,7 +1575,7 @@ def ran(count, names):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="substrings of the cases to run")
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("A8_JOBS", "4")))
     parser.add_argument("--results", type=Path, default=BUILD / "results.json")
     parser.add_argument("--list", action="store_true")
     options = parser.parse_args()
