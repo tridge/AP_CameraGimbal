@@ -119,6 +119,7 @@ static void send_gimbal_status(int fd)
         "sample_stale", "axis_invalid", "non_finite", "out_of_travel", "overspeed", "drive", "control",
         "opposed", "stalled", "tracking", "sensor_mismatch",
     };
+    static const char *const stops[] = {"none", "disarmed", "no_sender", "fault", "update"};
     static const char *const controls[] = {"none", "web", "survey"};
     APC_StringBuffer json;
     apcam_gmcu_ipc reply{};
@@ -146,6 +147,7 @@ static void send_gimbal_status(int fd)
     json_name(json, "control_owner", owners, 5, status.owner, known);
     json_name(json, "camera_control", controls, 3, reply.camera_control, running);
     json_name(json, "health", healths, 4, status.health, known);
+    json_name(json, "stop_reason", stops, 5, status.stop_reason, known);
     json.append(",\"faults\":");
     if (known) {
         const char *separator = "";
