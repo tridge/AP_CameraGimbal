@@ -35,6 +35,8 @@ Output output;
 bool in_flight;     // the command has been passed on and has no result yet
 bool arm_wanted, asked, stopped_by_request;
 uint32_t since_report;
+bool worked;         // ACTIVE since the last cleared fault or disarm
+uint32_t idle_fault_ticks;
 
 // Written by control
 Protocol::Status published;
@@ -73,6 +75,19 @@ Pointing_Input read_input(uint64_t now_us, const Sensor_Frame &frame)
     return in;
 }
 
+// A fault that stopped the motors stays until a new request or a disarm. One that came while
+// nothing was driven, such as a sensor gap at start, goes away with its cause.
+void clear_idle_fault()
+{
+    worked = worked || output.state == State::ACTIVE;
+    if (output.state != State::FAULT || worked) {
+        idle_fault_ticks = 0;
+    } else if (++idle_fault_ticks >= 4000) {
+        idle_fault_ticks = 0;
+        pointing.clear_fault();
+    }
+}
+
 // Decides when to ask the core to arm. It still refuses unless every check has passed.
 void decide_arming()
 {
@@ -80,6 +95,7 @@ void decide_arming()
     const bool requested = follow == Motor_Follow::ON_REQUEST;
     if (requested && !asked) {
         pointing.clear_fault();
+        worked = false;
         arm_wanted = true;
     }
     if (follow == Motor_Follow::NO) {
@@ -171,10 +187,12 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
         pointing.disarm();
         disarm_wanted = false;
         arm_wanted = false;
+        worked = false;
         stopped_by_request = true;
         has_command = false;
         in_flight = false;
     }
+    clear_idle_fault();
     decide_arming();
     const Pointing_Input input = read_input(now_us, frame);
     const bool pass = has_command && !in_flight;

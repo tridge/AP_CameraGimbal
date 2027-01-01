@@ -226,6 +226,11 @@ def locked_never_arms():
         flight.siyi(0x0E, struct.pack("<2h", 200, -300))
         m.run(0.1)
         need(state(m) == READY and m.motors() == "released", f"state {state(m)}")
+    m.sense, m.encoders = None, None  # a fault while idle goes away with its cause
+    m.run(0.5)
+    need(state(m) == FAULT, "dead encoders not a fault")
+    m.sense = flight.sense
+    flight.until(lambda: state(m) == READY, 1.6, "READY again")
     status = flight.status()
     need(status["state"] == READY and status["links"] == (1, 1, 1, 0), status)
     need(m.heater_on() == 0, "heater")
@@ -645,6 +650,17 @@ def rules():
             need(x.reset_cause is None, "reset")
         return run
 
+    def recovers(x):
+        late(2, True)(x)
+        flight = x.flight
+        flight.siyi(0x0E, struct.pack("<2h", 0, 0))
+        need(x.run(1.5) is None and x.motors() == "off", "fault forgotten without a disarm")
+        flight.status()
+        flight.private(DISARM, struct.pack("<2I", 8, flight.boot_id))
+        flight.until(lambda: state(x) == READY, 1.5, "READY after a disarm")
+        flight.siyi(0x0E, struct.pack("<2h", 0, 0))
+        flight.until(lambda: x.motors() == "driven", 0.6, "drive after disarm and command")
+
     def readings(stops):
         def run(x):
             x.adc_hang = True
@@ -671,7 +687,7 @@ def rules():
         flight.until(lambda: x.motors() == "driven", 0.6, "drive after a later command")
     done = []
     for variant, cases in (("unlocked", [("one late", late(1, True)), ("no readings", readings(True))]),
-                           ("flightrules", [("one late", late(1, False)), ("two late", late(2, True)),
+                           ("flightrules", [("one late", late(1, False)), ("two late", late(2, True)), ("recovery", recovers),
                                             ("no readings", readings(False)), ("reset", after_reset)])):
         m = board(variant)
         m.flight = start(m)

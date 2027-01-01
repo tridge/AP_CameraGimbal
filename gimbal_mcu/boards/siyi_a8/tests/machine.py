@@ -426,7 +426,8 @@ class Machine:
         if self.sense:
             self.sense(self)
         ax, ay, az, gx, gy, gz = self.imu_raw
-        for i, v in enumerate((raw + noise, ax, ay, az, gx + noise, gy, gz)):
+        for i, v in enumerate((raw + noise, *(x + (self.random.randrange(-2, 3) if self.imu_noise else 0) for x in (ax, ay, az)),
+                               gx + noise, *(x + (self.random.randrange(-2, 3) if self.imu_noise else 0) for x in (gy, gz)))):
             b = struct.pack(">h", max(-32768, min(32767, v)))
             self.imu[0x1D + 2 * i], self.imu[0x1E + 2 * i] = b
 

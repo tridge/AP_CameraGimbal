@@ -1374,6 +1374,8 @@ MUTANTS = {
     "axes-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "calibrated_axes &= static_cast<uint8_t>(~axis_bit(i));", "(void)joint;"),
     "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
     "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),
+    "idle-fault-sticks": ("path-locked", "locked", B + "control.cpp", "++idle_fault_ticks >= 4000", "false"),
+    "fault-clears-itself": ("path-rules", "flightrules", B + "control.cpp", "worked = worked || output.state == State::ACTIVE;", "worked = false;"),
     "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
     "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "!intact"),
     "extra-byte-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "receive[IDENTITY][1] != IMU_ID"),

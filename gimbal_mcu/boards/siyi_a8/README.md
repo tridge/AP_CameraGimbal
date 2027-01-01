@@ -190,6 +190,9 @@ single links and the axes that lack a usable calibration. `boot_id` differs afte
 | No ADC reading for 0.2 s | Motors off | Fly on without current guard, reported as degraded |
 | After a reset | Released until a debugger opens the gate and asks | Arm when somebody commands motion |
 
+Under the flight rules a fault that stopped the motors lasts until a DISARM, then new motion arms again. A
+fault while nothing was driven clears by itself after a second, under both.
+
 The flight rules are tested in the emulator only and still need the bench permits.
 
 **A reset in flight.** All phases go to 50 percent within about 2 ms of a control stall, so the axes

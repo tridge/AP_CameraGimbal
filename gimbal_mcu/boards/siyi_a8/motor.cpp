@@ -264,6 +264,8 @@ void motor_stop()
     if (stage == Stage::ACTIVE) {
         motor_trip_reasons = TRIP_STOPPED;
         motor_off();
+    } else if (stage == Stage::TRIPPED && !RULES.needs_request) {
+        motor_trip_reasons = TRIP_STOPPED;  // nobody can take back a request, so this clears the trip
     }
     unmask_shared(mask);
 }

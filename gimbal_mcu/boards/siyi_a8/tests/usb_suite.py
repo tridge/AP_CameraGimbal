@@ -282,7 +282,7 @@ def status_report():
     need((s["boots"], s["unfinished_boots"], s["crashes"], s["warm_boot"]) == (4, 3, 1, 0), s)
     need(s["uptime_ms"] in range(100, 300) and s["reset_flags"] == m.r32(RETAINED + 20), s)
     need({"crystal", "imu_found", "imu_valid", "encoder_yaw"} < set(s["health"]) and "healthy" not in s["health"], s)
-    need((s["controller_state"], s["fault_cause"], s["fault_count"]) == (4, 0, 0), s)
+    need((s["controller_state"], s["fault_cause"], s["fault_count"]) == (2, 0, 0), s)
     m.raise_exception(5)
     need(m.run(1) == "software", "no fault")
     m.boot()
@@ -646,10 +646,10 @@ def request_entry(m):
 
 
 def entry_states():
-    """Entry with one thing broken at a time. The controller is in FAULT throughout, because
-    its profile is rejected, which is the failed configuration case."""
+    """Entry with one thing broken at a time. The controller is READY, or in FAULT once
+    the encoders or the bus are dead."""
     m = connected()
-    need(alive(m)["controller_state"] == 4, "controller not in FAULT")
+    need(alive(m)["controller_state"] == 2, "controller not READY")
 
     def main_loop(x):
         """Entry while the main loop hangs, before the supervision resets the unit."""
@@ -689,7 +689,7 @@ def entry_states():
         x.host.control(2, 1, 0, 3)
         x.host.out_toggle[3] = 0
         request_entry(x)
-    return forked(m, [("normal, controller FAULT", request_entry), ("main loop hung", main_loop),
+    return forked(m, [("normal", request_entry), ("main loop hung", main_loop),
                       ("controller hung", control), ("sensor bus hung", bus),
                       ("encoders dead", encoders), ("split request", split), ("after an endpoint halt", after_halt)])
 
@@ -1009,7 +1009,7 @@ def installer_contract():
     need(reply() == (1, kind, 0, up.HEALTH_PENDING, word, build, 0), reply())
     m.encoders = None
     m.run(2.2)
-    need(reply()[6] == 0x38, f"dead encoders: {reply()[6]:#x}")
+    need(reply()[6] & ~0x8000 == 0x38, f"dead encoders: {reply()[6]:#x}")
     m.encoders = [1000, 1200, 1400]
     m.run(4.2)
     need(reply() == (1, kind, 0, up.HEALTH_OK, word, build, 0), reply())
