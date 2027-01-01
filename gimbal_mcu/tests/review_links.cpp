@@ -2,6 +2,7 @@
 // defect is present. Run: gimbal_mcu/tests/run_review_links.sh [case]
 #include <stdlib.h>
 
+#include "../../camera_app/include/camera_app/gimbal_mcu_link.h"
 #include "../boards/sim_a8/profile.h"
 #include "../core/controller.h"
 #include "../protocols/adapter.h"
@@ -334,6 +335,44 @@ static void write_number_reuse()
     CHECK(m.store.saves == 2);
 }
 
+// The same through the real Linux queue: a restarted camera app has lost its history, and a
+// script that numbers its writes from 1 gets "not_saved" for a valid new setting.
+static void write_number_reuse_linux()
+{
+    Mcu m;
+    const auto save = [&](ca_gimbal_mcu_link &app, uint32_t request, const char *name, float value) {
+        apcam_gmcu_ipc ipc{};
+        ipc.action = APCAM_GMCU_IPC_WRITE;
+        ipc.request = request;
+        ipc.value = value;
+        strcpy(ipc.param.name, name);
+        static int result;
+        result = 1;
+        static Scanner<scan_a8, A8_FRAME_MAX> *scanner;
+        Scanner<scan_a8, A8_FRAME_MAX> local(20000);
+        scanner = &local;
+        bool sent = false;
+        for (unsigned i = 0; i < 3000 && result == 1; i++) {
+            m.tick();
+            uint8_t part[64];
+            const size_t n = m.link.pull_camera(part, sizeof(part), m.now_us);
+            for (size_t k = 0; k < n; k++) scanner->push(part[k], m.now_us, [&](const Frame &f) {
+                app.receive(f.data[10], f.data + 11, f.size - 13U, m.now_us / 1000);
+            });
+            if (!sent && app.known()) sent = app.submit(ipc, sockaddr_in{}, m.now_us / 1000) == 0;
+            app.update(m.now_us / 1000, true, [](void *to, uint8_t c, const uint8_t *d, size_t l) {
+                static_cast<Mcu *>(to)->a8(0x09, c, d, l); return 0; }, &m,
+                [](void *, const sockaddr_in &, const apcam_gmcu_ipc &reply) { result = reply.result; }, nullptr);
+        }
+        return result;
+    };
+    ca_gimbal_mcu_link first, restarted;
+    CHECK(save(first, 1, "yaw_rate_max", 20) == 0);
+    const int result = save(restarted, 1, "pitch_rate_max", 30);
+    printf("  result after camera restart: %d\n", result);
+    CHECK(result == 0);
+}
+
 // Known flaw: the refusal is remembered after the reason has gone.
 static void write_retry_refused()
 {
@@ -400,7 +439,7 @@ int main(int argc, char **argv)
 #define C(name) {#name, name}
         C(camera_lockout), C(vehicle_lockout), C(echo_keeps_lease), C(ardupilot_version), C(ardupilot_mode),
         C(ardupilot_angles), C(ardupilot_mavlink), C(second_mavlink_sender), C(attitude_order),
-        C(replay_after_eight), C(reorder_after_stop), C(write_number_reuse), C(write_retry_refused),
+        C(replay_after_eight), C(reorder_after_stop), C(write_number_reuse), C(write_number_reuse_linux), C(write_retry_refused),
         C(write_after_corruption), C(write_after_failure), C(stop_from_other_source),
     };
     unsigned bad = 0;
