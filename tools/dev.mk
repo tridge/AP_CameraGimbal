@@ -710,6 +710,17 @@ gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8
 gimbal-mcu-protocol-test:
 	gimbal_mcu/tests/run_protocol_tests.sh
 
+# SIYI A8 Mini board port, run offline against the captured factory firmware (A8_DUMP).
+# Needs Unicorn 2 in GIMBAL_MCU_PYTHON and the Arm GCC 10 toolchain. Independent cases run
+# in parallel. CASE="motor stalls" selects by substring.
+GIMBAL_MCU_PYTHON ?= $(HOME)/gimble/.venv/bin/python
+.PHONY: gimbal-mcu-port gimbal-mcu-port-test
+gimbal-mcu-port:
+	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/locked
+
+gimbal-mcu-port-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)
+
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
