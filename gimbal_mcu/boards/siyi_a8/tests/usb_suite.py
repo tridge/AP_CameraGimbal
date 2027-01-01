@@ -800,8 +800,10 @@ def starts_until_loader(m, limit, seconds=0.02):
 
 
 def healthy_needs_a_host(label):
-    """USB dead from the start, or a host that never gets a reply: every start counts, long or short."""
-    m = board()
+    """USB dead from the start, or a host that never gets a reply: every start counts, long or short.
+    The two cases without a cable are one chain of eight long starts."""
+    earlier = 4 if label == "no-cable-last-starts" else 0
+    m = board(marks=[suite.identity("locked")] + [COLD] * earlier)
     m.boot(power_loss=True)
     m.run(0.7)
     if label == "bus-never-answered":
@@ -809,8 +811,13 @@ def healthy_needs_a_host(label):
     elif label == "no-request":
         m.host.enumerate()
         m.host.send(b"AT\r")
-    need(m.run(6.4) is None and m.marks() == [suite.identity("locked"), COLD], m.marks())
-    starts_until_loader(m, suite.UNPROVEN_LIMIT, 6.4 if label == "no-cable" else 0.02)
+    need(m.run(6.4) is None and m.marks() == [suite.identity("locked")] + [COLD] * (earlier + 1), m.marks())
+    if label == "no-cable-first-starts":
+        for start in range(2, 5):
+            need(m.boot(power_loss=True) == "application" and m.run(6.4) is None, f"start {start}")
+        need(m.marks() == [suite.identity("locked")] + [COLD] * 4, m.marks())
+    else:
+        starts_until_loader(m, suite.UNPROVEN_LIMIT - earlier, 6.4 if earlier else 0.02)
     suite.clean(m)
 
 
@@ -823,8 +830,9 @@ def proof_lasts(part):
         proven(m)
         need("usb_proof_recorded" in alive(m)["health"] and len(m.marks()) == 3, "not as the other parts begin")
     if part == 2:
-        m.run(6.4)
+        need(m.run(6.4) is None and m.marks()[-1] == HEALTHY, "not healthy")
         m.boot(power_loss=True)
+        m.run(0.02)
         return starts_until_loader(m, suite.UNFINISHED_LIMIT)
     for start in range(5):
         need(m.boot(power_loss=True) == "application", f"start {start}")
@@ -1165,7 +1173,7 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     no_second_transfer_hazard, installer_contract)}
 CASES.update({f"reset-at-every-transaction-{i}": (reset_at_every_transaction, i, PARTS) for i in range(PARTS)})
 CASES.update({f"updater-from-{s}": (updater, s) for s in ("stock", "replacement")})
-CASES.update({f"healthy-needs-a-host-{n}": (healthy_needs_a_host, n) for n in ("no-cable", "bus-never-answered", "no-request")})
+CASES.update({f"healthy-needs-a-host-{n}": (healthy_needs_a_host, n) for n in ("no-cable-first-starts", "no-cable-last-starts", "bus-never-answered", "no-request")})
 CASES.update({f"proof-lasts-{n}": (proof_lasts, i) for i, n in enumerate(("without-cable", "with-dead-usb", "short-starts"))})
 CASES.update({f"proof-of-another-build-{i}": (proof_of_another_build, i) for i in range(3)})
 CASES.update({f"proof-and-power-cuts-{m}-{s}": (proof_and_power_cuts, m, s)
