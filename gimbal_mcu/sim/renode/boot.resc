@@ -15,7 +15,7 @@ for base in (0x50000000, 0x51000000):
         print('COVER %08x %08x' % (base + offset, bus.ReadDoubleWord(base + offset)))
 """
 sysbus.cpu AddHookAtInterruptBegin "self.InfoLog('INTERRUPT_BEGIN %d' % self.GetMachine().ElapsedVirtualTime.TimeElapsed.TotalMicroseconds)"
-sysbus AddWatchpointHook 0x40004000 DoubleWord Write "cpu.InfoLog('TICK ' + ''.join('%02x' % b for b in cpu.GetMachine().SystemBus.ReadBytes(value, 96)) + ' %d' % cpu.GetMachine().ElapsedVirtualTime.TimeElapsed.TotalMicroseconds)"
+sysbus AddWatchpointHook 0x40004000 DoubleWord Write "bus = cpu.GetMachine().SystemBus; cpu.InfoLog('TICK ' + ''.join('%02x' % b for b in bus.ReadBytes(value, 108)) + ' %d' % cpu.GetMachine().ElapsedVirtualTime.TimeElapsed.TotalMicroseconds); cpu.InfoLog('MEMORY ' + ''.join('%02x' % b for b in bus.ReadBytes(bus.ReadDoubleWord(value + 100), bus.ReadDoubleWord(value + 104))))"
 sysbus LoadELF $elf
 sysbus LoadBinary $poison 0x20000000
 sysbus.cpu VectorTableOffset 0x08000000

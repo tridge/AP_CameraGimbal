@@ -1,6 +1,8 @@
 {
   "schema_version": 1,
   "profile": "siyi_a8_diag",
+  "protocol": 1,
+  "algorithm": "pid_min_v1",
   "source": "docs/gimbal-mcu.md sections 2-4 and 6, synthetic fixture only. No N32G4FR mappings.",
   "cpu": {"type": "cortex-m4", "abi": "AAPCS soft", "endian": "little", "fpu": "unused", "synthetic_mips": 100, "vector_base": "0x08000000"},
   "memory": {

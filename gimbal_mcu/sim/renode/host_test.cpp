@@ -1,44 +1,30 @@
-// Sanitized interface checks. Nothing in this TU is linked into the board ELF.
-#include "../../boards/siyi_a8_diag/controller_adapter.h"
+// Sanitized check that the diagnostic profile is usable, so RN-07 is not vacuous:
+// an armed controller does demand torque, and only Inhibited_Drive removes it.
+#include "../../boards/siyi_a8_diag/board.h"
+#include "../../boards/siyi_a8_diag/profile.h"
+#include "../../core/controller.h"
 
 #include <assert.h>
-#include <math.h>
-
-using namespace Diagnostic;
-
-static void step(Controller &controller, uint64_t now_us, Sample sample, bool fault)
-{
-    Output output{7, {1, -1, 1}, 0};
-    controller.step(now_us, sample, nullptr, output);
-    assert((output.faults != 0) == fault);
-    assert(!output.enabled_axes);
-    for (float demand : output.torque_nm) {
-        assert(demand == 0);
-    }
-}
 
 int main()
 {
-    const Output blocked = Inhibited_Drive::apply({7, {1, -1, 1}, 0});
-    assert(!Inhibited_Drive::enable() && !blocked.enabled_axes);
-    for (float demand : blocked.torque_nm) {
-        assert(demand == 0);
+    Gimbal::Controller controller;
+    assert(controller.init(Diagnostic::profile, Diagnostic::gains) == Gimbal::Config_Error::NONE);
+    Gimbal::Output output;
+    for (uint64_t now_us = 1000; now_us <= 4000; now_us += 1000) {
+        Gimbal::Sample sample{};
+        sample.time_us = now_us;
+        sample.valid_axes = Gimbal::ALL_AXES;
+        sample.angle_rad[1] = now_us == 4000 ? 0.1f : 0.0f;
+        if (now_us == 3000) {
+            assert(controller.arm(Gimbal::Source::DIAGNOSTIC));
+        }
+        controller.step(now_us, sample, nullptr, output);
     }
-    Controller a{}, b{};
-    step(a, UINT64_MAX - 999, {UINT64_MAX - 999, 7, {}, {}}, false);
-    step(b, 1000, {1000, 7, {}, {}}, false);
-    step(a, 0, {0, 7, {}, {}}, true);
-    step(b, 2500, {2500, 7, {}, {}}, false);
-    step(b, 4001, {4001, 7, {}, {}}, true);
-    step(b, 5001, {5001, 7, {}, {}}, true);
-    const Sample invalid[] = {{1001, 7, {}, {}}, {1000, 0, {}, {}},
-                              {1000, 7, {NAN}, {}}, {1000, 7, {}, {INFINITY}}};
-    for (const Sample &sample : invalid) {
-        Controller controller{};
-        step(controller, 1000, sample, true);
+    assert(output.enabled_axes == Gimbal::ALL_AXES && output.axis[1].torque_nm < 0.0f);
+    const Gimbal::Output applied = Diagnostic::Inhibited_Drive::apply(output);
+    assert(!Diagnostic::Inhibited_Drive::enable() && !applied.enabled_axes);
+    for (const Gimbal::Axis_Output &axis : applied.axis) {
+        assert(axis.kind == Gimbal::Drive_Kind::NONE && axis.torque_nm == 0.0f);
     }
-    axis_pid axis{1, 1, 0, 0.25f, 0};
-    float demand = 0;
-    assert(axis_pid_step(&axis, 1, 0, 0.001f, &demand) && demand == 0.25f);
-    assert(axis_pid_step(&axis, -1, 0, 0.001f, &demand) && demand == -0.25f);
 }

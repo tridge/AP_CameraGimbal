@@ -6,6 +6,7 @@ import struct
 
 HERE = Path(__file__).resolve().parent
 PROFILE = json.loads((HERE / "platform.json").read_text())
+PLANT = json.loads((HERE / "plant.json").read_text())
 MEMORY = PROFILE["memory"]
 SECTIONS = {".vectors", ".text", ".data", ".bss", ".retained", ".stack"}
 
@@ -87,21 +88,64 @@ def check_platform():
            "incompatible drive description")
 
 
-def inspect_elf(work, tool):
+def verify_identity(elf, machine):
+    """Refuse an image built for another profile, protocol or algorithm."""
+    data = Path(elf).read_bytes()
+    found = {struct.unpack_from("<8sI20s16s", data, m.start()) for m in re.finditer(rb"GMCU-ID\0", data)
+             if m.start() + 48 <= len(data)}
+    verify(len(found) == 1, f"expected one image identity, found {len(found)}")
+    _, protocol, profile, algorithm = found.pop()
+    actual = (profile.rstrip(b"\0").decode("ascii", "replace"), protocol, algorithm.rstrip(b"\0").decode("ascii", "replace"))
+    expected = (machine["profile"], machine["protocol"], machine["algorithm"])
+    verify(actual == expected, f"image is {actual}, machine needs {expected}")
+    return actual[2]
+
+
+def verify_controller(link_map, symbols, disassembly):
+    """Prove from the map that the portable controller is linked, and that the image calls it."""
+    step = re.search(r"^(\w+) T Gimbal::Controller::step\(", symbols, re.M)
+    verify(step, "Gimbal::Controller::step is not linked")
+    address = int(step[1], 16)
+    for symbol, name in ((address, "core_controller.o"), (None, "core_pid_min.o"), (None, "core_trajectory.o"),
+                         (None, "gimbal_mcu_axis_pid.o")):
+        part = re.search(rf"^ \.text\s+(0x\w+)\s+(0x\w+) {re.escape(name)}$", link_map, re.M)
+        verify(part and int(part[2], 16), f"{name} contributes no code")
+        start, size = int(part[1], 16), int(part[2], 16)
+        verify(symbol is None or start <= symbol < start + size, f"Controller::step is outside {name}")
+    verify(not re.search(r"stub", symbols, re.I), "a stub is linked")
+    main = re.search(r"^\w+ <Renode::image_main\(.*?(?=^\w+ <|\Z)", disassembly, re.M | re.S)
+    verify(main and re.search(rf"\bbl\s+{address:x} <Gimbal::Controller::step\(", main[0]),
+           "image_main does not call Gimbal::Controller::step")
+    return dict(step=hex(address), object="core_controller.o")
+
+
+def inspect_elf(work, tool, name, machine):
     check_platform()
-    sections = check_map(work / "diag.map")
-    table = tool("objdump", "-h", "diag.elf")
+    elf = name + ".elf"
+    algorithm = verify_identity(work / elf, machine)
+    sections = check_map(work / (name + ".map"))
+    table = tool("objdump", "-h", elf)
     actual = {}
-    for name, size, vma, lma, flags in re.findall(
+    for section, size, vma, lma, flags in re.findall(
             r"^\s*\d+ (\.\S+)\s+(\w+)\s+(\w+)\s+(\w+).*\n([^\n]+)", table, re.M):
         if "ALLOC" in flags:
-            actual[name] = (int(vma, 16), int(size, 16), int(lma, 16))
+            actual[section] = (int(vma, 16), int(size, 16), int(lma, 16))
     verify(actual == sections, f"ELF/map mismatch {actual} vs {sections}")
-    symbols = tool("nm", "-C", "diag.elf")
+    symbols = tool("nm", "-C", elf)
     verify(not re.search(r"motor|commutat|pwm|flash|release|malloc|operator new", symbols, re.I),
            "unexpected driver or heap symbol")
-    verify(" T axis_pid_step" in symbols, "C11 PID missing")
-    tool("objcopy", "-O", "binary", "diag.elf", "image.bin")
+    evidence = (work / (name + ".map")).read_text(), symbols, tool("objdump", "-dC", elf)
+    controller = verify_controller(*evidence)
+    # The proof itself must fail for an image whose controller comes from elsewhere.
+    for broken in ((evidence[0].replace("core_controller.o", "adapter.o"), *evidence[1:]),
+                   (evidence[0], symbols.replace("Gimbal::Controller::step(", "Temporary::step("), evidence[2]),
+                   (*evidence[:2], evidence[2].replace("<Gimbal::Controller::step(", "<Temporary::step("))):
+        try:
+            verify_controller(*broken)
+        except ValueError:
+            continue
+        raise RuntimeError("controller proof accepted an image without the controller")
+    tool("objcopy", "-O", "binary", elf, "image.bin")
     image = (work / "image.bin").read_bytes()
     vectors = struct.unpack_from("<16I", image)
     base = int(PROFILE["cpu"]["vector_base"], 0)
@@ -109,18 +153,15 @@ def inspect_elf(work, tool):
     bottom, stack_size, _ = sections[".stack"]
     verify(vectors[0] == bottom + stack_size and vectors[0] % 8 == 0 and
            stack_size == MEMORY["stack_bytes"], "invalid stack")
-    for i, name in [(1, "reset_handler"), (15, "systick_handler")]:
-        address = int(re.search(rf"^(\w+) T {name}$", symbols, re.M)[1], 16)
+    for i, handler in [(1, "reset_handler"), (15, "systick_handler")]:
+        address = int(re.search(rf"^(\w+) T {handler}$", symbols, re.M)[1], 16)
         verify(vectors[i] == address + 1 and vectors[i] & 1 and
-               base + 64 <= address < sections[".data"][2], f"invalid Thumb {name}")
-    header = tool("readelf", "-hA", "diag.elf")
+               base + 64 <= address < sections[".data"][2], f"invalid Thumb {handler}")
+    header = tool("readelf", "-hA", elf)
     verify(re.search(rf"Entry point address:\s+{vectors[1]:#x}\b", header) and
            "little endian" in header and "soft-float ABI" in header and "v7E-M" in header,
            "unexpected entry or CPU ABI")
-    marker = int(re.search(r"^(\w+) \w diagnostic_algorithm$", symbols, re.M)[1], 16)
-    algorithm = image[marker-base:].split(b"\0", 1)[0].decode()
-    verify(algorithm, "missing controller ID")
-    return algorithm, dict(sections=sections, flash_bytes=len(image), initial_sp=vectors[0],
+    return algorithm, dict(sections=sections, controller=controller, flash_bytes=len(image), initial_sp=vectors[0],
                            reset_vector=vectors[1],
                            ram_bytes=sum(s for n, (_, s, _) in sections.items()
                                          if n not in (".vectors", ".text")),

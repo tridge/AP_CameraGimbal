@@ -8,15 +8,19 @@ import struct
 import subprocess
 import time
 
-from memory import check_map, BudgetError
+from memory import PROFILE, BudgetError, check_map, verify_identity
 
 HERE = Path(__file__).resolve().parent
-FIELDS = ("epoch tick now_us age_us valid_axes state faults checks enabled_axes "
-          "roll pitch yaw lease integral steps prefix checksum timeout destination "
+FIELDS = ("epoch tick now_us age_us valid_axes state faults checks enabled_axes drive_kinds "
+          "roll pitch yaw lease_source steps missed prefix checksum timeout destination "
           "overflow rejected opcode clears startup").split()
 COVERAGE = {base + i: 0xfeed0000 + i
             for base in (0x50000000, 0x51000000) for i in range(0, 16, 4)}
-READY, FAULT, CHECKS = 2, 4, 1
+# core/types.h State and Fault, kept as literals so a renumbering is noticed.
+CHECKS, READY, ACTIVE, FAULT = 1, 2, 3, 4
+DEADLINE_MISSED, SAMPLE_STALE, AXIS_INVALID = 1 << 3, 1 << 6, 1 << 7
+CLEAR = 0xf1
+STARTUP_TICKS = 2  # section 4: the first tick only establishes time, the second runs the checks
 
 
 def crc_packet(data):
@@ -52,12 +56,13 @@ class Plan:
 
     def boot(self):
         if self.ticks:
-            self.commands += ["machine Reset"]
+            self.commands += ["SCRIBBLE", "machine Reset"]
         self.epoch += 1
         self.commands += [f"sysbus WriteDoubleWord 0x40003008 {self.epoch >> 8}"]
         self.expected = dict.fromkeys(FIELDS, 0)
-        self.expected.update(epoch=self.epoch, state=READY, checks=1, startup=1, valid_axes=7)
-        self.advance()
+        self.expected.update(epoch=self.epoch, startup=1, valid_axes=7)
+        self.advance(state=CHECKS)
+        self.advance(state=READY, checks=1)
 
     def advance(self, rx=b"", tx=b"", age=0, valid=7, delay=False, count=1, **expected):
         self.commands += [f"sysbus WriteDoubleWord 0x40003000 {age}",
@@ -123,19 +128,23 @@ def uart_recovery():
 
 
 def sample_age_boundary():
+    # One sample ages to the 2000 us limit. The next one is newer yet 1 us too old.
     p = Plan()
-    p.advance(age=2000)
-    p.advance(age=2001, state=FAULT, faults=1)
     p.advance()
+    p.advance(age=1000)
+    p.advance(age=2000)
+    p.advance(age=2001, state=FAULT, faults=SAMPLE_STALE)
+    p.advance(count=3)
+    p.advance(packet(CLEAR), state=READY, faults=0, clears=1, checks=2)
     return [p]
 
 
 def missed_deadline():
     p = Plan()
-    p.advance(delay=True, state=FAULT, faults=2)
-    p.advance()
-    p.advance(packet(0xf1), state=CHECKS, faults=0, clears=1)
-    p.advance(state=READY, checks=2)
+    p.advance(delay=True, state=FAULT, faults=DEADLINE_MISSED, missed=1)
+    p.advance(count=3)
+    p.advance(packet(CLEAR), state=READY, faults=0, clears=1, checks=2)
+    p.advance(count=3)
     return [p]
 
 
@@ -148,10 +157,9 @@ def permanent_inhibit():
             p.advance(packet(op, data), opcode=op, rejected=p.expected["rejected"] + 1)
 
     motion()
-    p.advance(valid=6, state=FAULT, faults=4)
+    p.advance(valid=6, state=FAULT, faults=AXIS_INVALID)
     motion()
-    p.advance(packet(0xf1), state=CHECKS, faults=0, clears=1)
-    p.advance(state=READY, checks=2)
+    p.advance(packet(CLEAR), state=READY, faults=0, clears=1, checks=2)
     motion()
     p.boot()
     motion()
@@ -166,6 +174,12 @@ def negative_controls():
     return [p]
 
 
+class Mismatch(AssertionError):
+    def __init__(self, text, tick, fields):
+        super().__init__(text)
+        self.tick, self.fields = tick, fields
+
+
 def require(actual, expected, label):
     if actual != expected:
         raise AssertionError(f"{label}: expected {expected!r}, observed {actual!r}")
@@ -176,11 +190,16 @@ def enforce_inhibit(writes):
         raise AssertionError(f"forbidden writes {writes}")
 
 
-def simulate(plan, name, work, deadline, report):
+def simulate(plan, name, work, deadline, report, elf="diag.elf"):
+    verify_identity(work / elf, PROFILE)
+    header = json.loads((work / "header.json").read_text())
+    scribble = "; ".join(f"[bus.WriteByte(a, 0xa5) for a in range({start}, {start + size})]"
+                         for start, size, _ in (header["sections"][n] for n in (".data", ".bss", ".stack")))
+    commands = [f'python "{scribble}"' if c == "SCRIBBLE" else c for c in plan.commands]
     script = work / (name + ".resc")
-    script.write_text("\n".join([f"$platform=@{HERE}/platform.repl", f"$elf=@{work}/diag.elf",
+    script.write_text("\n".join([f"$platform=@{HERE}/platform.repl", f"$elf=@{work}/{elf}",
                                 f"$poison=@{work}/poison.bin", f"include @{HERE}/boot.resc",
-                                *plan.commands, 'python "print(\'FINISHED\')"', "quit", ""]))
+                                *commands, 'python "print(\'FINISHED\')"', "quit", ""]))
     log = work / (name + ".log")
     trace = work / (name + ".ndjson")
     report["artifacts"] += [script.name, log.name, trace.name]
@@ -215,7 +234,6 @@ def simulate(plan, name, work, deadline, report):
     require((data.count("FINISHED"), data.count("Renode is quitting")), (1, 1), "shutdown")
     require(observed["quantum_us"], ["10"], "effective quantum (us)")
     observed["quantum_us"] = int(observed["quantum_us"][0])
-    header = json.loads((work / "header.json").read_text())
     starts = re.findall(r"Setting initial values: PC = (0x\w+), SP = (0x\w+)", data)
     require([(int(pc, 16), int(sp, 16)) for pc, sp in starts],
             [(header["reset_vector"], header["initial_sp"])] * (1 + plan.commands.count("machine Reset")),
@@ -243,7 +261,7 @@ def simulate(plan, name, work, deadline, report):
                 irqs += 1
             else:
                 require(irqs, ticks + 1, "one exception per tick")
-                actual = dict(zip(FIELDS, struct.unpack("<24I", bytes.fromhex(value))))
+                actual = dict(zip(FIELDS, struct.unpack("<27I", bytes.fromhex(value))))
                 item = plan.ticks[ticks]
                 e = item["expected"]
                 sample = dict(time_us=e["now_us"] - e["age_us"], valid_axes=e["valid_axes"],
@@ -254,8 +272,9 @@ def simulate(plan, name, work, deadline, report):
                 if e["tick"] > 1:
                     require(entries[ticks] - entries[ticks - 1], 1000 * (1 + item["masked_periods"]),
                             f"{name} tick {ticks+1} virtual IRQ interval")
-                for k in FIELDS:
-                    require(actual[k], e[k], f"{name} tick {ticks+1} {k}")
+                wrong = {k: (e[k], actual[k]) for k in FIELDS if actual[k] != e[k]}
+                if wrong:
+                    raise Mismatch(f"{name} tick {ticks+1} (expected, observed) {wrong}", ticks + 1, wrong)
                 require(tx, item["expected_tx"], f"{name} tick {ticks+1} UART bytes")
                 ticks += 1
                 tx = ""
@@ -263,7 +282,41 @@ def simulate(plan, name, work, deadline, report):
     observed["enabled_axes"] = actual["enabled_axes"]
     observed["demands"] = [actual[key] for key in ("roll", "pitch", "yaw")]
     if name.startswith("thousand_interrupts"):
-        observed.update(interrupts_after_startup=irqs - 1, ticks_after_startup=ticks - 1)
+        observed.update(interrupts_after_startup=irqs - STARTUP_TICKS, ticks_after_startup=ticks - STARTUP_TICKS)
+    return re.findall(r"MEMORY (\w+)", data)
+
+
+def firmware_controls(work, deadline, report):
+    """Images that break the inhibit on purpose, and images for another machine."""
+    observed = report["observed"]
+    try:
+        simulate(permanent_inhibit()[0], "mutant-arm", work, deadline, report, "mutant-arm.elf")
+    except Mismatch as exc:
+        # The first arm request is tick 3. Source 4 is DIAGNOSTIC, kind 1 is TORQUE.
+        require((exc.tick, exc.fields), (3, dict(state=(READY, ACTIVE), enabled_axes=(0, 7),
+                                                 drive_kinds=(0, 0x010101), lease_source=(0, 4))), "armed mutant")
+        observed["armed_image_rejected"] = str(exc)
+    else:
+        raise AssertionError("RN-07 accepted an image that arms")
+    try:
+        simulate(Plan(), "mutant-write", work, deadline, report, "mutant-write.elf")
+    except AssertionError as exc:
+        require(str(exc), f"forbidden writes {[[0x50000000, 0]] * 2}", "writing mutant")
+        observed["firmware_write_rejected"] = str(exc)
+    else:
+        raise AssertionError("an image that writes an output register was accepted")
+    image = (work / "diag.elf").read_bytes()
+    at = image.index(b"GMCU-ID\0")
+    for name, offset, value in (("profile", 12, b"sim_a8_renode\0"), ("protocol", 8, b"\2"), ("algorithm", 32, b"stub\0")):
+        path = work / f"wrong-{name}.elf"
+        path.write_bytes(image[:at + offset] + value + image[at + offset + len(value):])
+        try:
+            simulate(Plan(), f"wrong-{name}", work, deadline, report, path.name)
+        except ValueError as exc:
+            require((work / f"wrong-{name}.log").exists(), False, "refused before Renode starts")
+            observed[f"wrong_{name}_rejected"] = str(exc)
+        else:
+            raise AssertionError(f"image with the wrong {name} accepted")
 
 
 def check_diagnostic(scenario):
@@ -296,8 +349,15 @@ RAM 0x20000000 0x7000 rw
                 report["observed"]["map_rejection"] = str(exc)
             else:
                 raise AssertionError("over-budget map accepted")
-        for n, plan in enumerate(plans):
-            simulate(plan, f"{scenario}-{n}", work, deadline, report)
+            firmware_controls(work, deadline, report)
+        memory = [simulate(plan, f"{scenario}-{n}", work, deadline, report) for n, plan in enumerate(plans)]
+        if scenario == "cold_and_warm_boot":
+            # Every byte of the controller after the first tick, whatever RAM held before.
+            # The second machine reset three ticks in, just after the partial message.
+            first = [memory[0][0], memory[1][0], memory[1][3]]
+            require(len(first[0]) > 400 and len(set(first)) == 1, True, "controller memory equal after each boot")
+            require(first[0] != memory[0][1], True, "controller memory comparison is sensitive")
+            report["observed"]["controller_bytes_compared"] = len(first[0]) // 2
         report["status"] = "pass"
     except Exception as exc:
         report["error"] = str(exc)
