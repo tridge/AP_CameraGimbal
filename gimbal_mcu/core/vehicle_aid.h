@@ -30,7 +30,7 @@ public:
     void update_yaw(bool aided, float camera_yaw_rad, float dt_s);
     bool heading_ready(uint32_t ms) const { return settle_ >= ms; }  // the yaw filter has caught up
     void resync() { resync_ = true; }
-    float yaw_rad() const { return yaw_out_; }  // continuous across +-pi
+    float yaw_rad() const { return yaw_out_; }  // within +-pi
 
 private:
     uint64_t last_us_{};
@@ -38,7 +38,6 @@ private:
     Vector3 gravity_{0.0f, 0.0f, 1.0f};
     float vehicle_yaw_{}, previous_camera_yaw_{};
     float yaw_{}, yaw_out_{}, correction_{}, integral_{};
-    int32_t turns_{};
     uint16_t messages_{}, settle_{};
     bool enough_{}, resync_{}, has_message_{};
 };

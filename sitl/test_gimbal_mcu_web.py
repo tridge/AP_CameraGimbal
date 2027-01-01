@@ -333,6 +333,45 @@ def test_reconnection(rig):
     wait_for(lambda: rig.status()["freshness"] == "fresh", "status did not return")
 
 
+def test_motors_off(rig):
+    off = lambda **extra: rig.post("/gimbal/motors-off", {}, **extra)
+    sent = lambda: len(rig.journal("disarmed"))
+    rig.control(owner="vehicle")
+    wait_for(lambda: rig.status()["control_owner"] == "vehicle" and rig.status()["state"] == "active", "no owner")
+    assert rig.status()["motors_off_supported"] is True and sent() == 0
+    moves = len(rig.journal("motion"))
+    # Without the token nothing is sent.
+    code, reply = off(csrf="0" * 64)
+    assert code == 403 and reply["error"] == "csrf"
+    with contextlib.suppress(urllib.error.HTTPError):
+        web_request(rig.port, "/gimbal/motors-off").close()
+    time.sleep(0.4)
+    assert sent() == 0 and rig.status()["state"] == "active"
+    # It stops the vehicle's gimbal too. A lost answer is no confirmation, and is asked for again.
+    rig.control(owner="vehicle", drop_replies=1)
+    code, reply = off()
+    assert code == 200 and reply == {"ok": True, "confirmed": True}, reply
+    assert sent() == 2
+    wait_for(lambda: rig.status()["state"] == "ready" and rig.status()["stop_reason"] == "disarmed", "still active")
+    rig.control(rearm=True, deaf=True)
+    wait_for(lambda: rig.status()["state"] == "active", "not active again")
+    code, reply = off()
+    assert code == 504 and reply["error"] == "no_answer" and "may still be on" in reply["message"], reply
+    rig.control(old=True)
+    wait_for(lambda: rig.status()["motors_off_supported"] is False, "support still reported")
+    code, reply = off()
+    assert code == 503 and reply["error"] == "unsupported" and "too old" in reply["message"], reply
+    rig.control(status=False)
+    wait_for(lambda: rig.status()["freshness"] == "stale", "status did not become stale")
+    code, reply = off()
+    assert code == 503 and reply["error"] == "stale" and "lost" in reply["message"], reply
+    rig.control()
+    wait_for(lambda: rig.status()["freshness"] == "fresh", "status did not return")
+    time.sleep(0.5)
+    assert sent() == 2 and rig.status()["state"] == "active", "an old request was carried out later"
+    assert len(rig.journal("motion")) == moves, "switching off caused a motion command"
+
+
 @contextlib.contextmanager
 def browser_page(rig):
     from playwright.sync_api import sync_playwright
@@ -451,6 +490,93 @@ def test_browser(rig):
     print("PASS browser status, settings, motion and disconnect")
 
 
+def test_browser_motors_off(rig):
+    from playwright.sync_api import expect
+    sent = lambda: len(rig.journal("disarmed"))
+    with browser_page(rig) as (_context, page, url):
+        posts = []
+        page.on("request", lambda item: posts.append(item.url) if "motors-off" in item.url else None)
+        rig.control(rearm=True, owner="vehicle")
+        before, moves = sent(), len(rig.journal("motion"))
+        page.goto(url + "/")
+        button, result = page.locator("#gimbal-off"), "#gimbal-off-result"
+        expect(button).to_be_enabled()
+        time.sleep(1.5)
+        page.reload()
+        expect(button).to_be_enabled()
+        assert not posts and sent() == before, "loading the page switched the motors off"
+
+        # Sent is not confirmed. A double click is one request.
+        rig.control(owner="vehicle", deaf=True)
+        time.sleep(0.3)
+        button.dblclick()
+        expect_text(page, result, "Waiting for the gimbal")
+        expect(button).to_be_disabled()
+        rig.control(owner="vehicle")
+        expect_text(page, result, "confirmed that its motors are off")
+        assert len(posts) == 1 and sent() == before + 1, (posts, sent())
+        expect_text(page, "#gimbal-mode", "ready")
+        expect(button).to_be_enabled()
+        time.sleep(2.5)
+        expect_text(page, result, "confirmed that its motors are off")
+        # The message ends when something else switches the motors on.
+        rig.control(rearm=True)
+        expect(page.locator(result)).to_have_text("", timeout=6000)
+
+        rig.control(deaf=True)
+        time.sleep(0.3)
+        button.click()
+        expect_text(page, result, "may still be on. Press again")
+        expect(button).to_be_enabled()
+        rig.control()
+        time.sleep(2.5)
+        assert len(posts) == 2 and sent() == before + 1, "the page tried again by itself"
+        # The connection to the camera fails during the request.
+        page.route("**/gimbal/motors-off", lambda route: route.abort())
+        button.click()
+        expect_text(page, result, "may still be on. Press again")
+        page.unroute("**/gimbal/motors-off")
+        time.sleep(1.5)
+        assert sent() == before + 1
+        rig.control(old=True)
+        expect_text(page, result, "too old")
+        expect(button).to_be_disabled()
+        rig.control(status=False)
+        expect_text(page, result, "link to the gimbal is lost")
+        expect(button).to_be_disabled()
+        rig.control()
+        expect(button).to_be_enabled()
+        expect(page.locator(result)).to_have_text("")
+        # A new web server has a new token, and the open page still works.
+        rig.stop("web")
+        expect_text(page, result, "link to the gimbal is lost")
+        rig.start("web")
+        expect(button).to_be_enabled(timeout=6000)
+
+        # Every language, on phones.
+        for width in (320, 390):
+            page.set_viewport_size({"width": width, "height": 640})
+            for language, label in (("en", "Motors off"), ("zh", "关闭电机"), ("ja", "モーターを切る")):
+                _context.add_cookies([{"name": "lang", "value": language, "url": url}])
+                page.goto(url + "/")
+                expect(button).to_have_text(label)
+                expect(button).to_be_enabled()
+                box = button.bounding_box()
+                assert box["height"] >= 44 and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, language, box)
+                texts = page.evaluate("[GimbalText.offSending,GimbalText.offDone,GimbalText.offOld,GimbalText.offLost,GimbalText.offNoAnswer]")
+                assert len(set(texts)) == 5 and (language == "en" or not any(text.isascii() for text in texts)), texts
+                page.evaluate("t => { document.getElementById('gimbal-off-result').textContent = t }", max(texts, key=len))
+                box = page.locator(result).bounding_box()
+                assert box["x"] >= 0 and box["x"] + box["width"] <= width, (width, language, box)
+        assert len(rig.journal("motion")) == moves, "switching off caused a motion command"
+    print("PASS browser motors off")
+
+
+def data_off(rig):
+    code, reply = rig.post("/gimbal/motors-off", {})
+    return rig.status()["motors_off_supported"], code, reply["error"]
+
+
 def test_stock(rig, browser):
     wait_for(lambda: rig.status()["pose"]["freshness"] == "fresh", "no pose from the stock gimbal")
     data = rig.status()
@@ -461,6 +587,7 @@ def test_stock(rig, browser):
     assert code == 200 and not data["available"] and data["error"] == "unavailable" and data["parameters"] == []
     code, reply = rig.save("yaw_rate_max", 20)
     assert code == 503 and reply["error"] == "unavailable"
+    assert data_off(rig) == (False, 503, "unsupported")
     lease = rig.acquire()
     before = rig.status()["pose"]["yaw_deg"]
     assert rig.drive("right", lease, value=30, seq=1)[0] == 200
@@ -473,9 +600,15 @@ def test_stock(rig, browser):
             for name in ("mode", "owner", "health", "faults", "freshness"):
                 expect_text(page, f"#gimbal-{name}", "Unavailable")
             expect_text(page, "#gimbal-pose", "Roll 0.0°")
+            expect_text(page, "#gimbal-off-result", "too old")
+            assert page.locator("#gimbal-off").is_disabled()
             page.goto(url + "/parameters")
             page.click("#gimbal-parameters summary")
             expect_text(page, "#gimbal-parameters-status", "does not offer settings")
+    # A gimbal that is gone is not called old.
+    rig.stop("gimbal")
+    wait_for(lambda: rig.status()["pose"]["freshness"] == "stale", "pose did not become stale")
+    assert data_off(rig) == (None, 503, "stale")
     log = (rig.work / "gimbal.log").read_text()
     assert "rejected" not in log, log
 
@@ -498,11 +631,12 @@ def main():
             if not replacement:
                 test_stock(rig, not args.no_browser)
                 continue
-            for test in (test_status, test_parameters, test_motion, test_reconnection):
+            for test in (test_status, test_parameters, test_motion, test_motors_off, test_reconnection):
                 test(rig)
                 print("PASS", test.__name__, flush=True)
             if not args.no_browser:
                 test_browser(rig)
+                test_browser_motors_off(rig)
         shutil.rmtree(work)
     print("PASS gimbal MCU web: " + ("browser part NOT RUN" if args.no_browser else "scripts and browser"))
 

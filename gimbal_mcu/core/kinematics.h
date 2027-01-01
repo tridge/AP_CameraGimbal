@@ -32,6 +32,7 @@ constexpr float MIN_COS_ROLL = 0.5f;
 
 float clamp(float value, float limit);  // to +-limit, NaN becomes 0
 float wrap_pi(float angle_rad);         // one turn at most
+float wrap_turns(float angle_rad);      // any number of turns
 float norm(const Vector3 &v);
 bool finite(const Vector3 &v);
 

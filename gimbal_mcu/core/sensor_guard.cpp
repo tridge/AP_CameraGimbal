@@ -72,7 +72,7 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
         const bool bad = !(encoder.valid_axes & axis_bit(i)) || raw >= ENCODER_COUNTS;
         bool jump = false;
         if (!bad && has_count_[i]) {
-            const int32_t moved = ((raw - last_count_[i] + 6144) % ENCODER_COUNTS) - 2048;
+            const int32_t moved = static_cast<int32_t>((raw - last_count_[i] + 6144U) % ENCODER_COUNTS) - 2048;
             jump = moved >= JUMP_COUNTS || moved <= -int32_t{JUMP_COUNTS};
         }
         if (lasted(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
@@ -123,12 +123,15 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     constexpr float JOINT_PER_VOLT[AXIS_COUNT] = {1.0f, -1.0f, -1.0f};
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         Frozen &f = frozen_[i];
-        const bool watched = (m.stabilising || m.centring) && !((m.near_stop_axes | m.held_axes) & axis_bit(i)) &&
+        const bool watched = (m.stabilising || m.centring) && !(m.near_stop_axes & axis_bit(i)) &&
                              !(i == YAW && m.yaw_held);
         // A newly detected mounting changes the attitude without any movement.
         const bool renumbered = fabsf(m.camera_rad[i] - f.last_camera_rad) > 0.1f;
-        if (!watched || renumbered || m.count[i] != f.count) {
-            f = {m.count[i], 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f};
+        if (renumbered && m.centring) {
+            f.camera_rad = m.camera_rad[i];  // what the encoder loop drove so far still counts
+        }
+        if (!watched || (renumbered && !m.centring) || m.count[i] != f.count) {
+            f = {m.count[i], 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f, m.yaw_target_rad};
             continue;
         }
         f.last_camera_rad = m.camera_rad[i];
@@ -140,8 +143,16 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             // A fixed joint means that the vehicle turned exactly with the camera. That is
             // normal in follow mode, so yaw then needs much longer evidence.
             const float turned = fabsf(m.camera_rad[i] - f.camera_rad);
-            stuck = i == YAW && m.following ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
-                                            : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
+            // In follow the demand turns the camera with the vehicle while the joint rests. Not if
+            // its target has moved since the count last did.
+            const bool follows = i == YAW && m.following && fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f;
+            stuck = follows ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
+                            : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
+            // A joint that something holds looks the same. Judge it once the controller sees it at
+            // its target again: then it was the count that stood still.
+            if (m.held_axes & axis_bit(i)) {
+                stuck = false;
+            }
         } else {
             const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
             if (fabsf(direction) >= 1.0f) {

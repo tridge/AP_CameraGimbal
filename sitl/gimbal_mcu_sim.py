@@ -6,8 +6,8 @@ controller: it does not run gimbal_mcu/core. The motion model is gimbal_sim.py.
 
 --settings keeps parameters over a restart. --journal records each motion command
 and storage write. --control is a JSON file, read whenever it changes, which sets:
-state, mode, owner, health, faults, yielding, refusal (a number), status (false stops STATUS), deaf (ignore
-parameter requests), drop_replies (lose the next N write replies), storage_fails.
+state, mode, owner, health, faults, yielding, refusal (a number), status (false stops STATUS), old (no motors-off message), rearm (motors on again), deaf (ignore
+parameter requests), drop_replies (lose the next N write or motors-off replies), storage_fails.
 """
 
 import json
@@ -80,6 +80,7 @@ class ReplacementGimbal(stock.Gimbal):
         if stamp != self.control_stamp:
             self.control_stamp = stamp
             self.control = json.loads(self.control_path.read_text())
+            self.disarmed = self.disarmed and not self.control.get("rearm")
             if not self.accepts_motion():
                 self.target, self.commanded_rates = None, (0.0, 0.0)
 
@@ -99,7 +100,7 @@ class ReplacementGimbal(stock.Gimbal):
             return ()
         self.next_status = now + 0.2
         mode = 1 if self.target else 2 if any(self.commanded_rates) else 0
-        flags = HAS_DISARM | (CONTROL_FREE if self.control_free() else 0) | (UNSAVED if self.unsaved else 0)
+        flags = (0 if self.control.get("old") else HAS_DISARM) | (CONTROL_FREE if self.control_free() else 0) | (UNSAVED if self.unsaved else 0)
         flags |= (REDUCED if self.control.get("yielding") else 0) | self.control.get("refusal", 0) << REFUSAL_SHIFT
         payload = struct.pack("<BBBBBBBBIII24s", 1, STATES.index(self.state()),
                               self.control.get("mode", mode), OWNERS.index(self.control.get("owner", "none")),
@@ -127,17 +128,15 @@ class ReplacementGimbal(stock.Gimbal):
         if (link != stock.PRIVATE_LINK or command not in (PARAM_READ, PARAM_WRITE, DISARM) or
                 source != stock.A8_CAMERA_CPU or destination != stock.GIMBAL_MCU):
             return super().handle_private(data)
-        if self.control.get("deaf"):
+        if self.control.get("deaf") or (command == DISARM and self.control.get("old")):
             return None
         if command == PARAM_READ:
             return self.read_parameter(payload)
-        if command == DISARM:
-            return self.disarm(payload)
-        reply = self.write_parameter(payload)
+        reply = self.disarm(payload) if command == DISARM else self.frame(0x0A, PARAM_WRITE, self.write_parameter(payload))
         if self.control.get("drop_replies", 0) > 0:
             self.control["drop_replies"] -= 1
             return None
-        return self.frame(0x0A, PARAM_WRITE, reply)
+        return reply
 
     def disarm(self, payload):
         request, boot_id = struct.unpack("<II", payload)

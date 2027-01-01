@@ -11,6 +11,10 @@ namespace {
 constexpr float JOIN_DEMAND = 0.05f;
 constexpr float JOIN_SPEED_RADS = 0.1f;
 
+constexpr uint8_t PUSHES_MAX = 3;
+constexpr float STARTUP_OPPOSED_SLOWING = 0.05f;
+constexpr float STARTUP_OPPOSED_DEMAND = 0.03f;  // of the start-up limit
+
 float magnitude(float value)
 {
     return value < 0.0f ? -value : value;
@@ -96,14 +100,19 @@ bool Axis_Monitor::opposed(uint64_t now_us, float angle_rad, float rate_rads)
     if (probing_) {
         return probe(now_us, angle_rad, speed);
     }
-    if (magnitude(demand_) < limits_.opposed_demand * undegraded_limit()) {
+    // A reversed motor with a high gain runs away on a small demand. Until the wiring is proven,
+    // a small one counts too, but only while the joint gains speed. Braking takes speed away.
+    const float load = magnitude(demand_) / undegraded_limit();
+    const bool small = load < limits_.opposed_demand;
+    if (load < STARTUP_OPPOSED_DEMAND || (small && proven_)) {
         opposed_direction_ = 0;
         return false;
     }
+    const float slowing = small ? STARTUP_OPPOSED_SLOWING : limits_.opposed_slowing;
     const int8_t direction = demand_ > 0.0f ? 1 : -1;
     const float along = change(angle_rad, opposed_from_rad_) * static_cast<float>(direction);
     if (direction != opposed_direction_ || along > 0.0f ||
-        speed < opposed_speed_rads_ * (1.0f - limits_.opposed_slowing)) {
+        speed < opposed_speed_rads_ * (1.0f - slowing)) {
         opposed_direction_ = direction;
         opposed_from_rad_ = angle_rad;
         opposed_speed_rads_ = speed;
@@ -153,7 +162,11 @@ bool Axis_Monitor::probe(uint64_t now_us, float angle_rad, float speed_rads)
             probe_speed_rads_ = speed_rads;
         }
         // Speed has no sign here, so it only counts while the joint still moves away.
-        if ((back <= 0.0f && speed_rads - probe_speed_rads_ >= limits_.probe_speed_rads) || elapsed_us >= limits_.probe_us) {
+        if (back <= 0.0f && speed_rads - probe_speed_rads_ >= limits_.probe_speed_rads) {
+            // Proof of an outside force. Fight it, another turned demand would only help it.
+            end_probe();
+            pushes_ = PUSHES_MAX;
+        } else if (elapsed_us >= limits_.probe_us) {
             end_probe();
         }
     }
@@ -164,7 +177,7 @@ void Axis_Monitor::end_probe()
 {
     probing_ = false;
     opposed_direction_ = 0;
-    if (pushes_ < 3) {
+    if (pushes_ < PUSHES_MAX) {
         pushes_++;
     }
 }

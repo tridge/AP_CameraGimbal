@@ -115,7 +115,12 @@ _mt11-web-app: _generated
 _camera-definitions:
 	python3 tools/build_camera_definitions.py
 
-release: _camera-definitions
+# Refuses a package whose camera could not tell its version. Developer builds may.
+.PHONY: _package-version
+_package-version:
+	@python3 tools/write_build_version.py --check-package
+
+release: _package-version _camera-definitions
 	+python3 tools/build_release.py --make '$(MAKE)' --version '$(MT11_VERSION)' \
 		--output '$(RELEASE_ROOT)' --targets $(RELEASE_TARGETS)
 
@@ -263,12 +268,9 @@ _sitl-test-a8: _sitl-a8
 		$(A8_SITL_BUILD)/a8-web sitl/gimbal_sim.py \
 		$(abspath $(A8_SITL_BUILD)/runtime) --backend a8 --orientation inverted
 
-mt11: _mt11-binaries packaging/mt11/mt11-timesync.sh packaging/mt11/app_init.sh \
+mt11: _package-version _mt11-binaries packaging/mt11/mt11-timesync.sh packaging/mt11/app_init.sh \
 	packaging/mt11/app_selection.sh packaging/mt11/start-dropbear.sh \
 	_mt11_tools
-	@printf '%s\n' '$(MT11_VERSION)' | grep -Eq '^v[0-9]+\.[0-9]+(\.[0-9]+)?$$' || { \
-		echo 'No reachable Git tag of the form vX.y or vX.y.z; cannot name package' >&2; exit 1; \
-	}
 	@printf '%s\n' '$(MT11_GIT_HASH)' | grep -Eq '^[0-9a-f]{6}$$' || { \
 		echo 'Cannot determine the six-character Git commit hash' >&2; exit 1; \
 	}
@@ -287,10 +289,7 @@ mt11: _mt11-binaries packaging/mt11/mt11-timesync.sh packaging/mt11/app_init.sh 
 # SIYI A8 mini SD-card update: camera-app replaces the vendor application
 # partition. Needs the arm-linux- (armv7 hard-float, glibc <= 2.30) toolchain
 # on PATH and mkfs.jffs2. Platform assets are checked in separately.
-a8: _generated build/a8-uuid
-	@printf '%s\n' '$(MT11_VERSION)' | grep -Eq '^v[0-9]+\.[0-9]+(\.[0-9]+)?$$' || { \
-		echo 'No reachable Git tag of the form vX.y or vX.y.z; cannot name package' >&2; exit 1; \
-	}
+a8: _package-version _generated build/a8-uuid
 	@'$(A8_CROSS_COMPILE)gcc' -dumpmachine >/dev/null 2>&1 || { \
 		echo '$(A8_CROSS_COMPILE)gcc not found: run python3 tools/install_build_environment.py --targets a8' >&2; \
 		echo 'or run make a8 A8_TOOLCHAIN_DIR=<toolchain root> (or A8_CROSS_COMPILE=<dir>/arm-linux-)' >&2; \
@@ -337,7 +336,7 @@ build/zr10-uuid: packaging/zr10/zr10-uuid.cpp Makefile | _zr10_dependencies
 
 # Application bundle for SD installation, then the flashable customer
 # partition retaining required vendor platform assets.
-zr10: _zr10_dependencies _generated build/zr10-uuid
+zr10: _package-version _zr10_dependencies _generated build/zr10-uuid
 	$(MAKE) -C camera_app CAMERA_BACKEND=zr10 CROSS_COMPILE='$(ZR10_CROSS_COMPILE)'
 	$(MAKE) -C web zr10-web ZR10_CROSS_COMPILE='$(ZR10_CROSS_COMPILE)'
 	ZR10_CROSS_COMPILE='$(ZR10_CROSS_COMPILE)' tools/build_zr10_package.sh \
@@ -390,7 +389,7 @@ _z1mini-binaries: _generated
 	$(MAKE) -C web z1mini-web Z1MINI_CROSS_COMPILE='$(Z1MINI_CROSS_COMPILE)'
 
 # The self-contained native-capture variant is the deployable package.
-z1mini: _z1mini-binaries
+z1mini: _package-version _z1mini-binaries
 	$(MAKE) -C camera_app CAMERA_BACKEND=z1mini CROSS_COMPILE='$(Z1MINI_CROSS_COMPILE)' z1mini-capture Z1MINI_AX_SDK_INCLUDE='$(Z1MINI_AX_SDK_INCLUDE)'
 	python3 tools/build_z1mini_package.py --native-capture camera_app/build/z1mini/ax-capture '$(Z1MINI_NATIVE_PACKAGE_OUT)'
 
@@ -480,7 +479,7 @@ _zt30_release_tools:
 # The bundle inside it is also written to ZT30_PACKAGE_OUT, as the bridge for
 # web versions predating this container. Runtime libraries are build inputs
 # and pins; the bundle never replaces them.
-zt30: _generated build/zt30/zt30-slot _zt30_release_tools
+zt30: _package-version _generated build/zt30/zt30-slot _zt30_release_tools
 	cd '$(ZT30_RUNTIME_ROOT)' && sha256sum --check SHA256SUMS
 	$(MAKE) _zt30-dev-camera
 	$(MAKE) -C web zt30-web ZT30_CROSS_COMPILE=$(ZT30_CROSS_COMPILE)
