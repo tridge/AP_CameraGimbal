@@ -208,9 +208,25 @@ def independent_commutation():
     return f"largest difference {worst:.2f} counts"
 
 
+def registers_as_stock():
+    """Settings no other case looks at. Values are from stock (board-check) or, for the
+    priorities and the watchdog, from the port's own documentation."""
+    m = active("flight")
+    sclk = m.r32(0x40021004)
+    want = {"flash wait states": (m.r32(0x40022000), 0x94), "RCC_CFG": (sclk & ~0xF, 0x08052500),
+            "RCC_CFG2": (m.r32(0x4002102C), 0x23804), "SPI2": (m.r32(0x40003800), 0x347),
+            "USART3 divider": (m.r32(0x40004808), 313), "UART5 divider": (m.r32(0x40005008), 156),
+            "SysTick and PendSV priority": (m.r32(0xE000ED20), 0x00C00000),
+            "sensor interrupt priority": (m.uc.mem_read(0xE000E40E, 1)[0], 0x40),
+            "interrupts enabled": (m.r32(0xE000E100), 1 << 14),
+            "watchdog": ((m.r32(0x40003004), m.r32(0x40003008)), (4, 62))}
+    wrong = {k: v for k, v in want.items() if v[0] != v[1]}
+    need(not wrong, f"{wrong}")
+
+
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     tick_preempts_sensor_interrupt, stale_spi_byte, refused_loader_entry, heater_sample_newer_than_now,
-    independent_commutation)}
+    independent_commutation, registers_as_stock)}
 CASES["blank-mark-word-crashes"] = (blank_mark_word, "path", False)
 CASES["blank-mark-word-no-usb"] = (blank_mark_word, "locked", True)
 
