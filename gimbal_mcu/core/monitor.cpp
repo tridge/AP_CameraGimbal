@@ -11,6 +11,7 @@ namespace {
 constexpr float JOIN_DEMAND = 0.05f;
 constexpr float JOIN_SPEED_RADS = 0.1f;
 
+constexpr uint8_t PUSHES_MAX = 3;
 constexpr float STARTUP_OPPOSED_DEMAND = 0.03f;  // of the start-up limit
 
 float magnitude(float value)
@@ -159,7 +160,11 @@ bool Axis_Monitor::probe(uint64_t now_us, float angle_rad, float speed_rads)
             probe_speed_rads_ = speed_rads;
         }
         // Speed has no sign here, so it only counts while the joint still moves away.
-        if ((back <= 0.0f && speed_rads - probe_speed_rads_ >= limits_.probe_speed_rads) || elapsed_us >= limits_.probe_us) {
+        if (back <= 0.0f && speed_rads - probe_speed_rads_ >= limits_.probe_speed_rads) {
+            // Proof of an outside force. Fight it, another turned demand would only help it.
+            end_probe();
+            pushes_ = PUSHES_MAX;
+        } else if (elapsed_us >= limits_.probe_us) {
             end_probe();
         }
     }
@@ -170,7 +175,7 @@ void Axis_Monitor::end_probe()
 {
     probing_ = false;
     opposed_direction_ = 0;
-    if (pushes_ < 3) {
+    if (pushes_ < PUSHES_MAX) {
         pushes_++;
     }
 }
