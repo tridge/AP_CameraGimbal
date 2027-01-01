@@ -62,10 +62,22 @@ void Attitude_Estimator::reset()
 {
     *this = Attitude_Estimator{};
     q_[0] = 1.0f;
+    norm_error_lp_ = 0.03f;
+    reacquire();
+}
+
+void Attitude_Estimator::reacquire()
+{
+    for (float &p : covariance_) {
+        p = 0.0f;
+    }
     covariance_[0] = covariance_[3] = covariance_[5] = 17.5f;
     noise_ = 35.0f;
     startup_left_ = 10000;
-    norm_error_lp_ = 0.03f;
+    disagreement_ = boost_left_ = agree_ms_ = contradict_ms_ = 0;
+    coast_ms_ = 0;
+    reject_ = false;
+    status_ = Attitude_Status::CONVERGING;
 }
 
 void Attitude_Estimator::set_attitude(float roll, float pitch, float yaw)
@@ -265,8 +277,9 @@ void Attitude_Estimator::judge(const Vector3 &unit, const float gravity[3], floa
     const bool contradicts = near_one_g && disagreement > 0.35f;  // about 20 degrees
     contradict_ms_ = contradicts ? static_cast<uint16_t>(contradict_ms_ + elapsed_ms) : uint16_t{0};
     if (coast_ms_ >= COAST_MAX_MS || contradict_ms_ >= CONTRADICT_MS) {
+        // Stock would need minutes to believe gravity again from here.
+        reacquire();
         status_ = Attitude_Status::LOST;
-        agree_ms_ = 0;
     } else {
         status_ = reject_ ? Attitude_Status::COASTING : Attitude_Status::VALID;
     }

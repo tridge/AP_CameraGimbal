@@ -64,6 +64,7 @@ public:
     const Vec &joint_rads() const { return speed_; }
     Gimbal::Attitude vehicle(uint64_t time_us, bool inverted = false) const;
     void disturb(const Vec &torque_nm) { outside_ = torque_nm; }
+    void set_joint(const Vec &angle_rad) { joint_ = angle_rad; }
     Plant_Config &config() { return config_; }
     static constexpr int NEUTRAL[3] = {1330, 1611, 1080};
 

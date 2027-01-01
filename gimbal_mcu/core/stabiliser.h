@@ -14,7 +14,9 @@
 //   5. Vehicle attitude older than 0.3 s stops aiding at once.
 //   6. A heading target easing into its lower yaw limit slows down. Stock uses the wrong sign
 //      for the heading margin there, which makes it speed up, by 45 times in one replay.
-//   7. The voltage limit is an input. It falls at once and recovers at 10 V/s.
+//   7. A gyro at its rail for 5 ms returns to CENTRE, and the attitude must converge again.
+//   8. CENTRE moves a joint that is more than 5 degrees away at 75 deg/s, not at full drive.
+//   9. The voltage limit is an input. It falls at once and recovers at 10 V/s.
 #pragma once
 
 #include "estimator.h"
@@ -149,14 +151,14 @@ private:
     float heading_{}, heading_offset_{};
     float yaw_rate_{}, previous_yaw_{}, camera_yaw_{};
     float follow_lp_{}, yaw_margin_{};
-    float centre_lp_[AXIS_COUNT]{};
+    float centre_lp_[AXIS_COUNT]{}, centre_aim_[AXIS_COUNT]{};
 
     uint64_t last_us_{}, last_estimate_us_{};
     uint32_t tick_{}, state_ticks_{}, stall_ticks_{}, stop_ticks_{}, overload_ticks_{};
     uint32_t faults_{};
     uint16_t ticks_per_ms_{}, ticks_per_angle_{}, angle_tick_{};
     Yaw_Mode previous_mode_{Yaw_Mode::FOLLOW};
-    bool configured_{}, detect_mount_{true}, angle_active_{}, angle_started_{}, half_rate_{};
+    bool configured_{}, centre_start_{true}, detect_mount_{true}, angle_active_{}, angle_started_{}, half_rate_{};
     bool aided_{}, previous_aided_{}, overload_{}, roll_guarded_{};
 };
 

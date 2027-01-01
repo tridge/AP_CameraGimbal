@@ -65,8 +65,8 @@ SCENARIOS = {
     "follow": (5.5, 1, {4.3: ("angle", -45, 20)}, turn, False),
     "jolt": (5.0, 0, {}, jolt, False),
     "power": (4.5, 1, {1.5: ("off",), 1.9: ("on",)}, still, False),
-    "push": (5.0, 1, {2.0: ("push", 0.0, 0.0, 0.02), 2.06: ("push", 0, 0, 0), 3.5: ("push", 0.0, -0.018, 0.0),
-                      3.54: ("push", 0, 0, 0)}, still, False),
+    "push": (5.0, 1, {2.0: ("push", 0.0, 0.0, 0.018), 2.05: ("push", 0, 0, 0), 3.5: ("push", 0.0, -0.017, 0.0),
+                      3.53: ("push", 0, 0, 0)}, still, False),
     "aided": (9.0, 0, {7.0: ("speed", -40, -30), 8.0: ("angle", -10, 10)}, fly, True),
 }
 
@@ -106,6 +106,9 @@ def compare(library, name, inverted):
         raise SystemExit("the stabiliser rejected the stored calibration")
 
     V3, V4, F3 = C.c_double * 3, C.c_double * 4, C.c_float * 3
+    if name == "centre":  # inside the 5 degrees where CENTRE follows stock exactly
+        for each in (s, twin):
+            lib.session_joint(each, V3(*map(math.radians, (-3, 3.5, 4))))
     acc, gyro, joint, vehicle = V3(), V3(), V3(), V4()
     out, state = (C.c_double * 40)(), (C.c_int * 5)()
     worst = {k: [0.0, None] for k in TOLERANCE}

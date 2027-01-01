@@ -37,7 +37,8 @@ public:
     static constexpr uint16_t READ_MS = 5;
     static constexpr uint16_t IMU_FROZEN_MS = 50;     // all six words
     static constexpr uint16_t WORD_FROZEN_MS = 250;   // any one word
-    static constexpr uint16_t GYRO_SATURATED_MS = 30;
+    static constexpr uint16_t GYRO_RAIL_MS = 5;         // rates are wrong: gyro_railed()
+    static constexpr uint16_t GYRO_SATURATED_MS = 250;  // no joint can turn this far: fault
     static constexpr uint16_t ACCEL_SATURATED_MS = 100;
     static constexpr uint16_t NO_GRAVITY_MS = 1000;
     static constexpr uint16_t JUMP_MS = 2;
@@ -54,6 +55,9 @@ public:
     // failed or impossible reading by the last good one until the fault trips.
     uint32_t check_raw(bool imu_valid, const Imu_Raw &imu, const Encoder_Raw &encoder,
                        uint16_t count[AXIS_COUNT]);
+
+    // A hard knock can exceed 500 deg/s. The gyro loops must stop, but that is no fault yet.
+    bool gyro_railed() const { return gyro_saturated_ >= ticks_from_ms(GYRO_RAIL_MS); }
 
     struct Motion {
         float camera_rad[AXIS_COUNT];   // unwrapped camera attitude per axis

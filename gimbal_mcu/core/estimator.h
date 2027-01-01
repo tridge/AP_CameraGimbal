@@ -25,6 +25,9 @@ public:
 
     void reset();
 
+    // The gyro was wrong for a while. Forget the attitude but keep the bias and heading.
+    void reacquire();
+
     // Trust gravity more for the next 5 s, e.g. after a commanded move.
     void boost() { boost_request_ = true; }
 

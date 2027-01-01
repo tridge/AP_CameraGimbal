@@ -67,6 +67,8 @@ void session_advance(Session *s, const float q_v[3], const double base_rad[3])
 
 void session_disturb(Session *s, const double torque_nm[3]) { s->plant.disturb({torque_nm[0], torque_nm[1], torque_nm[2]}); }
 
+void session_joint(Session *s, const double rad[3]) { s->plant.set_joint({rad[0], rad[1], rad[2]}); }
+
 void session_camera(Session *s, double deg[3])
 {
     const Euler e = s->plant.camera();

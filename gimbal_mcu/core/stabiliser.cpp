@@ -131,6 +131,7 @@ void Stabiliser::enter(Stabiliser_State state)
             break;
         }
     }
+    centre_start_ = true;
     state_ticks_ = stall_ticks_ = stop_ticks_ = overload_ticks_ = 0;
     overload_ = false;
     angle_tick_ = static_cast<uint16_t>(ticks_per_angle_ - 1U);  // run the slow loop in the next tick
@@ -168,6 +169,12 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
     vehicle_.receive(input.time_us, input.aircraft);
     if (input.imu_valid) {
         imu_.update(input.imu);
+    }
+    if (guard_.gyro_railed() && !faults_) {
+        estimator_.reacquire();
+        if (state_ == Stabiliser_State::STABILISE || state_ == Stabiliser_State::LEVEL) {
+            enter(Stabiliser_State::CENTRE);
+        }
     }
     control(input);
     if (tick_ % ticks_per_ms_ == 0) {
@@ -249,6 +256,9 @@ void Stabiliser::control(const Stabiliser_Input &input)
             }
         }
         break;
+    }
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        q_v_[i] = clamp(q_v_[i], limit_v_[i]);  // the slow loops may have run before the limit fell
     }
     if (!input.enable && state_ != Stabiliser_State::OFF) {
         enter(Stabiliser_State::OFF);
@@ -407,10 +417,22 @@ void Stabiliser::level_loops(Yaw_Mode mode)
 
 void Stabiliser::centre_loops()
 {
+    // Stock always aims at neutral, which throws a joint that starts or is released far away.
+    // Here the aim stays within reach of the joint and moves no faster than the camera slews.
+    constexpr float REACH_RAD = 0.08726646f;
+    constexpr float STEP_RAD = Stabiliser::RATE_MAX_RADS * SHAPE_S;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        centre_lp_[i] = 0.85f * centre_lp_[i] + 0.15f * joint_counts_[i] * RAD_PER_COUNT;
-        q_v_[i] = -angle_[i].step(0.0f, centre_lp_[i], limit_v_[i]);
+        const float joint = joint_counts_[i] * RAD_PER_COUNT;
+        if (centre_start_) {
+            centre_aim_[i] = fabsf(joint) > REACH_RAD ? joint : 0.0f;
+            centre_lp_[i] = fabsf(joint) > REACH_RAD ? joint : centre_lp_[i];
+        }
+        centre_aim_[i] -= clamp(centre_aim_[i], STEP_RAD);
+        centre_aim_[i] = within(centre_aim_[i], joint - REACH_RAD, joint + REACH_RAD);
+        centre_lp_[i] = 0.85f * centre_lp_[i] + 0.15f * joint;
+        q_v_[i] = -angle_[i].step(centre_aim_[i], centre_lp_[i], limit_v_[i]);
     }
+    centre_start_ = false;
 }
 
 void Stabiliser::rate_loops(float sin_pitch, float cos_pitch)
