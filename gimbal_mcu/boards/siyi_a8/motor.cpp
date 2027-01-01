@@ -95,7 +95,7 @@ enum Trip : uint32_t {
     TRIP_CURRENT = 32,
     TRIP_DEMAND = 64,
     TRIP_EXPIRED = 128,
-    TRIP_CONTROL_LATE = 256,  // control has not finished a step for 1 ms
+    TRIP_CONTROL_LATE = 256,  // control has not finished a step for 1 ms. Bench only
     TRIP_FRAME_LOST = 1024,   // sensor frames late or damaged, see RULES.lost_frames_max
     TRIP_STOPPED = 512,       // the controller itself stopped. No fault of the drive
 };
@@ -107,7 +107,18 @@ volatile Stage stage;
 volatile uint32_t off_calls;
 uint32_t current_ticks;
 Motor_Demand latest;  // written by control under mask_shared()
-constexpr uint32_t DEMAND_TICKS_MAX = 4;
+
+bool demand_late()
+{
+    return (tick_count() - latest.tick) * clock_state.tick_us > RULES.demand_max_us;
+}
+
+// In flight a late demand only switches off until control is back. The core then decides, with the
+// same setting, when to drive again. On a bench it is a trip, see check().
+bool demand_enabled()
+{
+    return latest.enabled && (RULES.needs_request || !demand_late());
+}
 
 uint32_t request()
 {
@@ -170,7 +181,7 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     if (request() == FIXED && static_cast<int32_t>(motor_bench_deadline - tick_count()) <= 0) {
         trips |= TRIP_EXPIRED;
     }
-    if (tick_count() - latest.tick > DEMAND_TICKS_MAX) {
+    if (demand_late()) {
         trips |= TRIP_CONTROL_LATE;
     }
 
@@ -316,12 +327,12 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
         if (motor_trip_reasons == 0) {
             motor_trip_reasons = TRIP_UNHEALTHY;  // the tick switched off
         }
-        if (!RULES.needs_request && motor_trip_reasons == TRIP_STOPPED && !latest.enabled) {
+        if (!RULES.needs_request && motor_trip_reasons == TRIP_STOPPED && !demand_enabled()) {
             stage = Stage::RELEASED;
         }
         return;
     }
-    if (follow && !latest.enabled) {
+    if (follow && !demand_enabled()) {
         if (stage == Stage::ACTIVE) {
             motor_off();
             motor_trip_reasons = TRIP_STOPPED;

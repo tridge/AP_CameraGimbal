@@ -45,8 +45,9 @@ which is the same zero vector with another duty. Ours is deliberate: one off val
 Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz motor tick.
 
 * **Control may be late.** Motors keep following the rotor with the last demand. A frame that arrives
-  while control is busy is skipped and counted. That shows as degraded for a second. If control has
-  finished nothing for 1 ms the motors go off, and after 2 ms the board resets.
+  while control is busy is skipped and counted. That shows as degraded for a second. When control has
+  finished nothing for too long the motors go off, and later the board resets. The limits are in the table
+  of bench and flight rules below.
 * **Shared records** are copied whole while their most urgent user is held back. The case
   `path-shared-data` checks this on every access.
 * **A damaged sensor round gives no frame.** Encoder replies have no parity or status that the evidence
@@ -230,11 +231,15 @@ and USB health on the scale of the STATUS message `6B/60`. `boot_id` differs aft
 is the version, `bench` or `diag`, and the start of the build ID. In `6B/60` failed means a fault of this
 unit, such as a dead encoder or a recorded crash.
 
-**Bench and flight rules** are named in `rules.h`. Bench is the default.
+**Bench and flight rules.** `SIYI_A8_FLIGHT_RULES` selects the core's `Timing_Rule` and is the only such setting.
+The profile carries it, and `rules.h` derives the board's side from it. Bench is the default.
 
 | Event | `BENCH_RULES` | `FLIGHT_RULES` |
 | --- | --- | --- |
 | One sensor frame late or damaged | Motors off, new request needed | Ride through with the last vector. Two in a row stop |
+| Control stands still for 1 to 5 ms | Motors off after 1 ms, reset after 2 | Motors follow the last demand |
+| For 5 to 50 ms | | Motors off after 5 ms, and back about 20 ms after control is |
+| For longer, or more than 100 ms added up | | Fault, motors off. A reset after 70 ms |
 | No ADC reading for 0.2 s | Motors off | Fly on without current guard, reported as degraded |
 | After a reset | Released until a debugger opens the gate and asks | Arm when somebody commands motion |
 

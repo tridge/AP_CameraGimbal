@@ -327,7 +327,7 @@ def measurements():
         need(entry["values"] == cpu.encoder_registers[e] and entry["reads_that_differed"] == [], entry)
     s = r["samples"][-1]
     need(list(s["encoder_counts"].values()) == cpu.encoders and s["imu_id"] == 0x3D, s)
-    need(abs(s["temperature_c"] - 30) < 0.1 and s["accel_g"][2] == 1.0 and s["pa9_level"] == 1 and s["pa9_pin_setup"] == 4, s)
+    need(abs(s["temperature_c"] - 30) < 0.1 and abs(s["accel_g"][1] - 1) < 0.01 and s["pa9_level"] == 1 and s["pa9_pin_setup"] == 4, s)
     need(s["supply_raw"] == 1400 and s["supply_v"] > 10 and s["current_raw"] == [2048] * 9 and s["adc_age_ms"] < 50, s)
     need(s["tick_us"] == 250 and s["core_mhz"] == 144 and s["late_reads"] == 0 and s["main_gap_us_max"] < 50000, s)
     need(s["tick_late_cycles_max"] < 36000 and 0 < s["control_done_us_max"] < 1000, s)
@@ -363,10 +363,11 @@ def chain(stock_version):
             back = str(Path(folder) / "stock-0.4.9.bin")
             Path(back).write_bytes(sim.stock_049())
         zipped = str(package())
-        # The pages that a replacement keeps its settings in are blank on the captured unit, no
+        # The pages that a replacement keeps its settings in hold the factory's zero filling on the
+        # captured unit, like all flash between stock and the calibration. So stock never wrote them. No
         # stock image reaches them or holds an address in them, and nothing below changes them.
         dump = original.load_image()
-        need(dump[PAGES] == b"\xff" * 0x1000, "the captured unit uses the settings pages")
+        need(dump[PAGES] == bytes(0x1000), "the captured unit uses the settings pages")
         for stock in (sim.stock_049(), usb.VENDOR.read_bytes()):
             need(0x3800 + len(stock) < PAGES.start, "stock reaches the settings pages")
             found = [i for i in range(len(stock) - 3) if stock[i + 1:i + 4] in (b"\xc0\x07\x08", b"\xc8\x07\x08")

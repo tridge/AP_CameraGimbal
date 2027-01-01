@@ -121,10 +121,10 @@ class Flight:
         need(found and health, "no STATUS or HEALTH on the camera link")
         need(len(found[-1]) == 44, f"STATUS of {len(found[-1])} bytes, older Linux builds refuse it")
         v = struct.unpack("<8B3I24s", found[-1])
-        h = struct.unpack("<6BI", health[-1])
-        need(h[0] == 1 and h[6] == v[9], f"HEALTH {h}")
+        h = struct.unpack("<7BI", health[-1])
+        need(h[0] == 1 and h[7] == v[9], f"HEALTH {h}")
         keys = "layout state mode owner health params stop flags faults boot_id uptime build".split()
-        result = dict(zip(keys, v[:12]), links=h[1:5], uncalibrated=h[5])
+        result = dict(zip(keys, v[:12]), links=h[1:5], uncalibrated=h[5], horizon=h[6])
         self.boot_id = result["boot_id"]
         return result
 
@@ -384,6 +384,82 @@ def overrun():
     return S.each_forked(m, [("sometimes late", rare), ("always late", constant), ("1400 us late", severe), ("hung", hung)])
 
 
+def pause():
+    """Control stands still, everything else goes on. The bench stops for good. Flight rides through
+    up to 50 ms, with the drives off after 5, and gives up when pauses add up."""
+    def hold(x, us):
+        """Let control spend so long in its next step. Returns when and how often the motors changed."""
+        entry = x.names["motor_demand"]
+        x.uc.mem_write(0x2000F000, bytes.fromhex("bcf1010c fcd1 00bf dff800f0") + struct.pack("<I", entry | 1))
+        x.held = 0
+
+        def wait(y):
+            y.held += 1
+            if y.held == 1:
+                y.began = y.time
+                y.uc.reg_write(UC_ARM_REG_R12, us * 72)
+                y.uc.reg_write(UC_ARM_REG_PC, 0x2000F001)
+        x.at("motor_demand", wait)
+        began, changes, last = x.time, [], [x.motors()]
+
+        def look(y):
+            if y.motors() != last[0]:
+                last[0] = y.motors()
+                changes.append((last[0], (y.time - y.began) / 1000))
+            return False
+        reset = x.run(us / 1e6 + 0.06, until=look)
+        need(x.time > began, "no time passed")
+        return reset, changes
+
+    def bench(us):
+        def run(x):
+            reset, changes = hold(x, us)
+            need(changes and changes[0][0] != "driven" and changes[0][1] < 2.2 and all(c[0] != "driven" for c in changes), changes)
+            need(us < 2000 or reset == "software", f"reset {reset}")
+        return run
+
+    def flight(us, off, back):
+        def run(x):
+            reset, changes = hold(x, us)
+            need(reset is None and state(x) == ACTIVE and not faults(x), f"{reset}, state {state(x)}, {faults(x):#x}")
+            if not off:
+                need(not changes, changes)
+                return
+            need([c[0] for c in changes] == ["off", "driven"], changes)
+            need(4.9 < changes[0][1] < 5.6 and us / 1000 + 15 < changes[1][1] < us / 1000 + back, changes)
+            print(f"{us} us: off after {changes[0][1]:.1f} ms, driven after {changes[1][1]:.1f} ms")
+        return run
+
+    def too_long(x):
+        reset, changes = hold(x, 55000)
+        need(reset is None and changes and changes[-1][0] == "off" and faults(x) & 8, f"{reset}, {changes}, {faults(x):#x}")
+
+    def hung(x):
+        reset, changes = hold(x, 500000)
+        need(reset == "software" and changes[0][0] == "off" and changes[0][1] < 5.6, f"{reset}, {changes}")
+
+    def added_up(x):
+        for n in range(12):
+            reset, _changes = hold(x, 11000)
+            need(reset is None, f"reset after {n} pauses")
+            if faults(x) & 8:
+                need(8 <= n <= 10 and x.motors() == "off", f"gave up after {n + 1} pauses, {x.motors()}")
+                return
+        need(False, "pauses never add up")
+    m = board()
+    m.flight = start(m)
+    m.run(0.3)
+    done = [S.each_forked(m, [("1.5 ms", bench(1500)), ("11 ms", bench(11000))])]
+    m = board("flightrules")
+    m.flight = start(m)
+    m.flight.siyi(0x0E, struct.pack("<2h", 0, 0))
+    m.flight.until(lambda: m.motors() == "driven", 0.6, "drive")
+    m.run(0.5)
+    done.append(S.each_forked(m, [("3 ms", flight(3000, False, 0)), ("11 ms", flight(11000, True, 27)), ("40 ms", flight(40000, True, 27)),
+                                  ("55 ms", too_long), ("hung", hung), ("added up", added_up)]))
+    return " and ".join(done)
+
+
 # Shared records and the interrupt priority of each side. A word that one side writes and the
 # other only reads whole is not listed: control_wanted, overruns, motor_trip_reasons, stage.
 MAIN, CONTROL, SENSOR = 256, PENDSV, SPI
@@ -605,6 +681,31 @@ def settings_power_cuts():
     m.w32(newest + 8, m.r32(newest + 8) ^ 16)
     need(stored() == record(41), "a damaged record was used")
     return f"{trials} cuts"
+
+
+def doubtful_horizon():
+    """A long sideways force reaches 6B/60 as degraded health and 6B/64 as the reason, and clears."""
+    m = board()
+    flight = start(m)
+    m.run(1.5)
+    first = flight.status()
+    need(first["health"] == 1 and first["horizon"] == 0, first)
+    plain, push = m.sense, [0.0]
+
+    def pushed(x):
+        plain(x)
+        x.imu_raw = (round(x.imu_raw[0] + push[0]), *x.imu_raw[1:])
+    m.sense = pushed
+    push[0] = 0.3 * 4096
+    for _ in range(3):  # somebody has to hold the control
+        flight.siyi(0x0E, struct.pack("<2h", 0, 0))
+        m.run(1.0)
+    during = flight.status()
+    need(during["health"] == 2 and during["horizon"] == 1 and m.motors() == "driven", f"{during}, {m.motors()}")
+    push[0] = 0.0
+    m.run(3.0)
+    after = flight.status()
+    need(after["health"] == 1 and after["horizon"] == 0, after)
 
 
 def settings_damaged():
@@ -921,6 +1022,6 @@ def timing():
 
 
 CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
-         "path-overrun": overrun, "path-shared-data": shared_data, "path-settings": settings,
-         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera, "path-timing": timing,
+         "path-overrun": overrun, "path-pause": pause, "path-shared-data": shared_data, "path-settings": settings,
+         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera, "path-timing": timing,
          "imu-calibration-equal": calibration_equal}

@@ -14,9 +14,8 @@ enum Main_Step : uint32_t { STEP_UARTS = 1, STEP_LINKS = 2, STEP_ADC = 4, STEP_H
 
 constexpr uint32_t CHECK_US = 20000;            // heater, LEDs and watchdog at 50 Hz
 constexpr uint32_t HEALTHY_US = 5000000;
-constexpr uint32_t CONTROL_STALL_US = 2000;
 constexpr uint32_t SLOW_CONTROL_STALL_US = 10000;  // internal oscillator, motors inhibited
-constexpr uint32_t MAIN_STALL_US = 50000;
+constexpr uint32_t MAIN_STALL_US = 50000 + (RULES.needs_request ? 0 : RULES.control_stall_us);  // a pause of control holds it up too
 constexpr uint32_t SENSOR_STALL_US = 50000;
 
 Calibration calibration;
@@ -156,7 +155,7 @@ void tick_irq()
         request_control();  // on a stale frame, which it can tell
     }
     sensors_start();
-    const uint32_t control_limit = clock_state.crystal_ok ? CONTROL_STALL_US : SLOW_CONTROL_STALL_US;
+    const uint32_t control_limit = clock_state.crystal_ok ? RULES.control_stall_us : SLOW_CONTROL_STALL_US;
     if (quiet_time(control_ticks, seen_control, control_quiet_us) >= control_limit) {
         fault_raise(CAUSE_CONTROL_STALL);
     }

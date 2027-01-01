@@ -1497,6 +1497,9 @@ OFF = "    motor_off();\n    heater_output_kill();"
 PHASE_BC = "+ 4) = compares.axis[i].{};\n        reg16(FIRST[i] + 8) = compares.axis[i].{};"
 # name: (check that must fail, its variant, file, original text, defect)
 MUTANTS = {
+    "flight-timing-not-passed-on": ("path-pause", "flightrules", B + "board_profile.cpp", "    TIMING,\n", ""),
+    "flight-drives-blind": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_LATE_MAX_US,", "1000000,"),
+    "flight-resets-early": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_PAUSE_MAX_US + 20000", "2000"),
     "slower-control": ("path-timing", "unlocked", B + "control.cpp", "    const uint32_t tick = tick_count();\n",
                        "    const uint32_t tick = tick_count();\n    for (uint32_t i = 0; i < 300; i++) {\n        __asm volatile(\"nop\");\n    }\n"),
     "old-camera-moves": ("path-old-camera", "flightrules", B + "integration.cpp", "config.camera_must_answer = true;", "config.camera_must_answer = false;"),
@@ -1544,7 +1547,7 @@ MUTANTS = {
     "fault-keeps-heater": ("injected-faults", "unlocked", B + "startup.cpp", OFF, "    motor_off();"),
     "fault-loops": ("injected-faults", "unlocked", B + "startup.cpp", "    reg32(SCB_AIRCR) = AIRCR_RESET;", ""),
     "bus-timeout-ignored": ("stalls", "unlocked", B + "main.cpp", "            motor_frame_lost();\n", ""),
-    "no-stall-check": ("stalls", "unlocked", B + "main.cpp", "CONTROL_STALL_US = 2000", "CONTROL_STALL_US = 900000000"),
+    "no-stall-check": ("stalls", "unlocked", B + "rules.h", "1000, 2000, true", "1000, 900000000, true"),
     "always-feed": ("watchdog-alone", "path", B + "main.cpp", "if (verdict.feed)", "if (true)"),
     "stock-heater-cut-off": ("heater-overrun", "path", D + "heater_control.cpp",
                              "degc < limits_.absolute_degc &&\n                  degc < limits_.setpoint_degc + limits_.over_setpoint_degc",
@@ -1561,7 +1564,7 @@ MUTANTS = {
     "disarm-after-step": ("path-disarm", "unlocked", B + "control.cpp", "    if (disarm_wanted) {\n        pointing.disarm();\n", "    if (disarm_wanted) {\n"),
     "disarm-not-at-once": ("path-disarm", "unlocked", B + "integration.cpp", "        control_disarm();\n", ""),
     "overrun-not-counted": ("path-overrun", "unlocked", B + "main.cpp", "        overruns = overruns + 1;\n", ""),
-    "late-control-drives-on": ("path-overrun", "unlocked", B + "motor.cpp", "DEMAND_TICKS_MAX = 4", "DEMAND_TICKS_MAX = 4000"),
+    "late-control-drives-on": ("path-overrun", "unlocked", B + "rules.h", "1000, 2000, true", "1000000, 2000, true"),
     "demand-torn": ("path-shared-data", "unlocked", B + "motor.cpp", "    const uint32_t mask = mask_shared();\n    latest = demand;", "    const uint32_t mask = hold_control();\n    latest = demand;"),
     "hold-too-weak": ("path-shared-data", "unlocked", B + "board.h", "\"r\"(CONTROL_PRIORITY)", "\"r\"(0xC0)"),
     "frame-torn": ("path-shared-data", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();", "const uint32_t mask = hold_control();"),
@@ -1572,7 +1575,7 @@ MUTANTS = {
     "boot-id-constant": ("path-reports", "path", B + "integration.cpp", "    config.boot_id = boot_id();", "    config.boot_id = boot_id() & 0;"),
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
     "bench-without-readings": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 0, UINT32_MAX'),
-    "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "SIYI_A8_FLIGHT_RULES ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
+    "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "TIMING == Gimbal::Timing_Rule::FLIGHT ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
     "axes-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "calibrated_axes &= static_cast<uint8_t>(~axis_bit(i));", "(void)joint;"),
     "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
     "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),

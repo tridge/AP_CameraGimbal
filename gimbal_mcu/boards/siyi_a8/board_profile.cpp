@@ -13,13 +13,10 @@ using namespace Gimbal;
 // gains below. Everything in A8_PROTECTION and the overspeed limit is invented, hence synthetic.
 // The bench rules take the lowest value of each that still lets a healthy gimbal work in the
 // simulation: nobody is hurt by a motor that gives up too early on a bench.
-#if SIYI_A8_FLIGHT_RULES
-constexpr float OVERSPEED_RADS = 6.0f, REDUCED = 0.35f, FIRST_DEMAND = 0.3f;
-constexpr uint32_t HELD_US = 60000000, STRAINED_US = 174000000;
-#else
-constexpr float OVERSPEED_RADS = 2.7f, REDUCED = 0.2f, FIRST_DEMAND = 0.2f;  // 1 V
-constexpr uint32_t HELD_US = 5000000, STRAINED_US = 10000000;
-#endif
+constexpr bool FLIGHT = TIMING == Timing_Rule::FLIGHT;
+constexpr float OVERSPEED_RADS = FLIGHT ? 6.0f : 2.7f;
+constexpr float REDUCED = FLIGHT ? 0.35f : 0.2f, FIRST_DEMAND = FLIGHT ? 0.3f : 0.2f;  // of 5 V
+constexpr uint32_t HELD_US = FLIGHT ? 60000000 : 5000000, STRAINED_US = FLIGHT ? 174000000 : 10000000;
 
 #define A8_PROTECTION                                                                          \
     {                                                                                          \
@@ -41,6 +38,7 @@ constexpr uint32_t HELD_US = 5000000, STRAINED_US = 10000000;
 const Profile board_profile = {
     "siyi_a8", 2, true, 1000, 500, 1500, 5000, 5000000, 5000000,
     {A8_AXIS(-23.7f, 23.7f), A8_AXIS(-90.0f, 25.0f), A8_AXIS(-135.0f, 135.0f)},
+    TIMING,
 };
 
 // Stock's own joint angle loop, core/stabiliser.cpp CENTRE: V per rad, and V per rad/s after its

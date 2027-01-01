@@ -4,6 +4,7 @@
 
 #include "boot_guard.h"
 #include "board_profile.h"
+#include "rules.h"
 
 namespace Siyi_A8 {
 
@@ -34,6 +35,7 @@ bool has_command, disarm_wanted, reserved;
 Output output;
 bool in_flight;     // the command has been passed on and has no result yet
 bool arm_wanted, asked, stopped_by_request;
+uint32_t last_tick, blind_steps;  // to keep the drives off after a pause
 uint32_t steps;       // since the stabiliser began, which spreads its own work over four
 Output answer;        // the one with the result of command, until it is reported
 bool answered;
@@ -128,7 +130,13 @@ void publish_demand(uint32_t tick)
 {
     Motor_Demand demand{};
     demand.tick = tick;
-    demand.enabled = output.enabled_axes == ALL_AXES;
+    // The controller runs in one step of four, so it notices a pause up to three steps late.
+    if ((tick - last_tick) * clock_state.tick_us > RULES.demand_max_us) {
+        blind_steps = 4;
+    }
+    last_tick = tick;
+    demand.enabled = output.enabled_axes == ALL_AXES && blind_steps == 0;
+    blind_steps -= blind_steps != 0 ? 1 : 0;
     for (uint8_t i = 0; i < AXIS_COUNT && demand.enabled; i++) {
         demand.voltage_v[ENCODER_OF[i]] = Pointing::q_voltage(i, output.axis[i].voltage_v);
     }
