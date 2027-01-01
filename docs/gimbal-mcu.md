@@ -2,7 +2,7 @@
 
 **Builder specification 1.0 • AP_CameraGimbal • First target SIYI A8 Mini**
 
-> Build one USB-installable release for both processors. Run the AP_CameraGimbal
+> Build one release for both processors, installed from microSD with one USB step for the gimbal MCU. Run the AP_CameraGimbal
 > application on the Linux camera processor and a new ArduPilot-compatible
 > controller on the gimbal MCU. Keep one existing camera web interface for
 > people and automation. Prove the complete system in simulation and then on
@@ -14,31 +14,30 @@ needs only this file and the source repository.
 
 [Build order](#start-here) · [Camera interface](#1-ownership-and-boundaries) ·
 [Controller](#2-c-interface-and-timing) · [Renode integration](#renode-integration-testing) ·
-[USB acceptance](#8-usb-installation-and-release)
+[Installation](#8-microsd-installation-and-release)
 
 ## Definition of done
 
-1. Starting from a supported **stock** A8 Mini, the user connects USB, selects
-   one release and starts one installation. A documented power source and
-   guided power cycle are acceptable. No separate SD installation, web upload,
+1. Starting from a supported **stock** A8 Mini, the user installs the camera
+   application from a microSD card, then the gimbal MCU image over USB. On
+   2027-01-02 the owner chose microSD as the preferred method, replacing the
+   USB-only requirement. Guided power cycles are acceptable. No web upload,
    Ethernet connection, case opening or debug adapter is needed.
-2. Disconnect USB and cold boot. Read back both running firmware versions.
+2. Remove the card and USB, then cold boot. Read back both running firmware versions.
    Demonstrate live video, zoom, photo capture and recording while the gimbal
    stabilizes and follows ArduPilot commands. The system operates without a PC.
 3. From the existing camera server, a person and an automated client can each
    inspect status, configure supported settings, test controls and verify the
    same result. Keep the gimbal MCU a black box.
-4. Demonstrate a second USB upgrade, recovery after interruption and restoration
+4. Demonstrate a second upgrade by the same route, recovery after interruption and restoration
    of the previous working pair with calibration intact. Deliver the source,
    installer, paired firmware archive, instructions and evidence listed in
-   [section 8](#8-usb-installation-and-release).
+   [section 8](#8-microsd-installation-and-release).
 
-**First engineering risk — USB access to both processors.** The current A8
-package installs the camera application from microSD. A USB path to the gimbal
-alone cannot establish USB access to the Linux updater. Investigate [task 9](#task-9-establish-feasibility-early)
-immediately after the baseline tests. If the stock device cannot accept both images over
-USB, identify the exact missing capability, keep the release blocked and
-continue independent work. Report any two-step alternative separately.
+**First engineering risk — access to both processors.** Task 9 answered this
+in simulation. microSD reaches the Linux processor and cannot reach a stock
+gimbal MCU, whose factory loader answers only over USB. See
+[section 8](#8-microsd-installation-and-release).
 
 ## Start here
 
@@ -47,7 +46,7 @@ continue independent work. Report any two-step alternative separately.
   Preserve later work. Record the revision actually used.
 - **Existing work** includes the Linux application, web service, camera SITL,
   a C11 axis PID, a Python mechanical model and six host tests. The replacement
-  MCU firmware, Renode suites and paired USB installer remain to be built.
+  MCU firmware, Renode suites and paired installer remain to be built.
 - **First command** from the repository root with Make, Python 3 and a C compiler
 
 ```sh
@@ -72,7 +71,7 @@ all of its prerequisites and checks pass.
 | 6 | 2 | Run inhibited Renode diagnostics RN-01 through RN-08. | `gimbal-mcu-renode-test` |
 | 7 | 3, 6 | Couple the compiled controller to mechanics, RN-09 through RN-11. | `gimbal-mcu-renode-plant-test` |
 | 8 | 4, 5, 7 | Run all twelve end-to-end scenarios RI-01 through RI-12. | `gimbal-mcu-renode-integration-test` |
-| 9 | 0 | Start early. Establish both USB paths and recovery, USB-01 through USB-03. | `gimbal-mcu-usb-capability-test` |
+| 9 | 0 | Start early. Establish the microSD and USB paths and recovery, USB-01 through USB-03. | `gimbal-mcu-sd-test`, `gimbal-mcu-usb-capability-test` |
 | 10 | 8, 9 | Build the production port and paired package. Test USB-04 through USB-06. | `gimbal-mcu-usb-package-test` |
 | 11 | 10 | Check physical acceptance records USB-07 through USB-09. | `gimbal-mcu-usb-evidence-test` |
 
@@ -652,7 +651,93 @@ across builds and compare logical fields without comparing object padding. Repla
 must reproduce a recorded failure before a fix. Keep a minimal regression case
 after the fix and retain the original trace for diagnosis.
 
-## 8. USB installation and release
+## 8. microSD installation and release
+
+The owner chose microSD as the primary install method on 2027-01-02. It replaces
+the earlier USB-only requirement. Installing the camera application over USB is optional.
+
+**One card cannot install both processors on a stock A8.** The card installs the
+camera application. The gimbal MCU needs one USB step.
+
+### Why the card cannot reach the gimbal MCU
+
+`gimbal-mcu-sd-test` runs the original loader 0.2.1 and stock application 0.4.9
+in Unicorn. The camera link is UART5 at 230400 8N1.
+
+| Question | Result |
+| --- | --- |
+| Loader serial ports | With update requests waiting in all seven USART receive registers, it read none. It never accessed a USART or DMA register, left the UART5 clock and its pin clocks off, and enabled only interrupt 19, which is USB. |
+| Same request over USB | Accepted at once. |
+| Stock application, request on UART5 | Ignored for all 256 source addresses. An ordinary camera command on the same path reached its handler. |
+| Stock application, request over USB | Cleared the ready word and reset into the loader. |
+
+**The replacement application must refuse an update request from UART5.** The
+loader cannot be served from the camera, so the request would leave the gimbal
+in the loader until someone connects USB. Accept it over USB only, with motors
+disarmed.
+
+The boot guard has the same limit. After repeated failed starts it returns to
+the loader, and recovery from there needs USB. The camera cannot do it.
+
+An updater inside the replacement application could take later images over
+UART5 after the first USB install. It is not designed, built or tested.
+
+### Install order
+
+1. **Check the package on the computer.** Verify both images against the
+   SHA-256 values in the manifest. Check the board identity, both current
+   versions and the whole MCU image before changing either processor.
+2. **Camera from microSD.** Copy `SIYI_4K_MINI_UpgradeSD.bin` to the card and
+   restart, as in `packaging/a8/README.md`. The camera application already
+   supports stock gimbal firmware 0.4.9, so this state is usable.
+3. **Gimbal MCU over USB.** Disarm, connect USB with external power on, send the
+   image, restart and read back the running version.
+
+To restore the vendor pair, reverse the order: the gimbal MCU first, then the
+camera. Keep the vendor MCU image with the package. The factory loader has no
+command to read flash, so the installer cannot copy the old image off a stock unit.
+
+| Interrupted at | State left | Recovery |
+| --- | --- | --- |
+| Before the camera write | Both processors unchanged | Restart the install |
+| During the camera write | No camera application. Gimbal MCU unchanged | Repeat the microSD install |
+| After the camera, before USB | New camera with stock gimbal firmware | Usable. Continue with USB |
+| During the MCU transfer | Gimbal MCU stays in the loader and does not stabilize | Repeat the USB step |
+| During the MCU commit | Loader, or the complete new image | Repeat the USB step if it is in the loader |
+| New MCU image fails to start | Loader, if the boot guard runs | USB. If the guard never runs, SWD |
+
+### Rules for the USB updater
+
+* **Stack pointer** — The loader reads 16 bytes above the image's initial stack
+  pointer. If that is outside RAM, every boot faults and only SWD recovers the
+  unit. Reject values above 0x200107F0, the highest a vendor image uses.
+* **Length** — The loader does not limit the number of blocks. An overlong
+  transfer erased settings at 0x0807D800. The updater must bound the block count,
+  block length and destination itself.
+* **Saved pages** — 0x0807D800 to 0x0807F7FF must not change.
+* **Ready page** — Other words in the page at 0x0807F800 survive a normal update.
+  The boot guard must not count an older image's marks against a new one. A power
+  cut during the commit can erase them.
+* **Attempts** — Stop after three unanswered tries. Never repeat a rejected image.
+
+The transfer code and tests are in `gimbal_mcu/tools/`. There is no USB transport
+yet, so nothing there can write to a unit. The manifest check, version check,
+disarm check and install record are still to be built with the USB updater.
+
+### Only hardware can confirm
+
+* Whether the camera keeps power, and what its link does, while the MCU is in the
+  loader. In simulation the loader leaves the UART5 pins unconfigured.
+* The real USB transfer, including reconnection after each reset.
+* Flash behavior on real power loss, and the physical RAM size.
+* The replacement MCU image itself.
+
+Run the checks with Unicorn 2 and the captured controller image, which is not in
+this repository. The target exits nonzero while any item above is unproven.
+
+```sh
+A8_MCU_IMAGE=/path/to/full-512KiB.bin make -f tools/dev.mk gimbal-mcu-sd-test
+```
 
 ### Task 9. Establish feasibility early
 
@@ -665,7 +750,7 @@ bootloader and starting software pair.
 | ID | Required evidence |
 | --- | --- |
 | USB-01 | Identify the unit and both versions before writing. Record normal and update-mode USB identities, endpoint ownership and reconnect behavior. Reject unknown revisions. |
-| USB-02 | Establish a supported route from USB to each destination, accepted image format, size limits, verification and install order. Explain how the first camera image reaches stock Linux without a preinstalled project agent. |
+| USB-02 | Establish a supported route to each destination, microSD for the camera and USB for the gimbal MCU, accepted image format, size limits, verification and install order. Explain how the first camera image reaches stock Linux without a preinstalled project agent. |
 | USB-03 | Identify a recovery path after each partial update, including either application failing to start. Mark assumptions and capture references separately. |
 
 Use documentation and sanitized fixtures first. An emulator can test the
@@ -711,9 +796,9 @@ source revision, package hashes, starting and ending versions and test logs.
 
 | ID | Mandatory evidence |
 | --- | --- |
-| USB-07 | Install from a supported stock unit using USB alone for data. Disconnect USB, cold boot and independently confirm both project build IDs. |
+| USB-07 | Install on a supported stock unit, the camera from microSD and then the gimbal MCU over USB. Disconnect USB, cold boot and independently confirm both project build IDs. |
 | USB-08 | Demonstrate camera functions and concurrent gimbal stabilization through ArduPilot. Verify angle and rate control, safe stop, settings persistence and matching browser and script readback. |
-| USB-09 | Upgrade to a second compatible pair and restore the previous pair via USB. Verify both builds and calibration after each reboot. Demonstrate interruption recovery on the test unit. Record whether recovery is automatic or requires the host. |
+| USB-09 | Upgrade to a second compatible pair and restore the previous pair by the same route. Verify both builds and calibration after each reboot. Demonstrate interruption recovery on the test unit. Record whether recovery is automatic or requires the host. |
 
 **Return to the owner** the source revision, reproducible build commands,
 matched installer and images, supported-device matrix, test reports, known

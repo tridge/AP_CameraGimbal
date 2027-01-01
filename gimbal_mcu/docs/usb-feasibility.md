@@ -9,6 +9,9 @@ image and vendor 0.4.12 package, the board notes in
 SIYI's public pages. Simulation results come from `firmware/renode/` and from
 the model in `../tools/`.
 
+**Superseded in part on 2027-01-02.** microSD is now the primary route for the camera, and
+the gimbal MCU still needs USB. See section 8 of `docs/gimbal-mcu.md`.
+
 **Release status: BLOCKED.** See "What stays blocked".
 
 ## USB-01 — identities and loader protocol
@@ -49,8 +52,9 @@ addressed to device **0x2E** with source marker 0xD0. Three update messages:
 | finish | 0x26 | `FUN_08002c2c` | u32 size + u32 byte-sum | 0x01 ok / 0xF6 length / 0xF9 sum / 0xFD marker |
 
 - **Size window:** 516 … 499712 (0x7A000) bytes; begin bounds it.
-- **Marker:** bytes `2E 73` (LE 0x732e) at image offset 0x200, checked on the
-  first data block and again at finish.
+- **Marker:** bytes `2E 73` (LE 0x732e) at image offset 0x200, checked on data
+  block 4 and again at finish.
+- **Block count:** not bounded by the loader. Extra blocks erase the saved pages.
 - **Link address:** application is programmed at **0x08003800**; vector[0]=SP,
   vector[1]=reset.
 - **Checksum:** a plain 32-bit sum of all image bytes, sent at finish and
