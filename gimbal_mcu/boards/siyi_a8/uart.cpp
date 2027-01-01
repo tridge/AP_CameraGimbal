@@ -37,6 +37,7 @@ struct Port_State {
     uint64_t moved_us;  // the receiver last took a byte or had no overrun
     uint32_t seen_index;
     bool sending;
+    bool stopped;  // failed, and waiting for its next slow retry
     Gimbal::Recovery recovery;
     Port_Counters counters;
 };
@@ -76,6 +77,7 @@ void start(uint8_t i)
     reg32(tx + DMA_PERIPHERAL) = hw.base + UART_DAT;
     port.transmit.clear();
     port.sending = false;
+    port.stopped = false;
     port.read_index = 0;
     port.seen_index = 0;
     port.polled_us = time_us();
@@ -119,18 +121,14 @@ void uarts_poll()
     for (uint8_t i = 0; i < PORT_COUNT; i++) {
         const Port_Hardware &hw = HARDWARE[i];
         Port_State &port = ports[i];
-        if (port.recovery.health() == Link_Health::FAILED) {
-            continue;
-        }
         const uint64_t now = time_us();
         const bool fault = faulty(hw, port, now);
         if (port.recovery.step(fault, now)) {
             port.counters.restarts++;
             start(i);  // again
-        }
-        if (port.recovery.health() == Link_Health::FAILED) {
+        } else if (fault && port.recovery.health() == Link_Health::FAILED) {
             stop(i);
-            port.transmit.clear();
+            port.stopped = true;
         }
         if (fault) {
             continue;
@@ -172,7 +170,7 @@ Link_Health uart_health(Port index)
 size_t uart_read(Port index, uint8_t *data, size_t capacity)
 {
     Port_State &port = ports[index];
-    if (port.recovery.health() == Link_Health::FAILED) {
+    if (port.stopped) {
         return 0;
     }
     const uint32_t end = write_index(HARDWARE[index]);
@@ -186,8 +184,7 @@ size_t uart_read(Port index, uint8_t *data, size_t capacity)
 
 size_t uart_write(Port index, const uint8_t *data, size_t length)
 {
-    if (ports[index].recovery.health() == Link_Health::FAILED ||
-        !ports[index].transmit.push(data, length)) {
+    if (ports[index].stopped || !ports[index].transmit.push(data, length)) {
         ports[index].counters.transmit_overflows++;
         return 0;
     }

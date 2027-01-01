@@ -103,8 +103,9 @@ static void recovery_checks()
     for (uint64_t now = 1000; now < 10000000; now += 1000) {  // never comes back
         restarts += r.step(true, now);
     }
-    CHECK(restarts == 6 && r.restarts() == 6 && r.health() == Link_Health::FAILED);
-    CHECK(!r.step(false, 20000000) && r.health() == Link_Health::FAILED);
+    CHECK(restarts == 15 && r.restarts() == 15 && r.health() == Link_Health::FAILED);
+    CHECK(!r.step(false, 10500000) && r.health() == Link_Health::FAILED);
+    CHECK(!r.step(false, 11000000) && r.health() == Link_Health::WORKING);
     Recovery one{};
     CHECK(one.step(true, 1000) && !one.step(true, 2000) && !one.step(false, 3000));
     CHECK(one.health() == Link_Health::RECOVERING);
