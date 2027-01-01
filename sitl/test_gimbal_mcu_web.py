@@ -76,9 +76,13 @@ class Rig:
             command += ["--settings", self.settings, "--journal", self.journal_path, "--control", self.control_path]
         if name == "camera":
             self.ready.unlink(missing_ok=True)
+        before = self.listening()
         with open(self.work / f"{name}.log", "a", encoding="utf-8") as log:
             self.processes[name] = subprocess.Popen([str(item) for item in command], env=self.env,
                                                     stdout=log, stderr=subprocess.STDOUT)
+        if name == "gimbal":
+            # The camera program gives up if nothing listens on the port yet.
+            wait_for(lambda: self.listening() > before, "gimbal simulator did not start")
         if name == "camera":
             wait_for(self.ready.exists, "camera-app did not become ready")
         if name == "web":
@@ -86,6 +90,10 @@ class Rig:
                 with contextlib.suppress(OSError):
                     return web_request(self.port, "/gimbal/status.json").status == 200
             wait_for(answers, "web server did not start")
+
+    def listening(self):
+        log = self.work / "gimbal.log"
+        return log.read_text(encoding="utf-8").count("listening on") if log.exists() else 0
 
     def stop(self, name):
         terminate(self.processes.pop(name, None))
