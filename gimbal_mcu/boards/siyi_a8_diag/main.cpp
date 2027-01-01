@@ -39,6 +39,7 @@ static_assert(sizeof(Snapshot) == 108);
         Gimbal::Sample sample{};
         sample.time_us = tick.now_us - age_us;  // an age before reset wraps into the future
         sample.valid_axes = static_cast<uint8_t>(sensor[1]);
+        sample.calibrated_axes = Gimbal::ALL_AXES;  // synthetic joints
         const bool checking = controller.state() == Gimbal::State::CHECKS;
         Gimbal::Output requested;
         controller.step(tick.now_us, sample, nullptr, requested);

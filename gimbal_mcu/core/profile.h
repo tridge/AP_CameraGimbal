@@ -15,16 +15,16 @@ constexpr uint8_t INPUT_RATE = 1U << 1;
 // Detection of a drive that does not do what it is told. Fractions are of the drive's
 // full demand limit, or of the start-up limit while that applies. Torque and voltage
 // drives must set every field above the start-up group. A position servo may set the
-// stall and tracking groups and must leave the others zero.
+// stall, tracking, yield, recover and held fields and must leave the others zero.
 struct Axis_Protection {
-    // Joint travels this far against at least this demand without losing this fraction
+    // Opposed motion is suspected when the joint travels this far against at least this demand without losing this fraction
     // of its speed. Braking loses speed, so it does not count. Full demand must be able to
     // shed that fraction within the travel, or a fast but healthy stop trips. With drive
     // acceleration a and slowing s that holds up to v = sqrt(2 a travel / (1 - (1 - s)^2)).
     float opposed_demand;
     float opposed_travel_rad;
     float opposed_slowing;
-    // Error above stall_error_rad while the joint stays within stall_travel_rad.
+    // Held: error above stall_error_rad while the joint stays within stall_travel_rad.
     float stall_error_rad;
     float stall_travel_rad;
     uint32_t stall_us;
@@ -40,6 +40,24 @@ struct Axis_Protection {
     float startup_travel_rad;
     float startup_hold_rad;
     uint32_t startup_hold_us;
+    // A suspicion turns the demand around at full strength. If our own drive pushes the wrong
+    // way, that brakes the joint and then pulls it back. If something else pushes, the joint
+    // gains probe_speed_rads instead, counted after probe_settle_us of sensor lag, and normal
+    // demand returns. Neither within probe_us also counts as an outside force.
+    float probe_speed_rads;
+    uint32_t probe_settle_us;
+    uint32_t probe_us;
+    // A held or badly tracking joint keeps trying with this fraction of full demand, and its
+    // setpoint stays within yield_error_rad of the joint. Full demand returns after the
+    // error has stayed below stall_error_rad for recover_us.
+    float degraded_demand;
+    float yield_error_rad;
+    uint32_t recover_us;
+    // Motor heat. Time at the degraded limit, and time above sustained_demand. Cooler time
+    // counts back down.
+    uint32_t held_max_us;
+    float sustained_demand;
+    uint32_t sustained_us;
 };
 
 struct Axis_Profile {

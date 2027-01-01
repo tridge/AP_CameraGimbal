@@ -724,6 +724,11 @@ gimbal-mcu-usbdev-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE); first=$$?; \
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_review.py $(CASE) && exit $$first
 
+# Findings of the independent link review, each a case. CASE=name runs one.
+.PHONY: gimbal-mcu-links-review-test
+gimbal-mcu-links-review-test:
+	gimbal_mcu/tests/run_review_links.sh $(CASE)
+
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
 	gimbal_mcu/tests/run_protocol_tests.sh
@@ -750,6 +755,19 @@ gimbal-mcu-profiles-test:
 
 gimbal-mcu-closed-loop-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m gimbal_mcu.tests.run_task closed-loop
+
+# One case per defect the review found, random sequences against a model of the specification,
+# and random profiles and drive failures against invariants. All three algorithms.
+.PHONY: gimbal-mcu-review-test
+gimbal-mcu-review-test:
+	python3 -B -m gimbal_mcu.tests.review.run findings
+	python3 -B -m gimbal_mcu.tests.review.differential 0 1500
+	python3 -B -m gimbal_mcu.tests.review.run fuzz 0 3000
+
+# Estimator, kinematics and stabilising control, compared with the stock control task.
+.PHONY: gimbal-mcu-stabiliser-test
+gimbal-mcu-stabiliser-test:
+	python3 -B -m gimbal_mcu.tests.run_stabiliser
 
 # Simulation-only USB/MCU update study (task 9). The unit tests exercise the
 # recovered loader protocol, full image validation and disconnect recovery

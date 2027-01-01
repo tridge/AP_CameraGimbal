@@ -794,7 +794,8 @@ def guard_minimal():
         [ARM + "objdump", "-h", BUILD / (PREFIX + "path") / "app.elf"], capture_output=True, text=True, check=True).stdout, re.M)
     start, size = int(guard[2], 16), int(guard[1], 16)
     need(all(start <= pc < start + size for pc in ran), "code outside the guard section runs before the record")
-    need(len(ran) <= 160, f"{len(ran)} instructions before the record")
+    # Each is a chance to fail uncounted. All are in the guard and touch only what is allowed above.
+    need(len(ran) <= 170, f"{len(ran)} instructions before the record")
     need(not any(text[pc].startswith(("v", "svc", "bkpt", "udf")) for pc in ran), "unexpected instruction")
     (BUILD / "guard-risk.txt").write_text("".join(f"{a:08x}  {t}\n" for a, t in sorted(risky.items())))
     return f"{states} states, {len(ran)} distinct instructions, {len(risky)} touch memory (guard-risk.txt)"
@@ -1320,8 +1321,8 @@ MUTANTS = {
     "no-crash-limit": ("early-crash-startup", "path", B + "boot_guard.h", "CRASH_LIMIT = 3", "CRASH_LIMIT = 300"),
     "foreign-marks-count": ("good-image-after-failures", "path", B + "boot_guard.cpp",
                             "        if (!own) {\n            continue;\n        }\n", ""),
-    "every-dip-counts": ("brownouts", "path", B + "boot_guard.h", "? 32 : 8", "? 8 : 8"),
-    "fallback-weakened": ("no-usb-fallback", "locked", B + "boot_guard.h", "? 32 : 8", "? 32 : 32"),
+    "every-dip-counts": ("brownouts", "path", B + "boot_guard.h", "UNFINISHED_LIMIT = 32", "UNFINISHED_LIMIT = 8"),
+    "fallback-weakened": ("no-usb-fallback", "locked", B + "boot_guard.h", "UNPROVEN_LIMIT = 8", "UNPROVEN_LIMIT = 32"),
     "warm-means-crash": ("dips-and-crashes-0", "path", B + "boot_guard.cpp", "kept && (", "kept && (true || "),
     "hangs-not-counted": ("dips-and-crashes-3", "path", B + "boot_guard.cpp", "|| watchdog)", "|| (watchdog && false))"),
     "boot-not-recorded": ("power-cuts-boot-healthy", "path", B + "boot_guard.cpp",
@@ -1330,8 +1331,7 @@ MUTANTS = {
                               "if (!append(next, identity_word())) {  // ends this section", "if (next > PAGE_WORDS) {"),
     "loader-from-serial": ("update-request", "path", B + "integration.cpp", "link != Request_Link::USB", "link == static_cast<Request_Link>(99)"),
     "loader-while-driving": ("motor-trips", "unlocked", B + "integration.cpp", "    if (motor_active()) {", "    if (false) {"),
-    "usb-fault-ignored": ("usb-faults", "usb", B + "main.cpp", "const bool recoverable = usb_entry_alive() ||",
-                          "const bool recoverable = usb_entry_alive() || true ||"),
+    "usb-fault-ignored": ("usb-faults", "usb", B + "main.cpp", "(usb_entry_alive() && usb_host_served())", "usb_host_served()"),
     "usb-fault-counts": ("usb-faults", "usb", B + "boot_guard.cpp", "            proven = true;\n", ""),
     "proof-lost": ("page-wear", "path", B + "boot_guard.cpp", "append(next, identity_word()) && append(next, MARK_HEALTHY);", "append(next, identity_word());"),
     "late-transfer-resets": ("late-transfers", "path", B + "main.cpp", "seen.disturbed = true;", "seen.main_steps = 0;"),

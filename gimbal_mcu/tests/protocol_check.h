@@ -53,7 +53,7 @@ struct Rig {
     uint64_t now_us = 1000000;
     bool fresh = true;
 
-    explicit Rig(Mounting mounting = Mounting::UPRIGHT, const Config &config = Config{}) : link(config)
+    explicit Rig(Mounting mounting = Mounting::UPRIGHT, const Config &config = Config{}) : link(at_once(config))
     {
         status.pose_valid = true;
         status.mounting = mounting;
@@ -62,6 +62,12 @@ struct Rig {
         status.angle_rad[YAW_AXIS] = static_cast<float>(rad(12));
         status.pose_us = now_us;
         link.update(now_us, status);
+    }
+    // Most tests are not about the wait for other autopilots.
+    static Config at_once(Config config)
+    {
+        config.listen_us = 0;
+        return config;
     }
     void camera(const uint8_t *data, size_t size)
     {

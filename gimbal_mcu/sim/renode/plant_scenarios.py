@@ -91,7 +91,7 @@ def random_run(name, seed, ticks=RANDOM_TICKS):
                 if fault == 0:
                     request.angle_rad[0] = request.rate_rads[0] = math.nan
                 elif fault == 1:
-                    request.frame = 1
+                    request.earth_axes = 1
                 elif fault == 2:
                     request.receipt_us += 5 * MS
                 elif fault == 3:
@@ -128,7 +128,7 @@ def deterministic_replay(report):
     paths = parallel({f"seed{seed}-{copy}": lambda seed=seed, copy=copy: random_run(f"seed{seed}-{copy}", seed)
                       for seed in seeds for copy in "ab"})
     observed = report["observed"]
-    seen = dict(states=set(), results=set(), faults=0, modes=set(), saturated=0, peak=0.0, proven=0)
+    seen = dict(states=set(), results=set(), faults=0, modes=set(), saturated=0, peak=0.0, proven=0, probing=0)
     low, high = [math.inf] * 3, [-math.inf] * 3
     for seed in seeds:
         first, second = paths[f"seed{seed}-a"], paths[f"seed{seed}-b"]
@@ -146,6 +146,7 @@ def deterministic_replay(report):
             seen["saturated"] |= r["wire"]["saturated_axes"]
             seen["peak"] = max(seen["peak"], *map(abs, r["wire"]["demand"]))
             seen["proven"] += r["wire"]["state"] == ACTIVE and not r["wire"]["unproven_axes"]
+            seen["probing"] += r["wire"]["probing"]
             low, high = list(map(min, low, r["plant"]["angle_rad"])), list(map(max, high, r["plant"]["angle_rad"]))
             if r["command"] and r["wire"]["command_result"] == 1:
                 seen["modes"].add(r["command"]["mode"])
@@ -153,12 +154,12 @@ def deterministic_replay(report):
     # Without this spread of behaviour the agreement above would prove little.
     observed["coverage"] = dict(states=sorted(seen["states"]), results=sorted(seen["results"]),
                                 modes=sorted(seen["modes"]), faults=core.fault_names(seen["faults"]), saturated_axes=seen["saturated"],
-                                peak_torque_nm=seen["peak"], proven_ticks=seen["proven"],
+                                peak_torque_nm=seen["peak"], proven_ticks=seen["proven"], probing_ticks=seen["probing"],
                                 travel_rad=[round(b - a, 3) for a, b in zip(low, high)])
     require(seen["states"] >= {CHECKS, READY, ACTIVE, FAULT} and seen["modes"] == set(range(5)) and
             len(seen["results"]) >= 8 and bin(seen["faults"]).count("1") >= 6, True, "behaviour coverage")
     require(seen["saturated"] == 7 and seen["peak"] > 0.019 and seen["proven"] > 500 and
-            min(b - a for a, b in zip(low, high)) > 0.3 and seen["faults"] >> OPPOSED > 0, True, "motion coverage")
+            min(b - a for a, b in zip(low, high)) > 0.3 and seen["probing"] > 100, True, "motion coverage")
     # Negative controls. Another seed differs, and one changed value is found at its tick.
     base = paths["seed17-a"]
     require(base.read_bytes() != paths["seed18-a"].read_bytes(), True, "another seed differs")
@@ -178,9 +179,10 @@ def deterministic_replay(report):
 # RN-10
 
 def bounds(angles, axis, target):
-    """Section 6 acceptance on plant truth, one second after the step."""
+    """Section 6 acceptance on plant truth, over the last 0.2 s of the second after the step."""
     for i, name in enumerate(core.AXES):
-        final = abs(angles[-1][i] - (target if i == axis else 0.0))
+        # Not the last angle alone: a joint that coasts after an inhibit may just pass the target.
+        final = max(abs(a[i] - (target if i == axis else 0.0)) for a in angles[-200:])
         if final > math.radians(0.5):
             raise AssertionError(f"{name} final error {math.degrees(final):.3f} deg exceeds 0.5")
     overshoot = max(a[axis] * math.copysign(1, target) for a in angles) / abs(target) - 1
@@ -223,8 +225,7 @@ def expire(name, load):
             require(abs(last["setpoint_rads"][i] - rate) < 1e-5, True, "rate active on its last valid tick")
         frozen = session.step()  # tick start + 300 is the first at or after expiry
         require(frozen["setpoint_rads"], [0.0] * 3, "motion stops on the expiry tick")
-        sample = [round(v, 6) for v in session.recorder.ticks[-1]["sample"]["angle_rad"]]
-        require([round(v, 6) for v in frozen["setpoint_rad"]], sample, "holds the measured pose")
+        require(frozen["setpoint_rad"], last["setpoint_rad"], "stops where it was, without a jump to the measured pose")
         while session.tick < start + LEASE_TICKS - 1:
             response = session.step()
             require((response["setpoint_rad"], response["setpoint_rads"], response["enabled_axes"]),
@@ -323,8 +324,8 @@ PATCHES = {
     "demand_limit": ("demand_limit", 48, real(0.0201)),
     "setpoint_nan": ("non_finite", 88, real(math.nan)),
     "faulted_enable": ("fault_mask", 56, word(1)),
-    "commit_ahead": ("commit", 116, word(AT + 1)),
-    "commit_behind": ("stale", 116, word(AT - 1)),
+    "commit_ahead": ("commit", 132, word(AT + 1)),
+    "commit_behind": ("stale", 132, word(AT - 1)),
 }
 
 

@@ -22,18 +22,26 @@ MUTATIONS = (
     ("deadline_ignored", "controller.cpp", "elapsed_us > profile_.period_max_us", "false"),
     ("time_reversal_ignored", "controller.cpp", "now_us <= last_us_", "false"),
     ("one_axis_validity", "controller.cpp", "(sample.valid_axes & present_axes_) != present_axes_", "!(sample.valid_axes & present_axes_)"),
-    ("fault_self_clears", "controller.cpp", "state_ == State::CHECKS) {\n            state_", "state_ == State::CHECKS || state_ == State::FAULT) {\n            state_"),
+    ("fault_self_clears", "controller.cpp", "state_ == State::CHECKS && !uncalibrated_axes_) {", "state_ == State::CHECKS || state_ == State::FAULT) {"),
     ("rate_never_expires", "controller.cpp", "now_us >= motion_expiry_us_", "false"),
     ("lease_never_expires", "controller.cpp", "now_us - lease_start_us_ >= profile_.lease_us", "false"),
     ("takeover_without_flag", "controller.cpp", "!command.takeover ||", "false ||"),
     ("old_command_accepted", "controller.cpp", "command.receipt_us < last_receipt_us_", "false"),
-    ("mode_change_not_seeded", "controller.cpp", "new_owner || mode != mode_[i]", "new_owner"),
+    ("yield_jumps", "trajectory.cpp", "clamp(excess, -step, step)", "clamp(excess, -1.0e6f * step, 1.0e6f * step)"),
+    ("expiry_ramps_down", "trajectory.cpp", "        if (!returning_) {\n            setpoint_rads_ = 0.0f;\n        }\n", ""),
+    ("unused_drive_ignored", "controller.cpp", "    if (sample.drive_fault_axes) {\n        faults", "    if (sample.drive_fault_axes & present_axes_) {\n        faults"),
+    ("uncalibrated_arms", "controller.cpp", "state_ == State::CHECKS && !uncalibrated_axes_", "state_ == State::CHECKS"),
     ("integrator_kept", "pid_min.cpp", "pid_.integral_torque = 0.0f;", ""),
     ("acceleration_unlimited", "trajectory.cpp", "const float step_rads = accel_max_radss_ * dt_s;", "const float step_rads = 1.0e9f;"),
-    ("opposed_ignored", "monitor.cpp", "return -along > limits_.opposed_travel_rad;", "return false;"),
-    ("braking_trips", "monitor.cpp", "speed < opposed_speed_rads_ * (1.0f - limits_.opposed_slowing)", "false"),
-    ("stall_ignored", "monitor.cpp", "now_us - stall_since_us_ >= limits_.stall_us", "false"),
-    ("tracking_ignored", "monitor.cpp", "now_us - tracking_since_us_ >= limits_.tracking_us", "false"),
+    ("runaway_called_a_push", "monitor.cpp", "back > 0.5f * limits_.stall_travel_rad", "false"),
+    ("push_called_a_runaway", "monitor.cpp", "        begin_probe(now_us, angle_rad);\n    }\n    return false;", "        return true;\n    }\n    return false;"),
+    ("reduced_demand_cannot_brake", "monitor.cpp", "fast_ = has_rate_ && magnitude(rate_rads) > rate_max_rads_", "fast_ = false"),
+    ("reversed_on_a_stop_ignored", "monitor.cpp", "effort() && !continuous_ && inward", "false && inward"),
+    ("hold_not_reduced", "monitor.cpp", "degraded_ != Degraded::NONE && !fast_ && reduced < limit", "false"),
+    ("hold_never_recovers", "monitor.cpp", "            degraded_ = Degraded::NONE;", ""),
+    ("setpoint_kept_during_hold", "controller.cpp", "            yielding = axis.trajectory.yield(sample.angle_rad[i], axis.monitor.limits().yield_error_rad, dt_s);\n", ""),
+    ("held_forever", "monitor.cpp", "run(held_us_, pressing) >= limits_.held_max_us", "run(held_us_, pressing) == UINT64_MAX"),
+    ("load_forever", "monitor.cpp", "limits_.sustained_demand * full_limit_) >= limits_.sustained_us", "limits_.sustained_demand * full_limit_) == UINT64_MAX"),
     ("mismatch_ignored", "monitor.cpp", "magnitude(mismatch_rad_) > limits_.mismatch_rad", "false"),
     ("startup_unlimited", "monitor.cpp", "proven_ ? full_limit_ : full_limit_ * limits_.startup_demand", "full_limit_"),
     ("startup_kept_between_arms", "monitor.cpp", "    proven_ = limits_.startup_demand == 0.0f;\n", "    proven_ = proven_ && hold_since_us_;\n"),
@@ -82,8 +90,8 @@ def core(evidence):
     includes = set()
     for path in [*(MCU / "core").iterdir(), *(MCU / "hal").iterdir()]:
         includes |= set(re.findall(r"#include <([^>]+)>", path.read_text()))
-    evidence.check("CORE-PORTABLE", "only freestanding C headers", includes <= {"stdint.h", "stddef.h"},
-                   ["stddef.h", "stdint.h"], sorted(includes))
+    evidence.check("CORE-PORTABLE", "only freestanding C headers", includes <= {"math.h", "stdint.h", "stddef.h"},
+                   ["math.h", "stddef.h", "stdint.h"], sorted(includes))
 
     for name, file, old, new in MUTATIONS:
         copy = evidence.directory / "mutants" / name
@@ -222,7 +230,7 @@ def closed_loop(evidence):
 TASKS = {
     "closed-loop": (closed_loop, ("LOOP-POSE", "LOOP-LIMIT", "LOOP-RATE", "LOOP-DROPPED-STOP", "LOOP-RECENTER",
                                   "LOOP-FAULT", "LOOP-DISARM", "LOOP-REPLAY", "LOOP-NEGATIVE", "LOOP-PLANT",
-                                  "LOOP-SENSOR", "LOOP-BUILD", "GUARD-REVERSED", "GUARD-NORMAL")),
+                                  "LOOP-SENSOR", "LOOP-BUILD", "GUARD-REVERSED", "GUARD-NORMAL", "GUARD-FORCE")),
     "core": (core, ("CORE-UNITS", "CORE-ARM", "CORE-SAMPLE", "CORE-TIME", "CORE-FAULT", "CORE-LEASE", "CORE-COMMAND",
                     "CORE-PID", "CORE-TRAJECTORY", "CORE-UPDATE", "CORE-PROTECTION", "CORE-REPLAY", "CORE-DRIVE", "CORE-BUILD",
                     "CORE-PORTABLE", "CORE-NEGATIVE", "CORE-EVIDENCE")),

@@ -23,7 +23,9 @@ void put_text(uint8_t *out, const char *text, size_t size)
     }
 }
 
-// Yaw, pitch, roll sequence. False unless q is close to unit length.
+// Splits q in the order of the joints: yaw, then roll, then pitch. With zero roll these are
+// the usual Euler angles, and looking straight down is an ordinary direction. False unless q
+// is close to unit length.
 bool angles_from_quaternion(const float q_in[4], float angle_rad[AXES])
 {
     float squared = 0.0f;
@@ -38,17 +40,11 @@ bool angles_from_quaternion(const float q_in[4], float angle_rad[AXES])
     const float x = q_in[1] * scale;
     const float y = q_in[2] * scale;
     const float z = q_in[3] * scale;
-    float sine = 2.0f * (w * y - z * x);
+    float sine = 2.0f * (w * x + y * z);
     sine = sine > 1.0f ? 1.0f : sine < -1.0f ? -1.0f : sine;
-    angle_rad[PITCH_AXIS] = asinf(sine);
-    if (fabsf(sine) > 0.99999f) {
-        // Straight up or down roll and yaw turn about the same line. Call it all yaw.
-        angle_rad[ROLL_AXIS] = 0.0f;
-        angle_rad[YAW_AXIS] = atan2f(2.0f * (w * z - x * y), 1.0f - 2.0f * (x * x + z * z));
-    } else {
-        angle_rad[ROLL_AXIS] = atan2f(2.0f * (w * x + y * z), 1.0f - 2.0f * (x * x + y * y));
-        angle_rad[YAW_AXIS] = atan2f(2.0f * (w * z + x * y), 1.0f - 2.0f * (y * y + z * z));
-    }
+    angle_rad[ROLL_AXIS] = asinf(sine);
+    angle_rad[PITCH_AXIS] = atan2f(2.0f * (w * y - x * z), 1.0f - 2.0f * (x * x + y * y));
+    angle_rad[YAW_AXIS] = atan2f(2.0f * (w * z - x * y), 1.0f - 2.0f * (x * x + z * z));
     return true;
 }
 
@@ -62,6 +58,24 @@ bool expand_payload(const Mavlink_View &view, uint8_t *out, size_t size)
     const size_t copied = view.size < size ? view.size : size;
     memcpy(out, view.payload, copied);
     memset(out + copied, 0, size - copied);
+    return true;
+}
+
+bool attitude_from_euler(const uint8_t *payload, float q[4])
+{
+    float c[3], s[3];
+    for (uint8_t i = 0; i < 3; i++) {
+        const float angle = get_float(payload + 4 + 4 * i);
+        if (!(fabsf(angle) < 7.0f)) {
+            return false;
+        }
+        c[i] = cosf(angle / 2);
+        s[i] = sinf(angle / 2);
+    }
+    q[0] = c[0] * c[1] * c[2] + s[0] * s[1] * s[2];
+    q[1] = s[0] * c[1] * c[2] - c[0] * s[1] * s[2];
+    q[2] = c[0] * s[1] * c[2] + s[0] * c[1] * s[2];
+    q[3] = c[0] * c[1] * s[2] - s[0] * s[1] * c[2];
     return true;
 }
 
@@ -154,7 +168,7 @@ void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &conf
         put_float(out + 20 + 8 * i, config.angle_min_rad[i]);
         put_float(out + 24 + 8 * i, config.angle_max_rad[i]);
     }
-    put_u16(out + 44, config.capability_flags);
+    put_u16(out + 44, config.stabilised ? STABILISED_CAPABILITIES : config.capability_flags);
     put_text(out + 48, config.vendor_name, 32);
     put_text(out + 80, config.model_name, 32);
 }
@@ -169,15 +183,17 @@ void encode_attitude_status(uint8_t out[ATTITUDE_STATUS_SIZE], const Status &sta
     const float cy = cosf(status.angle_rad[YAW_AXIS] / 2);
     const float sy = sinf(status.angle_rad[YAW_AXIS] / 2);
     put_u32(out, time_ms);
-    put_float(out + 4, cr * cp * cy + sr * sp * sy);
-    put_float(out + 8, sr * cp * cy - cr * sp * sy);
-    put_float(out + 12, cr * sp * cy + sr * cp * sy);
-    put_float(out + 16, cr * cp * sy - sr * sp * cy);
+    put_float(out + 4, cy * cr * cp - sy * sr * sp);  // yaw, roll, pitch: the joints' order
+    put_float(out + 8, cy * sr * cp - sy * cr * sp);
+    put_float(out + 12, cy * cr * sp + sy * sr * cp);
+    put_float(out + 16, sy * cr * cp + cy * sr * sp);
     for (uint8_t i = 0; i < AXES; i++) {
         put_float(out + 20 + 4 * i, status.rate_rads[i]);
     }
     put_u32(out + 32, status.mavlink_failure_flags);
-    put_u16(out + 36, FLAG_YAW_IN_VEHICLE_FRAME);
+    const bool level = (status.earth_axes & (1U << PITCH_AXIS)) != 0;
+    put_u16(out + 36, static_cast<uint16_t>(FLAG_YAW_IN_VEHICLE_FRAME | (level ? FLAG_ROLL_LOCK | FLAG_PITCH_LOCK : 0) |
+                                            (level && status.motion_mode == 0 ? FLAG_YAW_LOCK : 0)));
     put_float(out + 40, NAN);  // yaw relative to north is unknown
     put_float(out + 44, NAN);
 }

@@ -9,13 +9,14 @@ using namespace Gimbal;
 // Synthetic. Travel follows include/apcam/target_a8.h. The 2000 us sample limit and
 // 1500 us interval are the timing section of sim/renode/platform.json.
 // Protection thresholds are those of boards/sim_a8, whose mechanism this one copies.
-#define DIAG_PROTECTION                                                                          \
-    {                                                                                            \
-        0.25f, radians_from_deg(3.0f), 0.5f,                                                     \
-            radians_from_deg(1.5f), radians_from_deg(0.5f), 500000,                              \
-            radians_from_deg(15.0f), 200000,                                                     \
-            radians_from_deg(6.0f), 100000,                                                      \
-            0.3f, radians_from_deg(1.0f), radians_from_deg(0.5f), 300000                         \
+#define DIAG_PROTECTION                                                                     \
+    {                                                                                         \
+        0.25f, radians_from_deg(1.0f), 0.5f,                                                  \
+            radians_from_deg(1.5f), radians_from_deg(0.5f), 300000,                           \
+            radians_from_deg(15.0f), 200000,                                                  \
+            radians_from_deg(6.0f), 100000,                                                   \
+            0.3f, radians_from_deg(1.0f), radians_from_deg(0.5f), 300000,                     \
+            0.35f, 5000, 150000, 0.4f, radians_from_deg(3.0f), 200000, 60000000, 0.38f, 174000000     \
     }
 
 #define DIAG_AXIS(min_deg, max_deg)                                                              \

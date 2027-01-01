@@ -14,6 +14,7 @@ make -f tools/dev.mk gimbal-mcu-test              # six baseline tests
 make -f tools/dev.mk gimbal-mcu-core-test         # controller rules, mutants, Cortex-M4F compile
 make -f tools/dev.mk gimbal-mcu-profiles-test     # profiles, linker maps, resource limits
 make -f tools/dev.mk gimbal-mcu-closed-loop-test  # A8 frames through controller and mechanics
+make -f tools/dev.mk gimbal-mcu-review-test       # past defects, model comparison, fuzzing
 ```
 
 The last three write `build/gimbal_mcu/<run_id>/<task>/report.json` with a log, maps and
@@ -44,11 +45,28 @@ and voltage profiles without these thresholds are rejected. Each fault inhibits 
 
 | Fault | Meaning |
 | --- | --- |
-| `OPPOSED` | The joint travels against the demand without slowing, e.g. a reversed motor |
-| `STALLED` | The error persists while the joint stays still |
-| `TRACKING` | The error stays large |
+| `OPPOSED` | Our own demand drives the joint the wrong way, e.g. a reversed motor |
 | `SENSOR_MISMATCH` | Measured speed contradicts the change in measured angle |
 | `OVERSPEED` | Measured speed is beyond the profile's limit |
+| `STALLED`, `TRACKING` | Something held the joint away from its target for a minute at reduced demand |
+| `OVERLOAD` | High demand for about three minutes, to protect the motor from heat |
+
+A joint that moves against its demand may also be pushed by wind or a hand. To tell the
+two apart, the monitor turns the demand around for a few milliseconds. A wrongly driven
+joint brakes and comes back, and the fault latches. A pushed joint speeds up, and normal
+control returns.
+
+While drives are enabled, no demand moves faster than the profile's speed limit. A mode
+change or an expired command therefore continues from the present setpoint, even if the
+joint lags behind it.
+
+Arming needs `Sample::calibrated_axes` for every fitted joint. Without it the controller
+waits in CHECKS and names the joints in `Output::uncalibrated_axes`.
+
+A joint that is held or kept far from its target is degraded, not faulted. It keeps trying
+at reduced demand, with its setpoint close to the joint, and goes back at normal speed once
+it is free. No new arm is needed. `Output::degraded_axes` and `degraded_reason` report it.
+Full demand remains available to brake a joint that moves faster than the speed limit.
 
 An optional start-up check limits demand after each arm until the joint follows a demand
 or holds its pose. Holding still is weak evidence, so the other checks stay on afterwards.
@@ -56,8 +74,8 @@ or holds its pose. Holding still is weak evidence, so the other checks stay on a
 Know the limits. The bounds in [test_protection.py](tests/test_protection.py) hold for the
 synthetic loads and gains, and count motion before inhibit only. A free joint coasts on.
 A reversed joint resting on its stop within the stall error trips only once it is asked to
-move further. Holding the camera away from its target for the stall time also trips, and
-so can a throw faster than the motor can brake.
+move further. A steady force above the degraded limit moves the joint to its stop. A throw
+beyond the overspeed limit still latches. A disconnected motor looks like a held joint.
 
 Not implemented yet: earth-frame control, which is refused, and the `pid_filtered` build.
 Target tick time is unverified.
@@ -90,14 +108,27 @@ request and its address, never arming, ownership or limits.
 ```sh
 make -f tools/dev.mk gimbal-mcu-protocol-test                      # about a minute
 FUZZ_ROUNDS=2000 gimbal_mcu/tests/run_protocol_tests.sh            # quick
+make -f tools/dev.mk gimbal-mcu-links-review-test                  # cases of the independent review
 ```
 
 Expected bytes come from `sitl/gimbal_sim.py`, pymavlink, the SIYI manual and one A8
 capture. Regenerate them with `tests/make_protocol_vectors.py`.
 
 - A request lives 500 ms for rates and 5 s for angles, then expires. Rates must be repeated.
-- SDK `08` uses the native preset numbers. Modes cannot be selected, and replies state the one in use.
-- MAVLink stays silent until an autopilot heartbeat gives the system ID, unless one is configured.
+- Control: any vehicle request, a stop included, takes it at once. The camera link (camera, web,
+  tracking) may take it only 5 s after the vehicle's last request, and never from a diagnostic session.
+  An autopilot that streams targets, even zero rates, keeps it. Polls and replies only keep the motors
+  powered. A camera stop cannot end a vehicle's move, because the camera program sends stops by itself.
+  `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.
+- SDK `08` uses the native preset numbers. Lock and follow can be selected once stabilised. Joint
+  control always answers FPV. Replies state the mode in use.
+- MAVLink stays silent for 3 s after the first autopilot heartbeat, to hear other vehicles. An autopilot
+  that addresses this gimbal wins over one that does not. Only that autopilot (component 1) may steer.
+  Where several vehicles are in radio range, configure the system ID.
+- SDK `01` gives the camera's own version, or zero until it is known. ArduPilot is not healthy before
+  that, nor with a camera build that has no version number.
+- Like stock, SDK `41` and `80` and `6B/1F` get no answer. SDK `25` is refused, as nothing is streamed.
+  Stock answers `6B/14` with 0. Its meaning is unknown, so it is left unanswered here.
 - Roll, pitch or yaw lock makes a request earth-frame, which the controller may refuse.
 - No serial request can enter the loader, which listens on USB only.
 - The heartbeat's `custom_mode` carries the controller's fault bits.

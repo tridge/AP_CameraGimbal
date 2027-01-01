@@ -76,9 +76,13 @@ class Rig:
             command += ["--settings", self.settings, "--journal", self.journal_path, "--control", self.control_path]
         if name == "camera":
             self.ready.unlink(missing_ok=True)
+        before = self.listening()
         with open(self.work / f"{name}.log", "a", encoding="utf-8") as log:
             self.processes[name] = subprocess.Popen([str(item) for item in command], env=self.env,
                                                     stdout=log, stderr=subprocess.STDOUT)
+        if name == "gimbal":
+            # The camera program gives up if nothing listens on the port yet.
+            wait_for(lambda: self.listening() > before, "gimbal simulator did not start")
         if name == "camera":
             wait_for(self.ready.exists, "camera-app did not become ready")
         if name == "web":
@@ -86,6 +90,10 @@ class Rig:
                 with contextlib.suppress(OSError):
                     return web_request(self.port, "/gimbal/status.json").status == 200
             wait_for(answers, "web server did not start")
+
+    def listening(self):
+        log = self.work / "gimbal.log"
+        return log.read_text(encoding="utf-8").count("listening on") if log.exists() else 0
 
     def stop(self, name):
         terminate(self.processes.pop(name, None))
@@ -170,6 +178,13 @@ def test_status(rig):
     assert (data["state"], data["mode"], data["control_owner"], data["health"], data["faults"]) == (
         "active", "hold", "none", "ok", []), data
     assert data["pose"]["freshness"] == "fresh" and abs(data["pose"]["pitch_deg"] + 20) < 0.3, data
+    assert (data["refusal"], data["yielding"], data["stop_reason"]) == ("none", False, "none"), data
+    # Every bit of the shared flags byte keeps its own meaning.
+    for refusal, name, yielding in ((14, "no_heading", False), (13, "no_attitude", True), (0, "none", True)):
+        rig.control(refusal=refusal, yielding=yielding)
+        wait_for(lambda: (rig.status()["refusal"], rig.status()["yielding"]) == (name, yielding), "flags not shown")
+        assert rig.status()["stop_reason"] == "none" and rig.status()["control_owner"] == "none"
+    rig.control(refusal=0, yielding=False)
     rig.control(state="fault", health=3, faults=(1 << 10) | (1 << 20), owner="diagnostic")
     data = wait_for(lambda: (s := rig.status())["state"] == "fault" and s, "fault not reported")
     assert data["faults"] == ["overspeed", "bit_20"] and data["health"] == "failed"

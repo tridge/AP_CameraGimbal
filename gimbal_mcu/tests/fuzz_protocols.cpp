@@ -114,7 +114,7 @@ static bool ref_motion(const uint8_t *p, size_t n, bool camera)
            ref_crcx25(p + 1, 9U + p[1], 99) == le16(p + 10 + p[1]);
 }
 
-static unsigned long collisions;
+static unsigned long collisions, late;
 
 // Checksums of 16 bits sometimes match by chance. Damage and probe bytes together then
 // form a longer frame that is valid by every rule, and no decoder could tell. Report
@@ -129,13 +129,33 @@ static bool ref_swallowed(const uint8_t *p, size_t damage, size_t n, bool camera
             const size_t header = v2 ? 10 : 6;
             uint8_t extra = 0;
             const uint8_t *f = p + at;
-            if (total && ((v2 && (f[2] & ~1)) ||
-                          !mavlink_crc_extra(v2 ? f[7] + 256U * f[8] + 65536U * f[9] : f[5], extra) ||
-                          ref_crcx25(f + 1, header - 1 + f[1], extra) != le16(f + header + f[1]))) {
+            if (total && v2 && (f[2] & ~1)) {
                 total = 0;
+            } else if (total) {
+                // A message this build does not know is valid with any value of its own byte.
+                const bool known = mavlink_crc_extra(v2 ? f[7] + 256U * f[8] + 65536U * f[9] : f[5], extra);
+                bool valid = false;
+                for (unsigned value = 0; value < 256 && !valid; value++) {
+                    valid = (!known || value == extra) &&
+                            ref_crcx25(f + 1, header - 1 + f[1], value) == le16(f + header + f[1]);
+                }
+                total = valid ? total : 0;
             }
         }
         if (at + total > damage) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A private motion frame numbered up to 1024 before one already seen is late and refused.
+static bool ref_late(const uint8_t *p, size_t damage, size_t n, unsigned sequence)
+{
+    for (size_t at = 0; at < damage; at++) {
+        const size_t total = ref_a8(p + at, n - at);
+        const unsigned ahead = total ? (le16(p + at + 5) - sequence) & 0xffff : 0;
+        if (ahead && ahead < 1024 && (p[at + 10] == 6 || p[at + 10] == 7 || p[at + 10] == 0x16)) {
             return true;
         }
     }
@@ -175,7 +195,7 @@ static const Sample external_samples[] = {
 // Random contents behind valid checksums reach the code after the parsers.
 static size_t forge(uint8_t *out, bool camera)
 {
-    static const uint8_t opcodes[] = {1, 2, 4, 5, 7, 8, 0x0a, 0x0c, 0x0d, 0x0e, 0x0f, 0x19, 0x22, 0x3e};
+    static const uint8_t opcodes[] = {1, 2, 4, 5, 7, 8, 0x0a, 0x0c, 0x0d, 0x0e, 0x0f, 0x19, 0x22, 0x25, 0x3e};
     uint8_t sdk[300];
     const size_t n = below(8) ? below(6) : below(240);
     const uint8_t head[] = {0x55, 0x66, static_cast<uint8_t>(below(4)), static_cast<uint8_t>(n), 0,
@@ -226,7 +246,7 @@ static size_t forge(uint8_t *out, bool camera)
         out[12 + length] = static_cast<uint8_t>(sum >> 8);
         return 13 + length;
     }
-    static const uint8_t commands[] = {6, 7, 0x0d, 0x15, 0x16, 0x16, 0x16, 0x17, 0x35, 0x35};
+    static const uint8_t commands[] = {6, 7, 0x0d, 0x15, 0x16, 0x16, 0x16, 0x17, 0x35, 0x35, 0x63};
     const uint8_t command = below(6) ? commands[below(sizeof(commands))] : static_cast<uint8_t>(rnd());
     const bool whole = command == 0x16 || command == 0x35;
     const size_t size = whole ? 10 + n : below(4);
@@ -472,6 +492,9 @@ static void fuzz_link(World &world, uint16_t serial)
         probe[26] = static_cast<uint8_t>(crc >> 8);
         size = 27;
     }
+    // Before it is sent: a damaged settings write may end inside it by a checksum collision.
+    const size_t damage = in.size;
+    in.add(probe, size);
     for (size_t i = 0; i < size; i++) {
         camera ? world.link.receive_camera(probe[i], world.now_us) : world.link.receive_external(probe[i], world.now_us);
     }
@@ -479,8 +502,6 @@ static void fuzz_link(World &world, uint16_t serial)
         world.tick(5000);
         world.pull(200);
     }
-    const size_t damage = in.size;
-    in.add(probe, size);
     bool delivered = false;
     while (world.link.take_command(world.now_us, command)) {
         check_command(command, in, camera, world.now_us);
@@ -489,8 +510,12 @@ static void fuzz_link(World &world, uint16_t serial)
                                   fabs(command.angle_rad[PITCH_AXIS] + 10 * M_PI / 180) < 1e-4);
     }
     if (!delivered) {
-        REQUIRE(ref_swallowed(in.data, damage, in.size, camera));
-        collisions++;
+        if (camera && ref_late(in.data, damage, in.size, serial)) {
+            late++;
+        } else {
+            REQUIRE(ref_swallowed(in.data, damage, in.size, camera));
+            collisions++;
+        }
     }
 
     // Let both lines run dry, then judge all that was sent.
@@ -506,6 +531,7 @@ static void fuzz_link(World &world, uint16_t serial)
     if (world.to_camera.size < sizeof(world.to_camera.data) - 200) check_camera_output(world.to_camera);
     if (world.to_external.size < sizeof(world.to_external.data) - 200) check_external_output(world.to_external);
     world.to_camera.size = world.to_external.size = 0;
+    world.now_us += 1000000;  // numbers of this round say nothing about the next
 }
 
 int main(int argc, char **argv)
@@ -530,7 +556,7 @@ int main(int argc, char **argv)
     }
     delete world;
     printf("PASS fuzz seed %lu: %lu rounds, %llu valid frames among the damage, %llu settings written, "
-           "%lu checksum collisions\n", seed_used, iterations, bytes, settings_written, collisions);
+           "%lu checksum collisions, %lu late\n", seed_used, iterations, bytes, settings_written, collisions, late);
     // Far more than chance allows would mean that valid frames are being lost.
     return collisions > 5 + iterations / 2000;
 }

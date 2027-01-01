@@ -6,16 +6,18 @@ namespace Gimbal {
 
 // Travel and speed follow include/apcam/target_a8.h. Everything else is invented.
 // The closed-loop test fails if travel or speed drifts from that header.
-// Invented protection thresholds, chosen for the gains below. A reversed motor must reach
-// 25% demand (1.8 degrees of error) and then travel 3 degrees. Holding the joint still
-// against 1.5 degrees of error for half a second counts as a stall.
+// Invented protection thresholds, chosen for the gains below. At 25% demand (1.8 degrees of
+// error) and 1 degree of travel against it, a probe decides who moves the joint.
+// Degraded demand, held time and sustained load follow the stock 2 V of 5 V, 60 s stall and
+// 174 s above 1.9 V.
 #define SIM_A8_PROTECTION                                                                     \
     {                                                                                         \
-        0.25f, radians_from_deg(3.0f), 0.5f,                                                  \
-            radians_from_deg(1.5f), radians_from_deg(0.5f), 500000,                           \
+        0.25f, radians_from_deg(1.0f), 0.5f,                                                  \
+            radians_from_deg(1.5f), radians_from_deg(0.5f), 300000,                           \
             radians_from_deg(15.0f), 200000,                                                  \
             radians_from_deg(6.0f), 100000,                                                   \
-            0.3f, radians_from_deg(1.0f), radians_from_deg(0.5f), 300000                      \
+            0.3f, radians_from_deg(1.0f), radians_from_deg(0.5f), 300000,                     \
+            0.35f, 5000, 150000, 0.4f, radians_from_deg(3.0f), 200000, 60000000, 0.38f, 174000000     \
     }
 
 #define SIM_A8_AXIS(min_deg, max_deg)                                                         \

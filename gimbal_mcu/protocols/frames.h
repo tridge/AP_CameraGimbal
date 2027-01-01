@@ -18,7 +18,7 @@ constexpr size_t SIYI_FRAME_MAX = A8_PAYLOAD_MAX;  // must fit one private frame
 constexpr size_t MAVLINK_FRAME_MAX = 12 + 255 + 13;
 
 struct Frame {
-    enum class Kind : uint8_t { A8, SIYI, MAVLINK };
+    enum class Kind : uint8_t { A8, SIYI, MAVLINK, UNKNOWN_MAVLINK };
     Kind kind;
     const uint8_t *data;  // the whole frame, valid only during the callback
     uint16_t size;

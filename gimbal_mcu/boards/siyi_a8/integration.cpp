@@ -178,6 +178,9 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
         sample.angle_rad[axis] = angle;
         if (last_time_us != 0 && dt_s > 0.0f) {
             sample.rate_rads[axis] = (angle - last_angle[axis]) / dt_s;
+            if (joints.joint[joint.encoder].valid) {
+                sample.calibrated_axes |= Gimbal::axis_bit(axis);
+            }
             if (frame.encoder_valid[joint.encoder] && joints.joint[joint.encoder].valid) {
                 sample.valid_axes |= Gimbal::axis_bit(axis);
             }

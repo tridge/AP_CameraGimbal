@@ -12,9 +12,10 @@ HOLD, ANGLE, RATE, RECENTER, KEEP_ALIVE = range(5)
 STATES = ("BOOT", "CHECKS", "READY", "ACTIVE", "FAULT", "UPDATE_PENDING")
 FAULTS = ("CONFIG", "TIME_REVERSED", "TIME_EARLY", "DEADLINE_MISSED", "SAMPLE_FUTURE", "SAMPLE_REVERSED",
           "SAMPLE_STALE", "AXIS_INVALID", "NON_FINITE", "OUT_OF_TRAVEL", "OVERSPEED", "DRIVE", "CONTROL",
-          "OPPOSED", "STALLED", "TRACKING", "SENSOR_MISMATCH")
+          "OPPOSED", "STALLED", "TRACKING", "SENSOR_MISMATCH", "OVERLOAD", "UNCALIBRATED")
+DEGRADED = ("NONE", "HELD", "TRACKING")
 RESULTS = ("NONE", "ACCEPTED", "NOT_ACTIVE", "BAD_SOURCE", "FUTURE", "EXPIRED", "REPLAYED", "BAD_LIFETIME",
-           "LEASE_HELD", "BAD_MODE", "BAD_FRAME", "BAD_AXES", "BAD_TARGET")
+           "LEASE_HELD", "BAD_MODE", "BAD_FRAME", "BAD_AXES", "BAD_TARGET", "NO_ATTITUDE", "NO_HEADING")
 STOPS = ("NONE", "DISARMED", "LEASE_EXPIRED", "FAULT", "UPDATE")
 VOLTAGE = 4  # Drive_Kind::VOLTAGE
 Vector = ct.c_float * 3
@@ -26,12 +27,13 @@ class Attitude(ct.Structure):
 
 class Sample(ct.Structure):
     _fields_ = [("time_us", ct.c_uint64), ("angle_rad", Vector), ("rate_rads", Vector), ("valid_axes", ct.c_uint8),
-                ("drive_fault_axes", ct.c_uint8), ("aircraft", Attitude)]
+                ("drive_fault_axes", ct.c_uint8), ("calibrated_axes", ct.c_uint8),
+                ("drive_fault_time_us", ct.c_uint64), ("aircraft", Attitude)]
 
 
 class Command(ct.Structure):
     _fields_ = [("receipt_us", ct.c_uint64), ("expiry_us", ct.c_uint64), ("angle_rad", Vector), ("rate_rads", Vector),
-                ("source", ct.c_uint8), ("mode", ct.c_uint8), ("frame", ct.c_uint8), ("axes", ct.c_uint8),
+                ("source", ct.c_uint8), ("mode", ct.c_uint8), ("earth_axes", ct.c_uint8), ("axes", ct.c_uint8),
                 ("takeover", ct.c_bool)]
 
 
@@ -44,7 +46,9 @@ class Output(ct.Structure):
     _fields_ = [("enabled_axes", ct.c_uint8), ("axis", AxisOutput * 3), ("state", ct.c_uint8),
                 ("fault_bits", ct.c_uint32), ("primary_fault", ct.c_uint8), ("fault_time_us", ct.c_uint64),
                 ("stop_reason", ct.c_uint8), ("command_result", ct.c_uint8), ("lease_source", ct.c_uint8),
-                ("saturated_axes", ct.c_uint8), ("setpoint_rad", Vector), ("setpoint_rads", Vector), ("unproven_axes", ct.c_uint8)]
+                ("saturated_axes", ct.c_uint8), ("setpoint_rad", Vector), ("setpoint_rads", Vector), ("unproven_axes", ct.c_uint8), ("degraded_axes", ct.c_uint8),
+                ("degraded_reason", ct.c_uint8 * 3), ("uncalibrated_axes", ct.c_uint8),
+                ("drive_fault_time_us", ct.c_uint64), ("probing", ct.c_bool)]
 
 
 library = ct.CDLL(str(LIBRARY))

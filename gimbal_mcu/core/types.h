@@ -21,15 +21,12 @@ enum class State : uint8_t { BOOT, CHECKS, READY, ACTIVE, FAULT, UPDATE_PENDING 
 enum class Source : uint8_t { NONE, CAMERA, VEHICLE, WEB, DIAGNOSTIC };
 
 enum class Mode : uint8_t {
-    HOLD,        // stop and hold the measured pose
+    HOLD,        // slow down within the limits and hold
     ANGLE,       // move to angle_rad
     RATE,        // move at rate_rads until expiry
     RECENTER,    // move to the profile's centre
     KEEP_ALIVE,  // extend the owner's lease, never its motion
 };
-
-// Joint coordinates only. Earth frame needs aircraft attitude, see Controller::step.
-enum class Frame : uint8_t { JOINT, EARTH };
 
 enum class Drive_Kind : uint8_t { NONE, TORQUE, ANGULAR_RATE, POSITION, VOLTAGE };
 
@@ -48,11 +45,13 @@ enum class Fault : uint8_t {
     OVERSPEED,
     DRIVE,            // actuator driver reported a failure
     CONTROL,          // control algorithm rejected its inputs
-    OPPOSED,          // joint runs away from the demand, e.g. a reversed motor
-    STALLED,          // joint does not move although its error persists
-    TRACKING,         // error stays large
+    OPPOSED,          // our own demand drives the joint the wrong way, e.g. a reversed motor
+    STALLED,          // held in place for Axis_Protection::held_max_us
+    TRACKING,         // kept far from its target for held_max_us
     SENSOR_MISMATCH,  // measured speed contradicts the change in measured angle
-    LAST = SENSOR_MISMATCH,
+    OVERLOAD,         // high demand for Axis_Protection::sustained_us
+    UNCALIBRATED,     // a joint lost its calibration after the checks had passed
+    LAST = UNCALIBRATED,
     NONE = 255,
 };
 
@@ -60,6 +59,13 @@ constexpr uint32_t fault_bit(Fault fault)
 {
     return fault == Fault::NONE ? 0U : uint32_t{1} << static_cast<uint8_t>(fault);
 }
+
+// Why an axis works with reduced demand. It recovers by itself, without a new arm.
+enum class Degraded : uint8_t {
+    NONE,
+    HELD,      // something holds the joint still, away from its setpoint
+    TRACKING,  // something keeps the joint far from its setpoint
+};
 
 enum class Stop_Reason : uint8_t { NONE, DISARMED, LEASE_EXPIRED, FAULT, UPDATE };
 
@@ -77,6 +83,8 @@ enum class Command_Result : uint8_t {
     BAD_FRAME,
     BAD_AXES,
     BAD_TARGET,
+    NO_ATTITUDE,  // earth target while the camera's attitude is unknown or not yet aligned
+    NO_HEADING,   // fixed heading wanted without a fresh vehicle heading
 };
 
 struct Attitude {
@@ -90,7 +98,9 @@ struct Sample {
     float angle_rad[AXIS_COUNT];
     float rate_rads[AXIS_COUNT];
     uint8_t valid_axes;
-    uint8_t drive_fault_axes;  // set from Actuator_Group or the drive's own status
+    uint8_t drive_fault_axes;  // from Actuator_Group::apply, any bit counts, fitted or not
+    uint8_t calibrated_axes;   // angles that use a valid stored calibration
+    uint64_t drive_fault_time_us;  // Actuator_Group::fault_time_us, 0 if unknown
     Attitude aircraft;
 };
 
@@ -101,7 +111,10 @@ struct Command {
     float rate_rads[AXIS_COUNT];
     Source source;
     Mode mode;
-    Frame frame;
+    // Axes whose target is fixed to the earth: roll and pitch to the horizon, yaw to north
+    // for an angle and to the present heading for a rate or hold. The others are joint
+    // targets, so yaw follows the vehicle. Needs Pointing, a bare Controller refuses them.
+    uint8_t earth_axes;
     uint8_t axes;   // unselected axes hold
     bool takeover;  // replace another source's active lease
 };
@@ -130,6 +143,19 @@ struct Output {
     float setpoint_rad[AXIS_COUNT];
     float setpoint_rads[AXIS_COUNT];
     uint8_t unproven_axes;  // still limited by the start-up check
+    uint8_t degraded_axes;  // enabled, but yielding to an outside force
+    Degraded degraded_reason[AXIS_COUNT];
+    uint8_t uncalibrated_axes;     // these keep the controller in CHECKS
+    uint64_t drive_fault_time_us;  // from the driver, or the tick that saw the failure
+    bool probing;           // a demand is briefly turned around to tell a push from a runaway
+};
+
+// What a stabiliser wants this tick, in the controller's joint signs. See Pointing.
+struct Pointing_Demand {
+    Command_Result frame_result;  // verdict on the frames of this tick's command
+    float voltage_v[AXIS_COUNT];
+    float error_rad[AXIS_COUNT];     // what is left to do, for the axis monitors
+    float setpoint_rad[AXIS_COUNT];  // joint angle being aimed at
 };
 
 // Counters stop at their maximum instead of wrapping.
@@ -139,5 +165,12 @@ struct Counters {
     uint32_t missed_deadlines;
     uint32_t saturated_ticks;
 };
+
+constexpr void count_up(uint32_t &counter)
+{
+    if (counter != UINT32_MAX) {
+        counter++;
+    }
+}
 
 }  // namespace Gimbal

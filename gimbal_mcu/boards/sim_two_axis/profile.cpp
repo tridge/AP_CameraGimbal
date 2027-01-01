@@ -11,7 +11,8 @@ namespace Gimbal {
             radians_from_deg(max_deg), 0.0f, radians_from_deg(3.0f),                \
             radians_from_deg(90.0f), 20.0f, 0.0f, 0.0f, 0.0f,                       \
             {0.0f, 0.0f, 0.0f, radians_from_deg(3.0f), radians_from_deg(0.5f),      \
-             500000, radians_from_deg(15.0f), 200000, 0.0f, 0, 0.0f, 0.0f, 0.0f, 0} \
+             500000, radians_from_deg(15.0f), 200000, 0.0f, 0, 0.0f, 0.0f, 0.0f, 0, \
+             0.0f, 0, 0, 0.0f, radians_from_deg(5.0f), 200000, 60000000, 0.0f, 0}      \
     }
 
 const Profile sim_two_axis_profile = {

@@ -5,6 +5,7 @@
 #include "model_motor.h"
 #include "protocol_check.h"
 #include "protocol_vectors.h"
+#include <initializer_list>
 
 namespace Protocol_Test {
 unsigned failures;
@@ -17,7 +18,7 @@ int main()
     Gimbal::Controller controller{};
     CHECK(controller.init(Gimbal::sim_a8_profile, Gimbal::sim_a8_gains) == Gimbal::Config_Error::NONE);
     Gimbal::Sample sample{};
-    sample.valid_axes = Gimbal::ALL_AXES;
+    sample.valid_axes = sample.calibrated_axes = Gimbal::ALL_AXES;
     Gimbal::Output output{};
     Config config;
     config.system_id = 1;
@@ -58,10 +59,10 @@ int main()
     CHECK(output.setpoint_rads[Gimbal::YAW] == 0.0f);  // both native stops lost
     CHECK(output.state == Gimbal::State::ACTIVE && output.fault_bits == 0);
 
-    // The camera owns the lease, so the vehicle is refused. Earth-frame targets too.
+    // The vehicle takes control from the camera at once. Earth-frame targets are refused.
     for (uint8_t byte : Vectors::sa_vehicle) link.receive_external(byte, now_us);
     tick();
-    CHECK(output.command_result == Gimbal::Command_Result::LEASE_HELD);
+    CHECK(output.command_result == Gimbal::Command_Result::ACCEPTED && output.lease_source == Gimbal::Source::VEHICLE);
     controller.disarm();
     tick();
     tick();
@@ -70,6 +71,26 @@ int main()
     for (uint8_t byte : Vectors::sa_lock) link.receive_external(byte, now_us);
     tick();
     CHECK(output.command_result == Gimbal::Command_Result::BAD_FRAME);
+
+    // The reason for a refusal stays in the status for a second, and ends with an accepted command.
+    const auto refusal = [&](Gimbal::Command_Result result, uint64_t later_us) {
+        Gimbal::Output said = output;
+        said.command_result = result;
+        return reporter.report(now_us + later_us, sample, nullptr, said, Mounting::UPRIGHT).refusal;
+    };
+    for (const Gimbal::Command_Result reason : {Gimbal::Command_Result::NO_ATTITUDE, Gimbal::Command_Result::NO_HEADING}) {
+        CHECK(refusal(reason, 0) == (reason == Gimbal::Command_Result::NO_ATTITUDE ? 13 : 14));
+        CHECK(refusal(Gimbal::Command_Result::NONE, 999999) != 0);
+        CHECK(refusal(Gimbal::Command_Result::NONE, 1000000) == 0);
+        CHECK(refusal(reason, 0) != 0 && refusal(Gimbal::Command_Result::ACCEPTED, 1000) == 0);
+    }
+    // An axis that gives way is reported, with its reason, without a fault.
+    Gimbal::Output soft = output;
+    soft.degraded_axes = 5;
+    soft.degraded_reason[Gimbal::ROLL] = Gimbal::Degraded::HELD;
+    soft.degraded_reason[Gimbal::YAW] = Gimbal::Degraded::TRACKING;
+    const Status yielding = reporter.report(now_us, sample, nullptr, soft, Mounting::UPRIGHT);
+    CHECK(yielding.health == 2 && yielding.degraded_axes == (1 | 32) && yielding.fault_bits == 0);
     for (uint8_t byte : Vectors::sa_vehicle) link.receive_external(byte, now_us);
     tick();
     CHECK(output.command_result == Gimbal::Command_Result::ACCEPTED);
@@ -90,13 +111,15 @@ int main()
         case Gimbal::Fault::OVERSPEED:
         case Gimbal::Fault::OPPOSED:
         case Gimbal::Fault::STALLED:
-        case Gimbal::Fault::TRACKING: flag = 32; break;
+        case Gimbal::Fault::TRACKING:
+        case Gimbal::Fault::OVERLOAD: flag = 32; break;
         case Gimbal::Fault::SAMPLE_FUTURE:
         case Gimbal::Fault::SAMPLE_REVERSED:
         case Gimbal::Fault::SAMPLE_STALE:
         case Gimbal::Fault::AXIS_INVALID:
         case Gimbal::Fault::NON_FINITE:
-        case Gimbal::Fault::SENSOR_MISMATCH: flag = 8; break;
+        case Gimbal::Fault::SENSOR_MISMATCH:
+        case Gimbal::Fault::UNCALIBRATED: flag = 8; break;
         default: break;
         }
         uint8_t attitude[ATTITUDE_STATUS_SIZE];
@@ -105,6 +128,22 @@ int main()
         encode_heartbeat(heartbeat, status);
         CHECK(get_u32(attitude + 32) == flag);
         CHECK(get_u32(heartbeat) == output.fault_bits && heartbeat[7] == 5);
+    }
+    {
+        Gimbal::Sample moving{};
+        moving.valid_axes = Gimbal::ALL_AXES;
+        for (uint8_t i = 0; i < 3; i++) {
+            moving.angle_rad[i] = 0.1f * static_cast<float>(i + 1);
+            moving.rate_rads[i] = -0.3f * static_cast<float>(i + 1);
+        }
+        Gimbal::Output idle{};
+        idle.stop_reason = Gimbal::Stop_Reason::LEASE_EXPIRED;
+        Reporter fresh;
+        const Status status = fresh.report(1, moving, nullptr, idle, Mounting::UPRIGHT);
+        for (uint8_t i = 0; i < 3; i++) {
+            CHECK(status.angle_rad[i] == moving.angle_rad[i] && status.rate_rads[i] == moving.rate_rads[i]);
+        }
+        CHECK(status.stop_reason == 2);
     }
     printf("%s adapter: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;

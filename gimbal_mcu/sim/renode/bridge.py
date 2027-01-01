@@ -11,7 +11,7 @@ from System.Text import Encoding
 from Antmicro.Renode.Peripherals.Bus import Access, SysbusAccessWidth
 
 REQUEST, RESPONSE = 0x60000000, 0x60001000
-BODY = 116  # bytes before the response commit word
+BODY = 132  # bytes before the response commit word
 machine = monitor.Machine
 bus = machine.SystemBus
 commits = []

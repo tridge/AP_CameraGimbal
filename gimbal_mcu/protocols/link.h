@@ -27,10 +27,15 @@ public:
     // request of each source is kept, and never beyond its expiry.
     bool take_command(uint64_t now_us, Motion_Command &command);
 
+    // True once for each 6B/63. The caller must then disarm the controller before the next
+    // update(), which answers when the state has left ACTIVE.
+    bool take_disarm();
+
     // Bytes the port may transmit now.
     size_t pull_camera(uint8_t *out, size_t capacity, uint64_t now_us);
     size_t pull_external(uint8_t *out, size_t capacity, uint64_t now_us);
 
+    const Vehicle_Attitude &attitude() const { return attitude_; }
     const Link_Counters &counters() const { return counters_; }
     const Scanner_Counters &camera_rx() const { return camera_scanner_.counters(); }
     const Scanner_Counters &external_rx() const { return external_scanner_.counters(); }
@@ -55,6 +60,10 @@ private:
     void siyi_request(const uint8_t *data, size_t size, Link_Source source, uint64_t now_us);
     void delegate(const uint8_t *data, size_t size, uint64_t now_us);
     void mavlink_frame(const Frame &frame);
+    void mavlink_attitude(const Mavlink_View &view, uint64_t now_us);
+    enum class Attitude_Source : uint8_t { CAMERA, VEHICLE, DEDICATED };  // rising preference
+    void vehicle_attitude(Attitude_Source source, const float q[4], uint64_t now_us);
+    void add_horizon(Motion_Command &command) const;
     void mavlink_command(const Mavlink_View &view, uint64_t now_us);
     Mav_Result run_command(uint16_t command, const uint8_t *payload, uint64_t now_us);
 
@@ -62,6 +71,16 @@ private:
     bool preset_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us);
     void submit(const Motion_Command &command);
     void alive(Link_Source source, uint64_t now_us);
+    bool control_free(uint64_t now_us) const;
+    bool older_motion(uint16_t sequence, bool stop, uint64_t now_us);
+    uint8_t motion_mode() const;
+    void select_mode(uint8_t mode, uint64_t now_us);
+    void autopilot_heartbeat(uint8_t system, uint64_t now_us);
+    void directly_addressed(const Mavlink_View &view, uint8_t target_system, uint8_t target_component, uint64_t now_us);
+    void adopt_heard(uint64_t now_us);
+    bool autopilot_heard(uint8_t system) const;
+    void disarm_request(const uint8_t *payload, size_t size, uint64_t now_us);
+    void answer_disarm(uint64_t now_us);
     Motion_Command make_command(Motion motion, Link_Source source, uint64_t now_us) const;
     static bool repeated(Recent &recent, uint32_t key, uint64_t now_us);
 
@@ -89,18 +108,35 @@ private:
     Tx_Queue<1024, 2048, 256> external_tx_;
     Motion_Command pending_[LINK_SOURCE_COUNT]{};
     bool has_pending_[LINK_SOURCE_COUNT]{};
+    Vehicle_Attitude attitude_{};
+    Attitude_Source attitude_source_{Attitude_Source::CAMERA};
+    bool yaw_lock_{};  // SIYI motion mode, follow until told otherwise
     uint64_t alive_us_[LINK_SOURCE_COUNT]{};
     Recent recent_motion_{};
     Recent recent_delegated_{};
     Link_Counters counters_{};
     uint8_t write_reply_[APCAM_GMCU_WRITE_REPLY_SIZE]{};
     bool has_write_reply_{};
+    bool disarm_wanted_{};
+    bool disarm_unanswered_{};
+    uint32_t disarm_request_{};
+    uint8_t camera_version_[4]{};  // patch, minor, major, model as the camera last said
+    uint64_t vehicle_request_us_{};
+    bool has_vehicle_request_{};
+    uint64_t last_motion_us_{};
+    uint16_t last_motion_sequence_{};
+    bool has_last_motion_{};
     uint64_t link_status_us_{};
     bool link_status_started_{};
     uint64_t pose_sent_us_{};
     uint64_t heartbeat_us_{};
     uint64_t status_sent_us_{};
-    uint64_t autopilot_us_{};
+    uint64_t autopilot_us_{};    // last heartbeat of the vehicle
+    uint64_t addressed_us_{};    // last time the vehicle addressed this gimbal
+    uint64_t first_heard_us_{};  // first autopilot heartbeat while no vehicle is known
+    uint8_t heard_[4]{};         // autopilots heard, newest first
+    bool addressed_{};
+    uint8_t vehicle_id_;         // whose requests count. system_id_ is our own, normally the same
     uint32_t pose_interval_us_{100000};  // stock streams at 10 Hz before any request
     uint32_t status_interval_us_{100000};
     uint16_t private_sequence_{1};

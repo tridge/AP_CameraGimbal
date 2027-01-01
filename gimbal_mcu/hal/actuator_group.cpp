@@ -5,11 +5,19 @@ namespace Gimbal {
 bool Actuator_Group::init(const Actuator (&drives)[AXIS_COUNT])
 {
     *this = Actuator_Group{};
+    bool usable = true;
     for (const Actuator &drive : drives) {
-        if (drive.ops && !(drive.ops->describe && drive.ops->inhibit && drive.ops->enable &&
-                           drive.ops->apply && drive.ops->fault)) {
-            return false;
+        if (!drive.ops) {
+            continue;
         }
+        if (drive.ops->inhibit) {
+            usable = drive.ops->inhibit(drive.context) == Status::OK && usable;
+        }
+        usable = usable && drive.ops->describe && drive.ops->inhibit && drive.ops->enable &&
+                 drive.ops->apply && drive.ops->fault;
+    }
+    if (!usable) {
+        return false;  // nothing is fitted, so apply() cannot enable a drive
     }
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         drives_[i] = drives[i];
@@ -17,7 +25,7 @@ bool Actuator_Group::init(const Actuator (&drives)[AXIS_COUNT])
             fitted_axes_ |= axis_bit(i);
         }
     }
-    return inhibit_all() == 0;
+    return true;
 }
 
 bool Actuator_Group::accepts(uint8_t axis, const Axis_Output &demand) const
@@ -56,11 +64,15 @@ uint8_t Actuator_Group::inhibit_all()
 uint8_t Actuator_Group::apply(const Output &output)
 {
     uint8_t failed = 0;
+    fault_time_us_ = 0;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const uint8_t bit = axis_bit(i);
         uint64_t fault_us = 0;
         if ((fitted_axes_ & bit) && drives_[i].ops->fault(drives_[i].context, fault_us) != Status::OK) {
             failed |= bit;
+            if (fault_us && (!fault_time_us_ || fault_us < fault_time_us_)) {
+                fault_time_us_ = fault_us;
+            }
         }
         if ((output.enabled_axes & bit) && !accepts(i, output.axis[i])) {
             failed |= bit;

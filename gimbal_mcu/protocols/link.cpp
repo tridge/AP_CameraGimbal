@@ -35,6 +35,12 @@ constexpr uint8_t SDK_POSE = 0x0D;
 constexpr uint8_t SDK_ANGLE = 0x0E;
 constexpr uint8_t SDK_MODE = 0x19;
 
+constexpr uint8_t SDK_STREAM = 0x25;
+constexpr uint8_t SDK_VEHICLE_ATTITUDE = 0x22;
+constexpr uint8_t AUTOPILOT_COMPONENT = 1;
+constexpr int REORDER_FRAMES = 1024;  // more than the camera link carries in REPEAT_WINDOW_US
+constexpr uint64_t ATTITUDE_SWITCH_US = 250000;
+
 constexpr uint8_t SDK_IS_REPLY = 0x02;
 
 constexpr uint32_t REPEAT_WINDOW_US = 1000000;
@@ -91,6 +97,15 @@ bool stop_rates(const uint8_t *payload, size_t size)
     return size == 2 && payload[0] == 0 && payload[1] == 0;
 }
 
+constexpr uint8_t MODE_UNCHANGED = 255;
+
+bool private_stop(uint8_t command, const uint8_t *payload, size_t size)
+{
+    return (command == A8_RATE && stop_rates(payload, size)) ||
+           (command == A8_TUNNEL && size >= SIYI_OVERHEAD && payload[7] == SDK_RATE &&
+            stop_rates(payload + SIYI_HEADER_SIZE, size - SIYI_OVERHEAD));
+}
+
 // Whether a private frame asks for motion other than a stop. The tunnelled packet has
 // not been validated yet.
 bool private_motion(uint8_t command, const uint8_t *payload, size_t size)
@@ -113,6 +128,7 @@ Link::Link(const Config &config, Settings_Port *settings)
       camera_stream_(config.reassembly_us),
       camera_tx_(config.camera_bytes_per_s, config.tx_max_age_us),
       external_tx_(config.external_bytes_per_s, config.tx_max_age_us),
+      vehicle_id_(config.system_id),
       system_id_(config.system_id)
 {
 }
@@ -149,6 +165,8 @@ void Link::update(uint64_t now_us, const Status &status)
         link_status_us_ = now_us;
         send_status(now_us);
     }
+    answer_disarm(now_us);
+    adopt_heard(now_us);
     uint8_t pose[6];
     if (pose_interval_us_ && since(now_us, pose_sent_us_) >= pose_interval_us_ && pose_fresh(now_us) &&
         private_pose(status_, pose)) {
@@ -196,6 +214,13 @@ bool Link::take_command(uint64_t now_us, Motion_Command &command)
     }
 }
 
+bool Link::take_disarm()
+{
+    const bool wanted = disarm_wanted_;
+    disarm_wanted_ = false;
+    return wanted;
+}
+
 // ---- Private camera link ----
 
 void Link::camera_frame(const Frame &frame)
@@ -226,7 +251,10 @@ void Link::camera_frame(const Frame &frame)
     // A second delivery of the same motion frame must not restart it. Stops always pass.
     const uint32_t key = (static_cast<uint32_t>(get_u16(frame.data + 5)) << 16) |
                          get_u16(frame.data + frame.size - 2);
-    if (private_motion(command, payload, size) && repeated(recent_motion_, key, now_us)) {
+    const bool moves = private_motion(command, payload, size);
+    const bool stop = private_stop(command, payload, size);
+    if ((moves && repeated(recent_motion_, key, now_us)) ||
+        ((moves || stop) && older_motion(get_u16(frame.data + 5), stop, now_us))) {
         count(counters_.duplicates);
         return;
     }
@@ -244,14 +272,16 @@ void Link::camera_frame(const Frame &frame)
             return;
         }
         pose_interval_us_ = payload[0] ? 1000000U / payload[0] : 0;
+        if (flags == FLAG_REQUEST) {
+            send_private(Priority::REPLY, FLAG_REPLY, A8_TELEMETRY, payload, 1, now_us);
+        }
         return;
     case A8_MODE:
-        // Modes are not selectable. The reply always states the one in use.
         if (size > 1) {
             count(counters_.malformed);
             return;
         }
-        send_private(Priority::REPLY, FLAG_REPLY, A8_MODE, &status_.motion_mode, 1, now_us);
+        select_mode(size ? payload[0] : MODE_UNCHANGED, now_us);  // the answer is the mode in use
         return;
     case A8_MOUNTING: {
         if (size != 0) {
@@ -281,6 +311,13 @@ void Link::camera_frame(const Frame &frame)
             write_setting(payload, size, now_us);
         }
         return;
+    case APCAM_GMCU_DISARM:
+        if (flags != FLAG_REQUEST) {
+            count(counters_.malformed);
+        } else {
+            disarm_request(payload, size, now_us);
+        }
+        return;
     case A8_STARTUP_14:  // meaning unknown, and the camera does not wait for a reply
     default:
         count(counters_.unsupported);
@@ -299,6 +336,11 @@ void Link::send_status(uint64_t now_us)
     out[3] = status_.owner;
     out[4] = status_.health;
     out[5] = settings_ ? settings_->count() : 0;
+    out[6] = status_.stop_reason;
+    out[7] = static_cast<uint8_t>((control_free(now_us) ? APCAM_GMCU_CONTROL_FREE : 0) | APCAM_GMCU_HAS_DISARM |
+                                  (settings_ && settings_->failed() ? APCAM_GMCU_UNSAVED : 0) |
+                                  (status_.degraded_axes ? APCAM_GMCU_REDUCED : 0) |
+                                  ((status_.refusal & APCAM_GMCU_REFUSAL_MASK) << APCAM_GMCU_REFUSAL_SHIFT));
     put_u32(out + 8, status_.fault_bits);
     put_u32(out + 12, config_.boot_id);
     put_u32(out + 16, static_cast<uint32_t>(now_us / 1000));
@@ -353,8 +395,9 @@ void Link::write_setting(const uint8_t *payload, size_t size, uint64_t now_us)
         count(counters_.malformed);
         return;
     }
-    if (has_write_reply_ && memcmp(write_reply_, payload, 4) == 0) {
-        count(counters_.duplicates);  // the last request again: only its reply is repeated
+    // Number, name and value. The value last stored ends the reply.
+    if (has_write_reply_ && memcmp(write_reply_, payload, 20) == 0 && memcmp(write_reply_ + 21, payload + 20, 4) == 0) {
+        count(counters_.duplicates);  // already stored: only the reply is repeated
     } else {
         apcam_gmcu_param param{};
         apcam_gmcu_result result = APCAM_GMCU_UNKNOWN;
@@ -365,14 +408,56 @@ void Link::write_setting(const uint8_t *payload, size_t size, uint64_t now_us)
         memcpy(write_reply_, payload, 20);
         write_reply_[20] = result;
         put_float(write_reply_ + 21, param.value);
-        has_write_reply_ = true;
+        has_write_reply_ = result == APCAM_GMCU_STORED;
     }
     send_private(Priority::REPLY, FLAG_REPLY, APCAM_GMCU_PARAM_WRITE, write_reply_, sizeof(write_reply_), now_us);
+}
+
+void Link::disarm_request(const uint8_t *payload, size_t size, uint64_t now_us)
+{
+    if (size != APCAM_GMCU_DISARM_SIZE) {
+        count(counters_.malformed);
+        return;
+    }
+    if (get_u32(payload + 4) != config_.boot_id) {
+        uint8_t out[APCAM_GMCU_DISARM_REPLY_SIZE];
+        memcpy(out, payload, 4);
+        put_u32(out + 4, config_.boot_id);
+        out[8] = 1;
+        send_private(Priority::REPLY, FLAG_REPLY, APCAM_GMCU_DISARM, out, sizeof(out), now_us);
+        return;
+    }
+    disarm_request_ = get_u32(payload);
+    disarm_wanted_ = disarm_unanswered_ = true;
+    for (bool &pending : has_pending_) {
+        pending = false;
+    }
+}
+
+void Link::answer_disarm(uint64_t now_us)
+{
+    if (!disarm_unanswered_ || disarm_wanted_ || status_.state == APCAM_GMCU_ACTIVE) {
+        return;
+    }
+    disarm_unanswered_ = false;
+    uint8_t out[APCAM_GMCU_DISARM_REPLY_SIZE]{};
+    put_u32(out, disarm_request_);
+    put_u32(out + 4, config_.boot_id);
+    send_private(Priority::REPLY, FLAG_REPLY, APCAM_GMCU_DISARM, out, sizeof(out), now_us);
 }
 
 // Whole packets from the camera, on their way to the external connector.
 void Link::camera_stream_frame(const Frame &frame)
 {
+    if (frame.kind == Frame::Kind::SIYI && frame.data[7] == SDK_VERSION) {
+        // Only the camera knows its version. SDK_VERSION below makes the whole reply.
+        if ((frame.data[2] & SDK_IS_REPLY) && frame.size >= SIYI_OVERHEAD + sizeof(camera_version_)) {
+            memcpy(camera_version_, frame.data + SIYI_HEADER_SIZE, sizeof(camera_version_));
+        } else {
+            count(counters_.malformed);
+        }
+        return;
+    }
     // Neither requests nor a second gimbal identity may leave through this path.
     const bool allowed = frame.kind == Frame::Kind::SIYI
                              ? (frame.data[2] & SDK_IS_REPLY) != 0
@@ -411,8 +496,9 @@ void Link::send_private(Priority priority, uint8_t flags, uint8_t command, const
 void Link::external_frame(const Frame &frame)
 {
     if (frame.kind == Frame::Kind::SIYI) {
-        alive(Link_Source::VEHICLE, frame.receipt_us);
         siyi_request(frame.data, frame.size, Link_Source::VEHICLE, frame.receipt_us);
+    } else if (frame.kind == Frame::Kind::UNKNOWN_MAVLINK) {
+        count(counters_.unsupported);
     } else {
         mavlink_frame(frame);
     }
@@ -424,6 +510,7 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
         count(counters_.malformed);
         return;
     }
+    alive(source, now_us);  // a reply, perhaps our own echoed, does not get here
     const uint16_t sequence = get_u16(data + 5);
     const uint8_t opcode = data[7];
     const uint8_t *payload = data + SIYI_HEADER_SIZE;
@@ -449,6 +536,7 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
             count(counters_.malformed);
             return;
         }
+        add_horizon(command);
         submit(command);
         uint8_t pose[12];
         if (pose_fresh(now_us) && sdk_pose(status_, pose)) {
@@ -470,11 +558,29 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
             count(counters_.malformed);
             return;
         }
-        reply_siyi(source, sequence, SDK_MODE, &status_.motion_mode, 1, now_us);
+        {
+            const uint8_t mode = motion_mode();
+            reply_siyi(source, sequence, SDK_MODE, &mode, 1, now_us);
+        }
+        return;
+    case SDK_STREAM:
+        // Nothing is streamed here: only switching a stream off succeeds.
+        if (length == 2) {
+            const uint8_t done = payload[1] == 0;
+            reply_siyi(source, sequence, opcode, &done, 1, now_us);
+        } else {
+            count(counters_.malformed);
+        }
         return;
     case SDK_VERSION:
-        if (length == 0 && config_.firmware_version) {
-            uint8_t versions[12]{};  // camera, gimbal, zoom
+        if (length == 0) {
+            // As in the stock reply, the camera part is zero until the camera has given it.
+            // ArduPilot then asks again each second.
+            if (source == Link_Source::VEHICLE) {
+                delegate(data, size, now_us);
+            }
+            uint8_t versions[8]{};  // camera, gimbal
+            memcpy(versions, camera_version_, sizeof(camera_version_));
             put_u32(versions + 4, config_.firmware_version);
             reply_siyi(source, sequence, opcode, versions, sizeof(versions), now_us);
         } else {
@@ -494,10 +600,25 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
         return;
     case SDK_FUNCTION:
         if (length == 1 && payload[0] >= 3 && payload[0] <= 5) {
-            reply_siyi(source, sequence, SDK_MODE, &status_.motion_mode, 1, now_us);
+            // 3 locks the heading and 4 follows the vehicle from the next rate or stop on.
+            // 5 is FPV, which a stabilised gimbal does not offer: the reply shows that.
+            // The camera hears of it first: it answers 0A, which ArduPilot asks for next.
+            select_mode(static_cast<uint8_t>(payload[0] - 3), now_us);
+            const uint8_t mode = motion_mode();
+            reply_siyi(source, sequence, SDK_MODE, &mode, 1, now_us);
             return;
         }
         break;
+    case SDK_VEHICLE_ATTITUDE: {
+        float q[4];
+        if (length == EULER_ATTITUDE_SIZE && attitude_from_euler(payload, q)) {
+            vehicle_attitude(source == Link_Source::VEHICLE ? Attitude_Source::VEHICLE : Attitude_Source::CAMERA, q, now_us);
+            if (source != Link_Source::VEHICLE || !camera_opcode(opcode)) {
+                return;
+            }
+        }
+        break;
+    }
     default:
         break;
     }
@@ -545,15 +666,15 @@ void Link::mavlink_frame(const Frame &frame)
         count(counters_.misaddressed);  // our own traffic, echoed
         return;
     }
-    alive(Link_Source::VEHICLE, now_us);
+    if (vehicle_id_ && view.system == vehicle_id_ && view.component == AUTOPILOT_COMPONENT) {
+        alive(Link_Source::VEHICLE, now_us);
+    }
 
     if (view.message_id == Mavlink_Id::HEARTBEAT && config_.system_id == 0 && view.component == 1) {
         uint8_t payload[HEARTBEAT_SIZE];
         const bool autopilot = expand_payload(view, payload, sizeof(payload)) && payload[4] != 6 && payload[5] != 8;
-        if (autopilot && view.system &&
-            (system_id_ == 0 || view.system == system_id_ || since(now_us, autopilot_us_) > AUTOPILOT_LOST_US)) {
-            system_id_ = view.system;
-            autopilot_us_ = now_us;
+        if (autopilot && view.system) {
+            autopilot_heartbeat(view.system, now_us);
         }
     }
 
@@ -562,29 +683,151 @@ void Link::mavlink_frame(const Frame &frame)
         for_gimbal_only = true;
         uint8_t payload[SET_ATTITUDE_SIZE];
         Motion_Command command = make_command(Motion::ANGLE, Link_Source::VEHICLE, now_us);
-        if (!expand_payload(view, payload, sizeof(payload))) {
+        const bool whole = expand_payload(view, payload, sizeof(payload));
+        if (whole) {
+            directly_addressed(view, payload[30], payload[31], now_us);
+        }
+        if (!whole) {
             count(counters_.malformed);
+        } else if (view.system != vehicle_id_ || view.component != AUTOPILOT_COMPONENT) {
+            count(counters_.misaddressed);  // only the vehicle's own gimbal manager may steer
         } else if (system_id_ == 0 || (payload[30] && payload[30] != system_id_) ||
                    (payload[31] && payload[31] != config_.component_id)) {
             count(counters_.misaddressed);
         } else if (!decode_set_attitude(payload, command)) {
             count(counters_.malformed);
         } else {
+            add_horizon(command);
             if (command.motion == Motion::RATE) {
                 command.expiry_us = now_us + config_.rate_lifetime_us;
             }
             submit(command);
         }
+    } else if (view.message_id == Mavlink_Id::ATTITUDE || view.message_id == Mavlink_Id::AUTOPILOT_STATE_FOR_GIMBAL_DEVICE) {
+        mavlink_attitude(view, now_us);
     } else if (view.message_id == Mavlink_Id::COMMAND_LONG || view.message_id == Mavlink_Id::COMMAND_INT) {
         uint8_t payload[35];
         const size_t size = view.message_id == Mavlink_Id::COMMAND_LONG ? 33 : 35;
-        for_gimbal_only = expand_payload(view, payload, size) && system_id_ && payload[30] == system_id_ &&
+        const bool whole = expand_payload(view, payload, size);
+        if (whole) {
+            directly_addressed(view, payload[30], payload[31], now_us);
+        }
+        for_gimbal_only = whole && system_id_ && payload[30] == system_id_ &&
                           payload[31] == config_.component_id;
         mavlink_command(view, now_us);
     }
     if (!for_gimbal_only) {
         count(counters_.forwarded);
         send_private(Priority::FORWARD, FLAG_REQUEST, A8_EXTERNAL, frame.data, frame.size, now_us);
+    }
+}
+
+// Which vehicle this gimbal belongs to, when no system ID is configured. Heartbeats of other
+// vehicles may be forwarded here, and one of them may come first. So:
+// 1. the newest autopilot heard is taken only after listening for listen_us,
+// 2. an autopilot that addresses this gimbal by component replaces one that never has,
+// 3. otherwise the vehicle changes only after 5 s without its heartbeat.
+// With several vehicles in radio range a configured system ID is the certain answer.
+void Link::autopilot_heartbeat(uint8_t system, uint64_t now_us)
+{
+    if (!autopilot_heard(system)) {
+        memmove(heard_ + 1, heard_, sizeof(heard_) - 1);
+        if (heard_[1] == 0) {
+            first_heard_us_ = now_us;
+        }
+        heard_[0] = system;
+    }
+    if (vehicle_id_ && system != vehicle_id_ && since(now_us, autopilot_us_) > AUTOPILOT_LOST_US) {
+        vehicle_id_ = system_id_ = system;
+        addressed_ = false;
+    }
+    if (system == vehicle_id_) {
+        autopilot_us_ = now_us;
+    }
+    adopt_heard(now_us);
+}
+
+void Link::adopt_heard(uint64_t now_us)
+{
+    if (vehicle_id_ == 0 && heard_[0] && since(now_us, first_heard_us_) >= config_.listen_us) {
+        vehicle_id_ = system_id_ = heard_[0];
+        autopilot_us_ = now_us;
+    }
+}
+
+bool Link::autopilot_heard(uint8_t system) const
+{
+    for (const uint8_t heard : heard_) {
+        if (system && heard == system) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Link::directly_addressed(const Mavlink_View &view, uint8_t target_system, uint8_t target_component, uint64_t now_us)
+{
+    if (config_.system_id || view.component != AUTOPILOT_COMPONENT || target_component != config_.component_id ||
+        !autopilot_heard(view.system) || (target_system != view.system && target_system != system_id_) ||
+        (view.system != vehicle_id_ && addressed_ && since(now_us, addressed_us_) <= AUTOPILOT_LOST_US)) {
+        return;
+    }
+    if (view.system != vehicle_id_) {
+        vehicle_id_ = view.system;
+        autopilot_us_ = now_us;
+    }
+    system_id_ = target_system;  // the address it already uses for this gimbal
+    addressed_ = true;
+    addressed_us_ = now_us;
+}
+
+// The dedicated message wins over ATTITUDE, which may be on the link as well.
+void Link::mavlink_attitude(const Mavlink_View &view, uint64_t now_us)
+{
+    uint8_t payload[AUTOPILOT_STATE_SIZE];
+    float q[4];
+    if (vehicle_id_ == 0 || view.system != vehicle_id_ || view.component != AUTOPILOT_COMPONENT) {
+        return;
+    }
+    if (view.message_id == Mavlink_Id::ATTITUDE) {
+        if (expand_payload(view, payload, EULER_ATTITUDE_SIZE) && attitude_from_euler(payload, q)) {
+            vehicle_attitude(Attitude_Source::VEHICLE, q, now_us);
+        }
+        return;
+    }
+    // Byte 51 and 52 address the gimbal, zero meaning everyone.
+    if (expand_payload(view, payload, sizeof(payload)) && (!payload[51] || payload[51] == system_id_) &&
+        (!payload[52] || payload[52] == config_.component_id)) {
+        for (uint8_t i = 0; i < 4; i++) {
+            q[i] = get_float(payload + 8 + 4 * i);
+        }
+        vehicle_attitude(Attitude_Source::DEDICATED, q, now_us);
+    }
+}
+
+// One source at a time: a better one takes over at once, a lesser one after a silence.
+void Link::vehicle_attitude(Attitude_Source source, const float q[4], uint64_t now_us)
+{
+    float squared = 0.0f;
+    for (uint8_t i = 0; i < 4; i++) {
+        squared += q[i] * q[i];
+    }
+    if (!(squared > 0.98f && squared < 1.02f) ||
+        (attitude_.valid && source < attitude_source_ && since(now_us, attitude_.receipt_us) <= ATTITUDE_SWITCH_US)) {
+        return;
+    }
+    attitude_source_ = source;
+    attitude_.receipt_us = now_us;
+    attitude_.valid = true;
+    memcpy(attitude_.quaternion_wxyz, q, sizeof(attitude_.quaternion_wxyz));
+}
+
+// A stabilised gimbal measures roll and pitch from the horizon whoever asks.
+void Link::add_horizon(Motion_Command &command) const
+{
+    if (config_.stabilised) {
+        constexpr uint8_t LEVEL_AXES = (1U << ROLL_AXIS) | (1U << PITCH_AXIS);
+        command.earth_axes = static_cast<uint8_t>(command.earth_axes | (command.axes & LEVEL_AXES));
     }
 }
 
@@ -703,6 +946,10 @@ bool Link::rate_request(const uint8_t *payload, size_t size, Link_Source source,
         command = make_command(Motion::HOLD, source, now_us);
         command.axes = POINTING_AXES;
     }
+    add_horizon(command);
+    if (config_.stabilised && yaw_lock_) {
+        command.earth_axes |= 1U << YAW_AXIS;  // SIYI lock mode: rates and stops hold the heading
+    }
     submit(command);
     return true;
 }
@@ -717,16 +964,35 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
     const bool down = payload[0] == 2 || payload[0] == 4;
     Motion_Command command = make_command(down ? Motion::ANGLE : Motion::CENTER, source, now_us);
     command.axes = payload[0] == 3 ? 1U << YAW_AXIS : payload[0] == 4 ? 1U << PITCH_AXIS : POINTING_AXES;
+    if (down) {
+        add_horizon(command);
+    }
     command.angle_rad[PITCH_AXIS] = down ? config_.angle_min_rad[PITCH_AXIS] : 0.0f;
     submit(command);
     return true;
 }
 
-void Link::submit(const Motion_Command &command)
+// Who may take control from whom. The controller gives control to the source of the last
+// request that carries takeover, and polls or replies never carry it.
+// - The vehicle takes it at once with any request, a stop included.
+// - The camera link, which also carries the web page and tracking, may take it only when the
+//   vehicle has sent neither motion nor a stop for vehicle_hold_us, and never from a
+//   diagnostic session. An autopilot that streams targets, even zero rates, is in control.
+// - A camera stop cannot end the vehicle's motion. The camera program sends stops by itself,
+//   at startup, after each web pulse and when tracking ends. Linux stops everyone with 6B/63.
+void Link::submit(const Motion_Command &request)
 {
     if (!config_.accept_motion) {
         count(counters_.refused);
         return;
+    }
+    Motion_Command command = request;
+    if (command.source == Link_Source::VEHICLE) {
+        command.takeover = true;
+        vehicle_request_us_ = command.receipt_us;
+        has_vehicle_request_ = true;
+    } else {
+        command.takeover = command.motion != Motion::HOLD && control_free(command.receipt_us);
     }
     const uint8_t slot = index(command.source);
     if (has_pending_[slot] && pending_[slot].motion != Motion::KEEP_ALIVE) {
@@ -747,6 +1013,43 @@ void Link::alive(Link_Source source, uint64_t now_us)
     alive_us_[slot] = now_us;
     pending_[slot] = make_command(Motion::KEEP_ALIVE, source, now_us);
     has_pending_[slot] = true;
+}
+
+bool Link::control_free(uint64_t now_us) const
+{
+    return status_.owner != APCAM_GMCU_OWNER_DIAGNOSTIC &&
+           (!has_vehicle_request_ || since(now_us, vehicle_request_us_) >= config_.vehicle_hold_us);
+}
+
+// Whether a newer motion or stop frame from the camera came before this one. Stops always
+// pass. A large step back is a restarted camera, which cannot return within the window.
+bool Link::older_motion(uint16_t sequence, bool stop, uint64_t now_us)
+{
+    const int16_t ahead = static_cast<int16_t>(sequence - last_motion_sequence_);
+    if (has_last_motion_ && ahead < 0 && ahead > -REORDER_FRAMES &&
+        since(now_us, last_motion_us_) < REPEAT_WINDOW_US) {
+        return !stop;
+    }
+    has_last_motion_ = true;
+    last_motion_sequence_ = sequence;
+    last_motion_us_ = now_us;
+    return false;
+}
+
+// SIYI numbers: 0 lock, 1 follow, 2 FPV. A stabilised gimbal offers the first two and joint
+// control only the third. The answer is always the mode in use, never the one asked for.
+uint8_t Link::motion_mode() const
+{
+    return config_.stabilised ? (yaw_lock_ ? 0 : 1) : status_.motion_mode;
+}
+
+void Link::select_mode(uint8_t mode, uint64_t now_us)
+{
+    if (config_.stabilised && mode <= 1) {
+        yaw_lock_ = mode == 0;
+    }
+    const uint8_t used = motion_mode();
+    send_private(Priority::REPLY, FLAG_REPLY, A8_MODE, &used, 1, now_us);
 }
 
 bool Link::repeated(Recent &recent, uint32_t key, uint64_t now_us)

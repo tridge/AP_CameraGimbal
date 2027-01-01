@@ -17,6 +17,8 @@
 #include "camera_app/binlog.h"
 #include "camera_app/gimbal_mcu_link.h"
 
+#include "binlog_version.h"
+
 #include "../boards/sim_a8/profile.h"
 #include "../protocols/adapter.h"
 #include "../protocols/core_settings.h"
@@ -132,7 +134,7 @@ struct World {
     explicit World(const Stored_Settings *stored = nullptr, uint32_t boot = 0xC0FFEE01) : link(mcu_config(boot), &settings)
     {
         CHECK(settings.begin(stored) == Gimbal::Config_Error::NONE);
-        sample.valid_axes = Gimbal::ALL_AXES;
+        sample.valid_axes = sample.calibrated_axes = Gimbal::ALL_AXES;
     }
     ~World()
     {
@@ -185,6 +187,9 @@ struct World {
         move_joints(motor, output, sample);
         Motion_Command request;
         Gimbal::Command command{};
+        if (link.take_disarm()) {
+            controller.disarm();
+        }
         const bool any = link.take_command(now_us, request);
         if (any) {
             command = controller_command(request);
@@ -304,6 +309,25 @@ static void test_status()
     CHECK(status.state == APCAM_GMCU_ACTIVE && status.mode == 0);
     CHECK(status.health == 1);  // the start-up check, reported as degraded, is over
 
+    // A refusal reaches Linux too: the vehicle owns no lease here.
+    Gimbal::Command other{};
+    other.receipt_us = world.now_us;
+    other.expiry_us = world.now_us + 100000;
+    other.source = Gimbal::Source::VEHICLE;
+    other.mode = Gimbal::Mode::HOLD;
+    other.axes = 7;
+    world.run(1);
+    world.now_us += 1000;
+    world.sample.time_us = world.now_us;
+    world.controller.step(world.now_us, world.sample, &other, world.output);
+    world.link.update(world.now_us, world.reporter.report(world.now_us, world.sample, &other, world.output, Mounting::UPRIGHT,
+                                                          world.settings.failed()));
+    world.run(300);
+    CHECK(status.flags >> APCAM_GMCU_REFUSAL_SHIFT == static_cast<uint8_t>(Gimbal::Command_Result::LEASE_HELD));
+    CHECK((status.flags & 15) == (APCAM_GMCU_CONTROL_FREE | APCAM_GMCU_HAS_DISARM) && status.stop_reason == 0);
+    world.run(1000);
+    CHECK(status.flags >> APCAM_GMCU_REFUSAL_SHIFT == 0);
+
     // Real faults from the core's own protection, seen through the real Linux decoder.
     for (const Motor motor : {Motor::STUCK, Motor::REVERSED}) {
         World broken;
@@ -314,10 +338,14 @@ static void test_status()
         CHECK(ca_backend_set_gimbal_angles(broken.linux_side, -0.5f, 0.5f) == 0);
         broken.run(1500);
         const apcam_gmcu_status &seen = broken.mcu().status();
-        const uint32_t stalled = Gimbal::fault_bit(Gimbal::Fault::STALLED) | Gimbal::fault_bit(Gimbal::Fault::TRACKING);
+        if (motor == Motor::STUCK) {
+            // Held still looks like a hand, so the axis gives way and stays alive.
+            CHECK(seen.state == APCAM_GMCU_ACTIVE && seen.health == 2 && seen.faults == 0);
+            CHECK(seen.flags & APCAM_GMCU_REDUCED);
+            continue;
+        }
         CHECK(seen.state == APCAM_GMCU_FAULT && seen.health == 3 && seen.faults == broken.output.fault_bits);
-        CHECK(motor == Motor::STUCK ? (seen.faults & stalled) != 0
-                                    : (seen.faults & Gimbal::fault_bit(Gimbal::Fault::OPPOSED)) != 0);
+        CHECK(seen.faults & Gimbal::fault_bit(Gimbal::Fault::OPPOSED));
         // A write can neither clear the fault nor slip in behind it.
         CHECK(broken.set(1, "yaw_rate_max", 30) == -EBUSY && broken.storage.saves == 0);
         CHECK(broken.controller.state() == Gimbal::State::FAULT && broken.output.fault_bits == seen.faults);
@@ -417,14 +445,20 @@ static void test_bad_line()
     CHECK(world.set(3, "roll_rate_max", 35) == 0 && world.storage.saves == 3);
     CHECK(world.link.camera_rx().rejected > 0);
 
-    // An old request number repeats its answer and stores nothing.
+    // The same request again stores nothing. Its number with another value is another request.
     uint8_t payload[APCAM_GMCU_WRITE_SIZE]{};
     apcam_gmcu_put_u32(payload, 3);
     memcpy(payload + 4, "roll_rate_max", 13);
-    apcam_gmcu_put_float(payload + 20, 5);
-    CHECK(ca_backend_send_gimbal_mcu(world.linux_side, APCAM_GMCU_PARAM_WRITE, payload, sizeof(payload)) == 0);
-    world.run(50);
-    CHECK(world.storage.saves == 3 && world.storage.kept.rate_max_degs[ROLL_AXIS] == 35);
+    const auto direct = [&](float value) {
+        apcam_gmcu_put_float(payload + 20, value);
+        CHECK(ca_backend_send_gimbal_mcu(world.linux_side, APCAM_GMCU_PARAM_WRITE, payload, sizeof(payload)) == 0);
+        world.run(50);
+    };
+    direct(5);
+    direct(5);
+    CHECK(world.storage.saves == 4 && world.storage.kept.rate_max_degs[ROLL_AXIS] == 5);
+    direct(35);
+    CHECK(world.storage.saves == 5 && world.storage.kept.rate_max_degs[ROLL_AXIS] == 35);
 
     // Status stops: once it is stale nothing more is sent.
     world.to_linux.drop = APCAM_GMCU_STATUS;
@@ -437,6 +471,43 @@ static void test_bad_line()
     world.to_linux.drop = -1;
     world.run(300);
     CHECK(world.get(0) == 0);
+}
+
+// Through the real backend: release of the motors, and the version ArduPilot needs.
+static void test_disarm_and_version()
+{
+    World world;
+    world.start_linux();
+    world.run(300);
+    apcam_gmcu_ipc request{};
+    request.action = APCAM_GMCU_IPC_DISARM;
+    for (const Gimbal::Source owner : {Gimbal::Source::CAMERA, Gimbal::Source::VEHICLE}) {
+        world.arm(owner);
+        CHECK(ca_backend_set_gimbal_rates(world.linux_side, 0.0f, 0.5f) == 0);
+        world.run(50);
+        world.to_linux.drop = APCAM_GMCU_DISARM;  // the first answer is lost
+        const unsigned before = world.replies;
+        CHECK(world.mcu().submit(request, sockaddr_in{}, World::linux_ms()) == 0);
+        CHECK(world.mcu().submit(request, sockaddr_in{}, World::linux_ms()) == -EBUSY);
+        world.run(60);
+        CHECK(world.controller.state() == Gimbal::State::READY && world.replies == before);
+        world.to_linux.drop = -1;
+        world.run(300);
+        CHECK(world.replies == before + 1 && world.reply.result == 0 && world.reply.action == APCAM_GMCU_IPC_DISARM);
+        world.run(250);
+        CHECK(world.mcu().status().stop_reason == 1 && world.mcu().status().state == APCAM_GMCU_READY);
+    }
+    uint8_t out[512];
+    for (uint16_t sequence = 1; sequence <= 2; sequence++) {
+        uint8_t ask[16];
+        const size_t size = build_siyi(ask, sizeof(ask), 1, sequence, 0x01, nullptr, 0);
+        for (size_t i = 0; i < size; i++) {
+            world.link.receive_external(ask[i], world.now_us);
+        }
+        world.run(100);
+        CHECK(world.link.pull_external(out, sizeof(out), world.now_us) >= 18 && out[7] == 0x01 && out[3] == 8);
+    }
+    CHECK(out[8] == CA_FIRMWARE_VERSION_PATCH && out[9] == CA_FIRMWARE_VERSION_MINOR && out[10] == CA_FIRMWARE_VERSION_MAJOR);
 }
 
 static void test_stock()
@@ -519,7 +590,7 @@ int main(int argc, char **argv)
         const char *name;
         void (*run)();
     } const cases[] = {{"linux status", test_status},     {"linux settings", test_settings},
-                       {"linux bad line", test_bad_line}, {"linux with stock firmware", test_stock},
+                       {"linux bad line", test_bad_line}, {"linux disarm and version", test_disarm_and_version}, {"linux with stock firmware", test_stock},
                        {"linux dies", test_linux_dies}};
     for (const auto &entry : cases) {
         const unsigned before = failures;

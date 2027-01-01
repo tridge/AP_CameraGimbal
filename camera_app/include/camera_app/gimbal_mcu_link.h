@@ -18,10 +18,10 @@ public:
     uint32_t age(uint64_t now) const { return known_ ? (uint32_t)(now - status_ms_) : UINT32_MAX; }
     const apcam_gmcu_status &status() const { return status_; }
 
-    // A source outside Linux holds the MCU's motion lease.
+    // A source outside Linux holds the MCU's motion lease, and would keep it.
     bool owned_elsewhere(uint64_t now) const
     {
-        return fresh(now) && status_.owner != APCAM_GMCU_OWNER_NONE &&
+        return fresh(now) && !(status_.flags & APCAM_GMCU_CONTROL_FREE) && status_.owner != APCAM_GMCU_OWNER_NONE &&
                status_.owner != APCAM_GMCU_OWNER_CAMERA && status_.owner != APCAM_GMCU_OWNER_WEB;
     }
     // Why new web motion is refused, or 0. Firmware without STATUS behaves as stock.
@@ -38,6 +38,13 @@ public:
     {
         if (!known_) return -ENODEV;
         if (!fresh(now)) return -ENOTCONN;
+        if (request.action == APCAM_GMCU_IPC_DISARM) {
+            // Never queued behind settings.
+            if (!(status_.flags & APCAM_GMCU_HAS_DISARM)) return -EOPNOTSUPP;
+            if (disarm_.wanted) return -EBUSY;
+            disarm_ = {true, request, peer, next_number(now), 0, now};
+            return 0;
+        }
         if (count_ == QUEUE) return -EBUSY;
         if (request.action == APCAM_GMCU_IPC_WRITE &&
             (!request.request || !request.param.name[0] || !isfinite(request.value))) return -EINVAL;
@@ -58,6 +65,11 @@ public:
             }
             return;
         }
+        if (command == APCAM_GMCU_DISARM) {
+            if (disarm_.wanted && length == APCAM_GMCU_DISARM_REPLY_SIZE && !payload[8] &&
+                apcam_gmcu_get_u32(payload) == disarm_.number) disarm_.confirmed = true;
+            return;
+        }
         if (stage_ == IDLE) return;
         operation &op = queue_[head_];
         if (command == APCAM_GMCU_PARAM_READ && stage_ != WRITE) {
@@ -68,7 +80,7 @@ public:
                 (write && strcmp(param.name, op.ipc.param.name))) return;
             read_reply(op, param, now);
         } else if (command == APCAM_GMCU_PARAM_WRITE && stage_ == WRITE && length == APCAM_GMCU_WRITE_REPLY_SIZE &&
-                   apcam_gmcu_get_u32(payload) == op.ipc.request) {
+                   apcam_gmcu_get_u32(payload) == write_number_) {
             static const int errors[] = {0, -ENOENT, -ERANGE, -EBUSY, -EIO, -EROFS};
             const uint8_t result = payload[20];
             if (result == APCAM_GMCU_STORED) enter(READ_BACK, now);
@@ -80,6 +92,7 @@ public:
     {
         // Other firmware was installed: the pose arrives but STATUS no longer does.
         if (known_ && pose_fresh && now - status_ms_ > FORGET_MS) known_ = false;
+        update_disarm(now, send, send_opaque, done, done_opaque);
         for (;;) {
             if (finished_) {
                 const operation op = queue_[head_];
@@ -112,14 +125,49 @@ private:
         sockaddr_in peer;
         uint64_t submitted_ms;
     };
+    struct disarm_request {
+        bool wanted;
+        apcam_gmcu_ipc ipc;
+        sockaddr_in peer;
+        uint32_t number;
+        unsigned attempts;
+        uint64_t next_ms;
+        bool confirmed = false;
+    };
     struct stored_write {
         uint32_t request;
         float value;
         apcam_gmcu_param param;
     };
 
+    // The MCU's numbers are not the client's. They start from the clock, so that a
+    // restarted application does not repeat the last one.
+    uint32_t next_number(uint64_t now)
+    {
+        number_ = number_ ? number_ + 1 : (uint32_t)now;
+        if (!number_) number_ = 1;
+        return number_;
+    }
+    void update_disarm(uint64_t now, send_fn send, void *send_opaque, done_fn done, void *done_opaque)
+    {
+        if (!disarm_.wanted) return;
+        const bool failed = !disarm_.confirmed && now >= disarm_.next_ms && disarm_.attempts == ATTEMPTS;
+        if (disarm_.confirmed || failed) {
+            disarm_.wanted = false;
+            disarm_.ipc.result = failed ? -ETIMEDOUT : 0;
+            if (done) done(done_opaque, disarm_.peer, disarm_.ipc);
+        } else if (now >= disarm_.next_ms) {
+            disarm_.attempts++;
+            disarm_.next_ms = now + ATTEMPT_MS;
+            uint8_t payload[APCAM_GMCU_DISARM_SIZE];
+            apcam_gmcu_put_u32(payload, disarm_.number);
+            apcam_gmcu_put_u32(payload + 4, status_.boot_id);  // of now: a restarted MCU refuses the old one
+            (void)send(send_opaque, APCAM_GMCU_DISARM, payload, sizeof(payload));
+        }
+    }
     void enter(stage next, uint64_t now)
     {
+        if (next == WRITE) write_number_ = next_number(now);
         stage_ = next;
         attempts_ = 0;
         next_ms_ = now;
@@ -169,7 +217,7 @@ private:
             if (!param.writable) finish(-EROFS);
             else if (wanted < param.minimum || wanted > param.maximum) finish(-ERANGE);
             else if (param.type == 1 && wanted != roundf(wanted)) finish(-EINVAL);
-            else if (param.value == wanted) {
+            else if (param.value == wanted && !(status_.flags & APCAM_GMCU_UNSAVED)) {
                 op.ipc.unchanged = 1;
                 remember(op);
                 finish(0);
@@ -185,7 +233,7 @@ private:
         const apcam_gmcu_ipc &ipc = queue_[head_].ipc;
         uint8_t payload[APCAM_GMCU_WRITE_SIZE] = {};
         if (stage_ == WRITE) {
-            apcam_gmcu_put_u32(payload, ipc.request);
+            apcam_gmcu_put_u32(payload, write_number_);
             memcpy(payload + 4, ipc.param.name, strnlen(ipc.param.name, APCAM_GMCU_NAME));
             apcam_gmcu_put_float(payload + 20, ipc.value);
             (void)send(opaque, APCAM_GMCU_PARAM_WRITE, payload, APCAM_GMCU_WRITE_SIZE);
@@ -201,6 +249,8 @@ private:
     }
 
     apcam_gmcu_status status_ {};
+    disarm_request disarm_ {};
+    uint32_t number_ = 0, write_number_ = 0;
     uint64_t status_ms_ = 0, next_ms_ = 0;
     bool known_ = false, finished_ = false;
     stage stage_ = IDLE;

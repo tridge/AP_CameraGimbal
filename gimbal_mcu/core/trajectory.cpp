@@ -6,6 +6,8 @@ namespace Gimbal {
 
 namespace {
 
+constexpr float RETURNED_RAD = 1.0e-5f;  // rounding must not keep a return open
+
 float clamp(float value, float low, float high)
 {
     return value < low ? low : (value > high ? high : value);
@@ -44,32 +46,42 @@ void Trajectory::configure(const Axis_Profile &axis)
 void Trajectory::clear()
 {
     motion_ = Motion::HOLD;
+    returning_ = false;
     target_ = 0.0f;
     setpoint_rad_ = 0.0f;
     setpoint_rads_ = 0.0f;
+    residual_rad_ = 0.0f;
 }
 
-void Trajectory::seed(float angle_rad, float rate_rads)
+void Trajectory::seed(float angle_rad)
 {
-    motion_ = Motion::HOLD;
+    clear();
     setpoint_rad_ = continuous_ ? wrap_angle(angle_rad) : clamp(angle_rad, min_rad_, max_rad_);
-    setpoint_rads_ = clamp(rate_rads, -rate_max_rads_, rate_max_rads_);
+}
+
+// Repeating a command keeps the pose to return to. A new kind of motion starts from here.
+void Trajectory::begin(Motion motion)
+{
+    if (motion_ != motion) {
+        motion_ = motion;
+        returning_ = false;
+    }
 }
 
 void Trajectory::hold()
 {
-    motion_ = Motion::HOLD;
+    begin(Motion::HOLD);
 }
 
 void Trajectory::move_to(float angle_rad)
 {
-    motion_ = Motion::ANGLE;
+    begin(Motion::ANGLE);
     target_ = continuous_ ? wrap_angle(angle_rad) : clamp(angle_rad, min_rad_, max_rad_);
 }
 
 void Trajectory::move_at(float rate_rads)
 {
-    motion_ = Motion::RATE;
+    begin(Motion::RATE);
     target_ = clamp(rate_rads, -rate_max_rads_, rate_max_rads_);
 }
 
@@ -79,13 +91,45 @@ float Trajectory::error_rad(float measured_rad) const
     return continuous_ ? wrap_angle(error) : error;
 }
 
+bool Trajectory::yield(float measured_rad, float max_error_rad, float dt_s)
+{
+    const float error = error_rad(measured_rad);
+    const float excess = error - clamp(error, -max_error_rad, max_error_rad);
+    if (excess == 0.0f) {
+        return false;
+    }
+    if (!returning_) {
+        returning_ = true;
+        return_rad_ = setpoint_rad_;
+    }
+    const float step = rate_max_rads_ * dt_s;
+    const float next = setpoint_rad_ - clamp(excess, -step, step);
+    setpoint_rad_ = continuous_ ? wrap_angle(next) : clamp(next, min_rad_, max_rad_);
+    setpoint_rads_ = 0.0f;
+    return true;
+}
+
+void Trajectory::expire()
+{
+    if (motion_ != Motion::HOLD) {
+        motion_ = Motion::HOLD;
+        if (!returning_) {
+            setpoint_rads_ = 0.0f;
+        }
+    }
+}
+
 void Trajectory::advance(float dt_s)
 {
     float rate = 0.0f;
-    if (motion_ == Motion::RATE) {
+    const float goal = motion_ == Motion::ANGLE ? target_ : return_rad_;
+    const float distance = continuous_ ? wrap_angle(goal - setpoint_rad_) : goal - setpoint_rad_;
+    if (distance < RETURNED_RAD && distance > -RETURNED_RAD) {
+        returning_ = false;
+    }
+    if (motion_ == Motion::RATE && !returning_) {
         rate = target_;
-    } else if (motion_ == Motion::ANGLE) {
-        const float distance = continuous_ ? wrap_angle(target_ - setpoint_rad_) : target_ - setpoint_rad_;
+    } else if (motion_ == Motion::ANGLE || returning_) {
         rate = distance < 0.0f ? -stopping_rate(-distance, accel_max_radss_, dt_s)
                                : stopping_rate(distance, accel_max_radss_, dt_s);
     }
@@ -96,7 +140,11 @@ void Trajectory::advance(float dt_s)
     const float step_rads = accel_max_radss_ * dt_s;
     rate = clamp(rate, setpoint_rads_ - step_rads, setpoint_rads_ + step_rads);
     setpoint_rads_ = clamp(rate, -rate_max_rads_, rate_max_rads_);
-    setpoint_rad_ += setpoint_rads_ * dt_s;
+    // Slow rates move less than the float spacing per tick, so carry the rest.
+    const float step = setpoint_rads_ == 0.0f ? 0.0f : setpoint_rads_ * dt_s + residual_rad_;
+    const float next = setpoint_rad_ + step;
+    residual_rad_ = step - (next - setpoint_rad_);
+    setpoint_rad_ = next;
     if (continuous_) {
         setpoint_rad_ = wrap_angle(setpoint_rad_);
     } else if (setpoint_rad_ < min_rad_ || setpoint_rad_ > max_rad_) {

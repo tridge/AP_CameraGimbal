@@ -41,8 +41,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#if APCAM_TARGET == APCAM_TARGET_ZT30
+#if APCAM_TARGET == APCAM_TARGET_ZT30 || APCAM_HAVE_GIMBAL_MCU
 #include "binlog_version.h"
+#endif
+#if APCAM_TARGET == APCAM_TARGET_ZT30
 #include <stdio.h>
 #endif
 
@@ -722,6 +724,7 @@ static void handle_frame(struct ca_backend *backend, const uint8_t *frame,
     case APCAM_GMCU_STATUS:
     case APCAM_GMCU_PARAM_READ:
     case APCAM_GMCU_PARAM_WRITE:
+    case APCAM_GMCU_DISARM:
         if (frame[8] == A8_LINK_CAMERA)
             backend->gimbal_mcu.receive(sub, payload, payload_length, monotonic_ms());
         break;
@@ -1208,6 +1211,15 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
                              &mode, 1U);
         }
         break;
+#if APCAM_HAVE_GIMBAL_MCU
+    case 0x01: {
+        // Asked by a replacement MCU, which adds its own version. Stock firmware never asks.
+        if (packet.payload_length || !backend->reply_to_mcu) break;
+        const uint8_t version[8] = {CA_FIRMWARE_VERSION_PATCH, CA_FIRMWARE_VERSION_MINOR, CA_FIRMWARE_VERSION_MAJOR};
+        emit_local(backend, packet.opcode, version, sizeof(version));
+        return 0;
+    }
+#endif
 #if APCAM_TARGET == APCAM_TARGET_ZT30
     case 0x01: {
         if (packet.payload_length) break;

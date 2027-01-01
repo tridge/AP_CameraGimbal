@@ -9,12 +9,14 @@ namespace Protocol {
 
 namespace Mavlink_Id {
 constexpr uint32_t HEARTBEAT = 0;
+constexpr uint32_t ATTITUDE = 30;
 constexpr uint32_t COMMAND_INT = 75;
 constexpr uint32_t COMMAND_LONG = 76;
 constexpr uint32_t COMMAND_ACK = 77;
 constexpr uint32_t GIMBAL_DEVICE_INFORMATION = 283;
 constexpr uint32_t GIMBAL_DEVICE_SET_ATTITUDE = 284;
 constexpr uint32_t GIMBAL_DEVICE_ATTITUDE_STATUS = 285;
+constexpr uint32_t AUTOPILOT_STATE_FOR_GIMBAL_DEVICE = 286;
 }  // namespace Mavlink_Id
 
 // MAV_RESULT values.
@@ -29,6 +31,14 @@ enum class Mav_Result : uint8_t {
 // Copies a payload, restoring zeros that MAVLink 2 dropped. A short MAVLink 1 payload
 // is malformed.
 bool expand_payload(const Mavlink_View &view, uint8_t *out, size_t size);
+
+// Capabilities of a stabilised gimbal: horizon roll and pitch, yaw that follows or locks.
+constexpr uint16_t STABILISED_CAPABILITIES = 0x17B6;
+
+// From roll, pitch and yaw in radians at payload + 4, as in ATTITUDE and SIYI 22.
+bool attitude_from_euler(const uint8_t *payload, float q[4]);
+constexpr size_t EULER_ATTITUDE_SIZE = 28;
+constexpr size_t AUTOPILOT_STATE_SIZE = 53;
 
 constexpr size_t SET_ATTITUDE_SIZE = 32;
 

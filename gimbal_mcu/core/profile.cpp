@@ -29,13 +29,15 @@ bool effort_drive(Drive_Kind drive)
 bool stall_unset(const Axis_Protection &p)
 {
     return p.stall_error_rad == 0.0f && p.stall_travel_rad == 0.0f && p.stall_us == 0 &&
-           p.tracking_error_rad == 0.0f && p.tracking_us == 0;
+           p.tracking_error_rad == 0.0f && p.tracking_us == 0 && p.yield_error_rad == 0.0f &&
+           p.recover_us == 0 && p.held_max_us == 0;
 }
 
 bool effort_unset(const Axis_Protection &p)
 {
     return p.opposed_demand == 0.0f && p.opposed_travel_rad == 0.0f && p.opposed_slowing == 0.0f &&
-           p.mismatch_rad == 0.0f && p.mismatch_us == 0;
+           p.mismatch_rad == 0.0f && p.mismatch_us == 0 && p.probe_speed_rads == 0.0f && p.probe_settle_us == 0 &&
+           p.probe_us == 0 && p.degraded_demand == 0.0f && p.sustained_demand == 0.0f && p.sustained_us == 0;
 }
 
 bool startup_unset(const Axis_Protection &p)
@@ -49,7 +51,9 @@ bool protection_valid(const Axis_Profile &axis, uint32_t period_max_us)
     const Axis_Protection &p = axis.protection;
     const bool stall_set = positive(p.stall_error_rad) && positive(p.stall_travel_rad) &&
                            p.stall_us > period_max_us && positive(p.tracking_error_rad) &&
-                           p.tracking_error_rad > p.stall_error_rad && p.tracking_us > period_max_us;
+                           p.tracking_error_rad > p.stall_error_rad && p.tracking_us > period_max_us &&
+                           positive(p.yield_error_rad) && p.yield_error_rad > p.stall_error_rad &&
+                           p.recover_us > period_max_us && p.held_max_us > p.stall_us;
     if (!effort_drive(axis.drive)) {
         return effort_unset(p) && startup_unset(p) && (stall_set || stall_unset(p));
     }
@@ -58,6 +62,8 @@ bool protection_valid(const Axis_Profile &axis, uint32_t period_max_us)
                              p.startup_hold_us > period_max_us;
     return stall_set && fraction(p.opposed_demand) && positive(p.opposed_travel_rad) &&
            fraction(p.opposed_slowing) && positive(p.mismatch_rad) && p.mismatch_us > period_max_us &&
+           positive(p.probe_speed_rads) && p.probe_settle_us > 0 && p.probe_us > p.probe_settle_us && fraction(p.degraded_demand) &&
+           fraction(p.sustained_demand) && p.sustained_us > p.stall_us &&
            (startup_set || startup_unset(p));
 }
 
@@ -78,6 +84,9 @@ bool travel_valid(const Axis_Profile &axis)
         return false;
     }
     if (axis.continuous) {
+        if (axis.drive == Drive_Kind::POSITION) {
+            return false;  // a position servo has a fixed range
+        }
         // Travel limits on a continuous axis contradict each other.
         return axis.min_rad == 0.0f && axis.max_rad == 0.0f && within(axis.centre_rad, -PI_F, PI_F);
     }
