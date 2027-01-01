@@ -53,12 +53,28 @@ int main(int n, char **v) {
     if (want("startup")) // limp joints at power-up, inside the stops stock assumes (pitch -131 to +43, roll +-25, yaw +-166)
         for (auto j : {Own::V{0, -110, 0}, Own::V{0, 40, 0}, Own::V{0, 0, 150}, Own::V{20, -80, 120}}) { Rig r; for (int i = 0; i < 3; i++) r.plant.joint[i] = D * j[i]; r.fly(8); char n[90]; snprintf(n, 90, "starts with joints at roll %g pitch %g yaw %g, faults %x", j[0], j[1], j[2], r.out.fault_bits); check(n, r.state() == Stabiliser_State::STABILISE, int(r.state())); }
     if (want("turns")) // follow mode while the vehicle turns, then a heading 40 degrees right of the nose
-        for (bool inv : {false, true}) for (double turns : {1., 1.4, 1.6, 2., -2., 5.}) {
+        for (bool inv : {false, true}) for (double turns : {1., 2.4, 2.6, 3., 3.6, 4., -4.}) {
             Rig r(inv); r.aided = true; const double w = 60 * D, s = fabs(turns) * 2 * M_PI / w;
             r.vehicle = [&](double t) { return Own::Vehicle{{0, 0, std::copysign(w, turns) * std::fmin(std::fmax(t - 5, 0), s)}, {}}; };
             r.fly(7 + s, order(Mode::ANGLE, 7, 3, 0, 0, 0)); const double want_h = wrap(turns * 2 * M_PI + 40 * D); const double said = r.pointing.status().heading_rad;
             r.fly(8, order(Mode::ANGLE, 7, 7, 0, 0, want_h)); char n[120]; snprintf(n, 120, "heading target after %g vehicle turns inverted=%d, reported heading %.0f, error", turns, inv, said / D);
             check(n, fabs(wrap(r.plant.heading() - want_h)) < 3 * D && fabs(said) < 3.2, wrap(r.plant.heading() - want_h) / D);
+        }
+    if (want("stale-slew")) // the vehicle has turned since the heading was taken, and its heading goes stale during a slew
+        for (bool inv : {false, true}) for (double turned : {0., 80., -80.}) {
+            Rig r(inv); r.aided = true; r.vehicle = [&](double t) { return Own::Vehicle{{0, 0, turned * D * std::fmin(std::fmax((t - 8) / 4, 0), 1)}, {}}; };
+            r.fly(7); r.fly(6, order(Mode::ANGLE, 7, 7, 0, 0, 0)); const double a = r.plant.heading(); double low = 0, high = 0;
+            Command c = order(Mode::ANGLE, 7, 7, 0, 0, 50 * D, 4); r.send(c); r.run(.5); r.aided = false; r.run(3, [&] { const double h = wrap(r.plant.heading() - a) / D; low = std::fmin(low, h); high = std::fmax(high, h); });
+            char n[120]; snprintf(n, 120, "slew 0 to 50, heading lost on the way, vehicle turned %g, inverted=%d: range %.0f to %.0f, ends", turned, inv, low, high);
+            check(n, low > -5 && high < 55, wrap(r.plant.heading() - a) / D);
+        }
+    if (want("reference")) // heading locked, vehicle turns under it, then its heading messages stop or start
+        for (bool inv : {false, true}) for (bool lose : {true, false}) for (double turned : {60., 75., 100., -100.}) {
+            Rig r(inv); r.aided = lose; r.vehicle = [&](double t) { return Own::Vehicle{{0, 0, turned * D * std::fmin(std::fmax((t - 9) / 4, 0), 1)}, {}}; };
+            r.fly(5); r.fly(1, order(Mode::HOLD, 7, 4, 0, 0, 0)); r.fly(10); const double a = r.plant.heading(); double off = 0; bool level = false; r.aided = !lose;
+            r.fly(6, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] { off = std::fmax(off, fabs(wrap(r.plant.heading() - a))); level |= r.state() != Stabiliser_State::STABILISE; });
+            char n[140]; snprintf(n, 140, "lock, vehicle turned %g, heading messages %s, inverted=%d, left STABILISE %d: camera swings", turned, lose ? "stop" : "start", inv, level);
+            check(n, off < 5 * D, off / D);
         }
     return failures != 0;
 }
