@@ -44,6 +44,7 @@ public:
     static constexpr uint16_t JUMP_MS = 2;
     static constexpr uint16_t JUMP_COUNTS = 64;       // 5.6 degrees between two ticks
     static constexpr uint16_t CENTRE_STUCK_MS = 500;
+    static constexpr uint16_t STABILISE_STUCK_MS = 400;  // the controller must see a held joint first
     static constexpr uint16_t FOLLOW_STUCK_MS = 5000;
     static constexpr uint16_t ROLL_RANGE_MS = 50;
     static constexpr uint16_t MISMATCH_MS = 1000;
@@ -68,7 +69,8 @@ public:
         bool stabilising;  // camera held against gravity or heading, so joints must move
         bool centring;     // encoder loop drives the joints
         bool yaw_held;     // yaw joint is held to a position, so a still count proves nothing
-    bool following;    // yaw reference may turn with the vehicle
+        uint8_t held_axes; // an outside force is known to hold the joint still
+        bool following;    // yaw reference may turn with the vehicle
         bool roll_guarded;
         bool aided;
         Vector3 aid_gravity;

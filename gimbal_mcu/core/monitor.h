@@ -8,7 +8,40 @@
 
 namespace Gimbal {
 
-class Axis_Monitor {
+// Everything that a new arm forgets.
+struct Axis_Monitor_State {
+    float demand_{};         // signed, drive unit
+    float opposed_from_rad_{};
+    float opposed_speed_rads_{};
+    float farthest_rad_{};
+    float probe_speed_rads_{};
+    float stall_from_rad_{};
+    float limit_test_rad_{};
+    float previous_rad_{};
+    float mismatch_rad_{};
+    float prove_from_rad_{};
+    uint64_t checked_us_{};
+    uint64_t probe_since_us_{};
+    uint64_t stall_since_us_{};
+    uint64_t tracking_since_us_{};
+    uint64_t recover_since_us_{};
+    uint64_t limit_test_us_{};
+    uint64_t mismatch_since_us_{};
+    uint64_t previous_us_{};
+    uint64_t hold_since_us_{};
+    uint64_t held_us_{};
+    uint64_t sustained_us_{};
+    int8_t opposed_direction_{};
+    int8_t prove_direction_{};
+    uint8_t pushes_{};       // probes that found an outside force since the last recovery
+    Degraded degraded_{Degraded::NONE};
+    bool probing_{};
+    bool probe_settled_{};
+    bool fast_{};
+    bool proven_{true};
+};
+
+class Axis_Monitor : private Axis_Monitor_State {
 public:
     void configure(const Axis_Profile &axis);
     // Begin a new arm. Nothing from an earlier one is kept.
@@ -49,37 +82,8 @@ private:
     float rate_max_rads_{};
     float low_rad_{};        // at or beyond these the joint may rest on a stop
     float high_rad_{};
-    float demand_{};         // signed, drive unit
-    float opposed_from_rad_{};
-    float opposed_speed_rads_{};
-    float farthest_rad_{};
-    float probe_speed_rads_{};
-    float stall_from_rad_{};
-    float limit_test_rad_{};
-    float previous_rad_{};
-    float mismatch_rad_{};
-    float prove_from_rad_{};
-    uint64_t checked_us_{};
-    uint64_t probe_since_us_{};
-    uint64_t stall_since_us_{};
-    uint64_t tracking_since_us_{};
-    uint64_t recover_since_us_{};
-    uint64_t limit_test_us_{};
-    uint64_t mismatch_since_us_{};
-    uint64_t previous_us_{};
-    uint64_t hold_since_us_{};
-    uint64_t held_us_{};
-    uint64_t sustained_us_{};
-    int8_t opposed_direction_{};
-    int8_t prove_direction_{};
-    uint8_t pushes_{};       // probes that found an outside force since the last recovery
-    Degraded degraded_{Degraded::NONE};
-    bool probing_{};
-    bool probe_settled_{};
-    bool fast_{};
     bool has_rate_{};
     bool continuous_{};
-    bool proven_{true};
 };
 
 }  // namespace Gimbal

@@ -130,7 +130,7 @@ void Pointing::supervise(uint64_t now_us, Output &output)
 {
     // LEVEL turns slowly on purpose, so a large error there is not poor tracking.
     constexpr float GENTLE_RAD = 0.17453293f;
-    Sample sample{};
+    Sample sample;  // every member of both records is set below
     sample.time_us = now_us;
     sample.valid_axes = stabilised_.faults ? uint8_t{0} : ALL_AXES;
     sample.aircraft = input_.aircraft;
@@ -138,7 +138,7 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     sample.drive_fault_axes = drive_fault_axes_;
     sample.drive_fault_time_us = drive_fault_time_us_;
     drive_fault_axes_ = uncalibrated_axes_ = 0;
-    Pointing_Demand demand{};
+    Pointing_Demand demand;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         sample.angle_rad[i] = joint_sign(i) * stabilised_.joint_rad[i];
         sample.rate_rads[i] = joint_sign(i) * joint_rads_[i];
@@ -165,6 +165,7 @@ void Pointing::supervise(uint64_t now_us, Output &output)
         input_.yaw_mode = Yaw_Mode::FOLLOW;
     }
     input_.enable = active;
+    input_.held_axes = output.degraded_axes;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         input_.voltage_limit_v[i] = active ? controller_.demand_limit(i) : 0.0f;
     }
@@ -215,7 +216,8 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     }
     held_.command_result = Command_Result::NONE;
     // Half a millisecond from the estimator, to spread the work over the ticks.
-    if (tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U) {
+    const bool supervised = tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U;
+    if (supervised) {
         measure(input.time_us);
         supervise(input.time_us, held_);
         report(held_);
@@ -226,7 +228,7 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         if (inhibit || !(held_.enabled_axes & axis_bit(i))) {
             held_.axis[i] = Axis_Output{};
-        } else if (!controller_.testing(i)) {
+        } else if (!supervised && !controller_.testing(i)) {  // the controller has just set its own
             const float limit = controller_.demand_limit(i);
             held_.axis[i].voltage_v = clamp(q_voltage(i, stabilised_.q_v[i]), limit);
         }

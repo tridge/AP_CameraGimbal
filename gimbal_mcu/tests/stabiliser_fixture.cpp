@@ -45,7 +45,7 @@ __attribute__((used, noinline)) void fixture_step(uint32_t tick, uint32_t noise)
         fixture_pointing.arm(Source::VEHICLE);
     }
     // ArduPilot's rate of targets: horizon with vehicle yaw first, then a fixed heading.
-    Command command{};
+    static Command command;  // not cleared here, which would count as part of the tick
     const bool send = tick % 400 == 0;
     if (send) {
         command.receipt_us = fixture_input.time_us;

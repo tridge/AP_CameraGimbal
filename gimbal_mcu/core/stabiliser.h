@@ -75,6 +75,7 @@ struct Stabiliser_Input {
     Yaw_Mode yaw_mode;
     float rate_rads[AXIS_COUNT];        // commanded. Zero when expired. Yaw is left positive
     float voltage_limit_v[AXIS_COUNT];  // from the controller, never raises stock limits
+    uint8_t held_axes;                  // degraded by the controller. Their encoders may stand still
 };
 
 struct Stabiliser_Output {
@@ -147,7 +148,7 @@ private:
     void yaw_reference(Yaw_Mode mode, float &feedback);
     void level_loops(Yaw_Mode mode);
     void centre_loops();
-    void rate_loops(const Camera_Trig &trig);
+    void rate_loops(const Camera_Trig &trig, uint8_t held_axes);
     void lose_attitude();
 
     void run_stabilise(const Stabiliser_Input &input);
@@ -187,7 +188,7 @@ private:
     float heading_{}, heading_offset_{};
     float yaw_rate_{}, previous_yaw_{}, camera_yaw_{};
     float follow_lp_{}, yaw_margin_{};
-    float centre_lp_[AXIS_COUNT]{}, centre_aim_[AXIS_COUNT]{};
+    float centre_lp_[AXIS_COUNT]{}, centre_aim_[AXIS_COUNT]{}, centre_rads_{};
 
     uint64_t last_us_{}, last_estimate_us_{};
     uint32_t tick_{}, state_ticks_{}, stall_ticks_{}, stop_ticks_{}, overload_ticks_{};

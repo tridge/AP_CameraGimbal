@@ -32,23 +32,18 @@ void Axis_Monitor::configure(const Axis_Profile &axis)
 
 void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
 {
-    Axis_Monitor fresh;
-    fresh.limits_ = limits_;
-    fresh.full_limit_ = full_limit_;
-    fresh.rate_max_rads_ = rate_max_rads_;
-    fresh.low_rad_ = low_rad_;
-    fresh.high_rad_ = high_rad_;
-    fresh.has_rate_ = has_rate_;
-    fresh.continuous_ = continuous_;
-    *this = fresh;
-    checked_us_ = now_us;
-    stall_since_us_ = now_us;
-    tracking_since_us_ = now_us;
-    hold_since_us_ = now_us;
-    mismatch_since_us_ = sample_us;
-    previous_us_ = sample_us;
-    stall_from_rad_ = angle_rad;
-    previous_rad_ = angle_rad;
+    // Member by member: clearing the record through memset costs 8 us per axis in the arming tick.
+    static_assert(sizeof(Axis_Monitor_State) == 136, "clear the added member here");
+    demand_ = opposed_from_rad_ = opposed_speed_rads_ = farthest_rad_ = probe_speed_rads_ = 0.0f;
+    limit_test_rad_ = mismatch_rad_ = prove_from_rad_ = 0.0f;
+    probe_since_us_ = recover_since_us_ = limit_test_us_ = held_us_ = sustained_us_ = 0;
+    opposed_direction_ = prove_direction_ = 0;
+    pushes_ = 0;
+    degraded_ = Degraded::NONE;
+    probing_ = probe_settled_ = fast_ = false;
+    checked_us_ = stall_since_us_ = tracking_since_us_ = hold_since_us_ = now_us;
+    mismatch_since_us_ = previous_us_ = sample_us;
+    stall_from_rad_ = previous_rad_ = angle_rad;
     proven_ = limits_.startup_demand == 0.0f;
 }
 

@@ -26,6 +26,7 @@ constexpr Loop_Gains CENTRE[AXIS_COUNT] = {  // V per rad, at 500 Hz
 
 constexpr float FOLLOW_GAIN = 0.6f * 2.0e-5f;  // rad/s per squared count
 constexpr float LIMIT_RECOVERY_VS = 10.0f;
+constexpr float HELD_INTEGRAL_V = 0.5f;
 constexpr float STICK_FULL = 500.0f;
 constexpr float STICK_DEAD = 1.0f;
 
@@ -546,6 +547,8 @@ void Stabiliser::centre_loops()
     // Stock always aims at neutral, which throws a joint that starts or is released far away.
     // Here the aim stays within reach of the joint and moves no faster than the camera slews.
     constexpr float REACH_RAD = 0.08726646f;
+    constexpr float ACCEL_RADSS = 2.6179939f;  // 150 deg/s^2, or the joint overshoots the speed
+    centre_rads_ = centre_start_ || holding_ ? 0.0f : fminf(centre_rads_ + ACCEL_RADSS * SHAPE_S, RATE_MAX_RADS);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float joint = joint_counts_[i] * RAD_PER_COUNT;
         if (centre_start_) {
@@ -553,7 +556,7 @@ void Stabiliser::centre_loops()
             centre_lp_[i] = holding_ || fabsf(joint) > REACH_RAD ? joint : centre_lp_[i];
         }
         if (!holding_) {
-            centre_aim_[i] -= clamp(centre_aim_[i], config_.rate_max_rads[i] * SHAPE_S);
+            centre_aim_[i] -= clamp(centre_aim_[i], fminf(centre_rads_, config_.rate_max_rads[i]) * SHAPE_S);
         }
         centre_aim_[i] = within(centre_aim_[i], joint - REACH_RAD, joint + REACH_RAD);
         centre_lp_[i] = 0.85f * centre_lp_[i] + 0.15f * joint;
@@ -562,7 +565,7 @@ void Stabiliser::centre_loops()
     centre_start_ = false;
 }
 
-void Stabiliser::rate_loops(const Camera_Trig &trig)
+void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
 {
     const Vector3 wanted = camera_rates(trig, angle_[ROLL].output(), angle_[PITCH].output(), angle_[YAW].output());
     float setpoint[AXIS_COUNT], measured[AXIS_COUNT];
@@ -571,6 +574,9 @@ void Stabiliser::rate_loops(const Camera_Trig &trig)
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float u = rate_[i].step(setpoint[i], measured[i], limit_v_[i]);
         q_v_[i] = i == ROLL ? u : -u;
+        if (held_axes & axis_bit(i)) {
+            rate_[i].bound_integral(HELD_INTEGRAL_V);  // or the axis is thrown when it is let go
+        }
     }
 }
 
@@ -594,7 +600,7 @@ void Stabiliser::run_stabilise(const Stabiliser_Input &input)
         angle_tick_ = 0;
         angle_loops(input.yaw_mode);
     }
-    rate_loops(target_trig_);
+    rate_loops(target_trig_, input.held_axes);
 
     const bool overload = overloaded();
     if (!estimator_.valid()) {
@@ -615,7 +621,7 @@ void Stabiliser::run_level(const Stabiliser_Input &input)
         angle_tick_ = 0;
         level_loops(input.yaw_mode);
     }
-    rate_loops(camera_trig_);
+    rate_loops(camera_trig_, input.held_axes);
 
     if (state_ticks_ < ticks_from_ms(250)) {
         state_ticks_++;
@@ -732,6 +738,7 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
     }
     motion.stabilising = state_ == Stabiliser_State::STABILISE || state_ == Stabiliser_State::LEVEL;
     motion.centring = state_ == Stabiliser_State::CENTRE;
+    motion.held_axes = input.held_axes;
     motion.yaw_held = state_ == Stabiliser_State::LEVEL;
     motion.following = input.yaw_mode == Yaw_Mode::FOLLOW;
     motion.roll_guarded = roll_guarded_;

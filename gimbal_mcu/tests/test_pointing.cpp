@@ -76,6 +76,9 @@ struct Flight {
     uint64_t tick = 0, now_us = 0;
     uint8_t sequence = 0;
     uint16_t siyi_sequence = 1;
+    bool has_direct = false, quiet = false;  // quiet: the link is heard no more
+    Command direct{};  // given to the next tick, whatever the link has
+    P::Status status{};
     Command_Result last = Command_Result::NONE;
     uint32_t refused = 0;
     int siyi_mode = -1;
@@ -242,15 +245,17 @@ struct Flight {
         if (tamper) tamper(*this);
         P::Motion_Command request;
         Command command{};
-        const bool any = tick % 4 == 2 && link.take_command(now_us, request);
+        const bool any = !quiet && tick % 4 == 2 && link.take_command(now_us, request);
         if (any) command = P::controller_command(request);
-        pointing.step(input, any ? &command : nullptr, output);
+        if (has_direct) command = direct;
+        pointing.step(input, any || has_direct ? &command : nullptr, output);
+        has_direct = false;
         if (output.command_result != Command_Result::NONE && command.mode != Mode::KEEP_ALIVE) {
             last = output.command_result;
             refused += last != Command_Result::ACCEPTED;
         }
         if (tick % 4 == 2) {
-            P::Status status = reporter.report(now_us, Sample{}, any ? &command : nullptr, output, P::Mounting::UNKNOWN);
+            status = reporter.report(now_us, Sample{}, any ? &command : nullptr, output, P::Mounting::UNKNOWN);
             P::add_pointing(pointing.status(), now_us, status);
             link.update(now_us, status);
             uint8_t sent[256];
@@ -267,6 +272,34 @@ struct Flight {
             step();
             if (each) each();
         }
+    }
+    // One message from now on, straight to Pointing. Returns what became of it.
+    Command_Result send(const Command &command)
+    {
+        direct = command;
+        has_direct = true;
+        Command_Result seen = Command_Result::NONE;
+        run(0.001, [&] { if (output.command_result != Command_Result::NONE) seen = output.command_result; });
+        return seen;
+    }
+    Command message(Source source, Mode mode, uint8_t earth, double pitch = 0, double yaw = 0, uint32_t lifetime_us = 1000000) const
+    {
+        Command c{};
+        c.receipt_us = now_us;
+        c.expiry_us = now_us + lifetime_us;
+        c.source = source;
+        c.mode = mode;
+        c.axes = ALL_AXES;
+        c.earth_axes = earth;
+        (mode == Mode::RATE ? c.rate_rads : c.angle_rad)[PITCH] = static_cast<float>(pitch);
+        (mode == Mode::RATE ? c.rate_rads : c.angle_rad)[YAW] = static_cast<float>(yaw);
+        return c;
+    }
+    bool driven() const
+    {
+        bool any = output.enabled_axes != 0;
+        for (const Axis_Output &axis : output.axis) any = any || axis.kind != Drive_Kind::NONE || axis.voltage_v != 0;
+        return any;
     }
     // Arm and wait until targets are accepted.
     void start()
@@ -636,6 +669,348 @@ void reach()
     }
 }
 
+// A refused target shows that its sender is there, and nothing more.
+void lease()
+{
+    constexpr uint8_t LEVEL = 3, HEADING = 7;
+    const Source V = Source::VEHICLE, C = Source::CAMERA;
+    test = "refused targets keep the joints driven";
+    {
+        Flight f(Driver::MAVLINK, false);
+        f.attitude_hz = 0;
+        f.start();
+        double moved = 0;
+        for (int i = 0; i < 120; i++) {
+            if (i % 2 == 0) result("refused", f.send(f.message(V, Mode::ANGLE, HEADING, -0.5, 1)), Command_Result::NO_HEADING);
+            f.run(0.1, [&] { moved = std::max(moved, fabs(f.joint_deg(PITCH)) + fabs(f.joint_deg(YAW))); });
+        }
+        f.healthy();
+        below("joints still, deg", moved, 1.0);
+        test = "another source need not wait for an owner that is only refused";
+        result("a second source, no takeover", f.send(f.message(C, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::ACCEPTED);
+        result("the first one is then refused", f.send(f.message(V, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::LEASE_HELD);
+        f.quiet = true;
+        for (int i = 0; i < 20; i++) {  // and its refusals do not keep the camera's lease
+            f.run(0.4);
+            f.send(f.message(V, Mode::ANGLE, HEADING, -0.5, 1));
+        }
+        yes("lease of the silent camera ends", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
+    }
+    test = "taking over";
+    {
+        Flight f(Driver::MAVLINK, false);
+        f.attitude_hz = 0;
+        f.start();
+        result("owner at work", f.send(f.message(V, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::ACCEPTED);
+        result("no takeover from a fresh owner", f.send(f.message(C, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::LEASE_HELD);
+        Command c = f.message(C, Mode::ANGLE, HEADING, -0.2, 0);
+        c.takeover = true;
+        result("takeover with a refused target", f.send(c), Command_Result::NO_HEADING);
+        yes("takes nothing", f.output.lease_source == V);
+        c = f.message(C, Mode::HOLD, 0);
+        c.takeover = true;
+        result("takeover with a stop", f.send(c), Command_Result::ACCEPTED);
+        yes("takes the lease", f.output.lease_source == C);
+    }
+    test = "one refused message, repeated";
+    {
+        Flight f(Driver::MAVLINK, false);
+        f.attitude_hz = 0;
+        f.start();
+        f.quiet = true;
+        const Command old = f.message(V, Mode::ANGLE, HEADING, -0.5, 0.5, 5000000);
+        result("refused at first", f.send(old), Command_Result::NO_HEADING);
+        f.attitude_hz = 50;
+        f.run(1.5);
+        yes("heading known by now", f.pointing.status().heading_valid);
+        result("still refused", f.send(old), Command_Result::REPLAYED);
+        f.run(1.0);
+        below("nothing moved, deg", fabs(f.joint_deg(PITCH)) + fabs(f.joint_deg(YAW)), 1.0);
+        for (int i = 0; i < 40; i++) {
+            f.run(0.1);
+            f.send(old);
+        }
+        yes("does not renew the lease", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
+    }
+    test = "refusals during a move";
+    {
+        Flight f(Driver::MAVLINK, false);
+        f.attitude_hz = 0;
+        f.start();
+        result("move for 0.5 s", f.send(f.message(V, Mode::RATE, LEVEL, 0, 0.5, 500000)), Command_Result::ACCEPTED);
+        f.run(0.3);
+        between("moving, deg/s", -f.plant.joint_rads()[YAW] / DEG, 15, 40);
+        for (int i = 0; i < 9; i++) {
+            result("refused", f.send(f.message(V, Mode::ANGLE, HEADING, 0, 1)), Command_Result::NO_HEADING);
+            f.run(0.05);
+        }
+        const double at = f.joint_deg(YAW);
+        f.run(1.0);
+        below("ended at its own expiry, moved later deg", fabs(f.joint_deg(YAW) - at), 1.0);
+        below("not before, turned deg", fabs(-at - 13), 4.0);
+    }
+    test = "a stop, then anything in the same millisecond";
+    for (int kind = 0; kind < 3; kind++) {
+        Flight f(Driver::MAVLINK, false);
+        f.attitude_hz = 0;
+        f.start();
+        result("moving", f.send(f.message(V, Mode::RATE, LEVEL, 0, 0.5, 900000)), Command_Result::ACCEPTED);
+        f.run(0.3);
+        while (f.tick % 4 != 2) f.step();
+        f.direct = f.message(V, Mode::HOLD, 0);
+        f.has_direct = true;
+        f.step();
+        f.direct = kind == 0 ? f.message(V, Mode::ANGLE, HEADING, 0, 1) : kind == 1 ? f.message(C, Mode::RATE, LEVEL, 0, 0.5)
+                                                                                   : f.message(V, Mode::KEEP_ALIVE, 0);
+        f.has_direct = true;
+        f.step();
+        f.run(0.15);
+        const double at = f.joint_deg(YAW);
+        f.run(0.4);
+        below("stopped, moved later deg", fabs(f.joint_deg(YAW) - at), 1.0);
+    }
+}
+
+// The profile allows 60 deg/s. The base is still, so that joints and camera turn alike.
+void speeds()
+{
+    for (bool inverted : {false, true}) {
+        constexpr double LIMIT = 66;
+        const Source V = Source::VEHICLE;
+        const auto peak = [&](Flight &f, double seconds) {
+            double fastest = 0;
+            f.run(seconds, [&] { for (double w : f.plant.joint_rads()) fastest = std::max(fastest, fabs(w) / DEG); });
+            return fastest;
+        };
+        Flight f(Driver::MAVLINK, inverted);
+        f.start();
+        test = std::string("fastest move") + side(inverted);
+        result("angle", f.send(f.message(V, Mode::ANGLE, 3, -1.2, 2.0)), Command_Result::ACCEPTED);
+        between("joint speed, deg/s", peak(f, 4), 50, LIMIT);
+        f.send(f.message(V, Mode::RATE, 7, 9, -9));
+        between("rate above the limit, deg/s", peak(f, 0.9), 50, LIMIT);
+        test = std::string("joint and earth targets in turn") + side(inverted);
+        double fastest = 0;
+        for (int i = 0; i < 16; i++) {
+            const double way = i % 2 ? 1 : -1;
+            const uint8_t earth = i % 4 < 2 ? 3 : 7;
+            const Mode mode = i % 8 < 4 ? Mode::ANGLE : i % 3 ? Mode::RATE : Mode::RECENTER;
+            f.send(f.message(V, mode, mode == Mode::RECENTER ? 0 : earth, -0.4 + 0.5 * way, 1.5 * way));
+            fastest = std::max(fastest, peak(f, 0.2 + 0.1 * (i % 5)));
+        }
+        between("joint speed, deg/s", fastest, 30, LIMIT);
+        f.healthy();
+
+        test = std::string("attitude lost in mid-move") + side(inverted);
+        f.send(f.message(V, Mode::ANGLE, 3, 0, -1.5));
+        peak(f, 4);
+        f.send(f.message(V, Mode::ANGLE, 3, -0.9, 1.5));
+        peak(f, 0.7);
+        f.tamper = [](Flight &x) { x.input.imu.gyro[1] = static_cast<int16_t>(32700 + (x.tick & 31)); };
+        peak(f, 0.03);  // false rates are obeyed for 5 ms, which gives a kick
+        fastest = peak(f, 0.07);
+        yes("lost", !f.pointing.status().aligned);
+        f.tamper = nullptr;
+        f.autopilot = [](Flight &x) { x.mavlink_angles(0, -0.9, 1.5, false); };
+        fastest = std::max(fastest, peak(f, 9));
+        between("joint speed until back on target, deg/s", fastest, 40, LIMIT);
+        between("yaw, deg right", -(inverted ? -1 : 1) * f.joint_deg(YAW), 1.5 / DEG - 1, 1.5 / DEG + 1);
+        f.healthy();
+
+        test = std::string("at the joint limits") + side(inverted);
+        f.autopilot = nullptr;
+        fastest = 0;
+        for (double yaw : {4.0, -4.0, 4.0}) {
+            for (int i = 0; i < 10; i++) {
+                f.send(f.message(V, Mode::RATE, yaw > 0 ? 3 : 7, yaw, yaw));
+                fastest = std::max(fastest, peak(f, 0.5));
+            }
+        }
+        f.send(f.message(V, Mode::ANGLE, 7, -0.5, 0));
+        fastest = std::max(fastest, peak(f, 4));
+        between("joint speed, deg/s", fastest, 50, LIMIT);
+        f.healthy();
+    }
+}
+
+// Something else moves or holds a joint while the stabiliser wants it elsewhere.
+void forces()
+{
+    for (int axis = 0; axis < 3; axis++) {
+        static const char *const names[] = {"roll", "pitch", "yaw"};
+        for (int kind = 0; kind < 3; kind++) {
+            static const char *const kinds[] = {" pushed", " held", " held on a moving vehicle"};
+            test = std::string(names[axis]) + kinds[kind];
+            Flight f(Driver::MAVLINK, false, [=](double t) { return kind == 2 ? swing(3, t) : Sim::Base_Motion{}; });
+            f.start();
+            f.autopilot = [](Flight &x) { x.mavlink_angles(0, -0.3, x.base(0).angle_rad[YAW], true); };
+            f.run(3.0);
+            const double at = f.plant.joint_rad()[static_cast<size_t>(axis)];
+            bool reduced = false;
+            double strongest = 0;
+            long n = 0;
+            const auto hand = [&] {
+                const size_t a = static_cast<size_t>(axis);
+                Sim::Vec torque{};
+                if (kind == 0) {
+                    torque[a] = 0.011;  // less than the full drive's
+                } else {  // firmly, 12 degrees away from where the joint was
+                    const double to = at + std::min(1.0, static_cast<double>(n) / 2000) * 12 * DEG;
+                    torque[a] = std::clamp(3 * (to - f.plant.joint_rad()[a]) - 0.01 * f.plant.joint_rads()[a], -0.1, 0.1);
+                }
+                f.plant.disturb(torque);
+                reduced = reduced || (f.output.degraded_axes & axis_bit(static_cast<uint8_t>(axis)));
+                if (++n > 6000 && !f.output.probing) strongest = std::max(strongest, fabs(static_cast<double>(f.output.axis[axis].voltage_v)));
+            };
+            f.run(12.0, hand);
+            yes("still active", f.output.state == State::ACTIVE);
+            between("faults", f.output.fault_bits, 0, 0);
+            if (kind) yes("gave way", reduced);
+            if (kind) below("reduced demand, V", strongest, 2.01);
+            f.plant.disturb({});
+            double fastest = 0, overshoot = 0;
+            f.run(6.0, [&] { fastest = std::max(fastest, fabs(f.plant.joint_rads()[static_cast<size_t>(axis)]) / DEG); });
+            below("comes back, joint speed deg/s", fastest, 100);
+            f.run(1.0, [&] { overshoot = std::max(overshoot, angle_deg(f.camera().forward, wanted(0, -0.3, f.base(0).angle_rad[YAW]).forward)); });
+            below("on target again, deg", overshoot, 1.0);
+            yes("full demand again", f.output.degraded_axes == 0);
+            f.healthy();
+        }
+    }
+}
+
+Sim::Base_Motion turns(int kind, double t)
+{
+    // 90 degree turns at up to 141 deg/s, and banks and dives of 20 degrees at up to 105 deg/s.
+    Sim::Base_Motion m;
+    const auto wave = [](double x) { return (1 - cos(2 * M_PI * x)) / 2; };
+    const double since = t - 7;
+    if (since > 0) {
+        if (kind == 0) m.angle_rad[YAW] = 90 * DEG * wave(since / 2);
+        if (kind == 1) m.angle_rad[PITCH] = 20 * DEG * wave(since / 0.6);
+        if (kind == 2) m.angle_rad[ROLL] = 20 * DEG * wave(since / 0.6);
+    }
+    return m;
+}
+
+void wiring()
+{
+    for (bool inverted : {false, true}) {
+        for (int kind = 0; kind < 7; kind++) {
+            static const char *const names[] = {"swinging in roll", "swinging in pitch", "swinging in yaw", "swinging in all axes",
+                                                "quick turns", "quick dives", "quick banks"};
+            test = std::string("no false trip, vehicle ") + names[kind] + side(inverted);
+            Flight f(Driver::MAVLINK, inverted, [kind](double t) { return kind < 4 ? swing(kind, t) : turns(kind - 4, t); });
+            f.start();
+            bool suspected = false;
+            for (bool lock : {true, false}) {
+                f.autopilot = [lock](Flight &x) { x.mavlink_angles(0, -0.3, 0.1, lock); };
+                f.run(10.0, [&] { suspected = suspected || f.output.probing || f.output.degraded_axes; });
+            }
+            yes("never even suspected", !suspected);
+            f.healthy();
+        }
+    }
+    for (int axis = 0; axis < 3; axis++) {
+        for (int base = 0; base < 5; base++) {
+            for (bool late : {false, true}) {
+                static const char *const names[] = {"roll", "pitch", "yaw"};
+                static const char *const bases[] = {" on a still vehicle", " swinging in roll", " swinging in pitch", " swinging in yaw", " swinging in all axes"};
+                test = std::string("reversed ") + names[axis] + (late ? " in flight," : " from the start,") + bases[base];
+                Flight f(Driver::MAVLINK, false, [base](double t) { return base ? swing(base - 1, t) : Sim::Base_Motion{}; });
+                const size_t a = static_cast<size_t>(axis);
+                if (late) {
+                    f.start();
+                    f.autopilot = [](Flight &x) { x.mavlink_angles(0, -0.3, 0.1, true); };
+                    f.run(4.0);
+                } else {
+                    f.run(0.01);
+                    f.pointing.arm(Source::VEHICLE);
+                    f.run(0.002);
+                }
+                f.plant.config().motor_sign[a] = -1;
+                const double from = f.plant.joint_rad()[a];
+                double travel = 0;
+                long ticks = 0;
+                f.run(4.0, [&] {
+                    if (f.output.state == State::ACTIVE) ticks++, travel = std::max(travel, fabs(f.plant.joint_rad()[a] - from) / DEG);
+                });
+                yes("caught", (f.output.fault_bits & fault_bit(Fault::OPPOSED)) != 0);
+                below("travel under power, deg", travel, 6.0);
+                yes("nothing driven afterwards", !f.driven());
+            }
+        }
+    }
+}
+
+// Any failure on any axis turns every drive off in the same tick, and for good.
+void inhibits()
+{
+    const struct { const char *name; std::function<void(Flight &)> tamper; uint32_t faults; } FAILURES[] = {
+        {"drive failure on roll", [](Flight &x) { x.input.drive_fault_axes = 1; }, fault_bit(Fault::DRIVE)},
+        {"drive failure on yaw", [](Flight &x) { x.input.drive_fault_axes = 4; }, fault_bit(Fault::DRIVE)},
+        {"calibration lost on pitch", [](Flight &x) { x.input.calibrated_axes = 5; }, fault_bit(Fault::UNCALIBRATED)},
+        {"encoder jump", [](Flight &x) { x.input.encoder.count[1] = static_cast<uint16_t>((x.input.encoder.count[1] + 900) % 4096); }, fault_bit(Fault::AXIS_INVALID)},
+    };
+    for (const auto &failure : FAILURES) {
+        for (unsigned phase = 0; phase < 4; phase++) {
+            test = std::string(failure.name) + ", tick " + std::to_string(phase) + " of 4";
+            Flight f(Driver::MAVLINK, false, [](double t) { return swing(3, t); });
+            f.start();
+            f.autopilot = [](Flight &x) { x.mavlink_angles(0, -0.3, 0.1, false); };
+            f.run(1.0);
+            while (f.tick % 4 != phase) f.step();
+            yes("driven before", f.driven() && f.output.enabled_axes == ALL_AXES);
+            f.tamper = failure.tamper;
+            const uint64_t at = f.now_us + 250;
+            unsigned late = 0;
+            const bool jump = failure.faults == fault_bit(Fault::AXIS_INVALID);
+            // The jump must show in several samples before it counts. The others act at once.
+            for (int i = 0; i < (jump ? 40 : 1); i++) f.step();
+            late += f.driven();
+            f.tamper = nullptr;
+            f.input.drive_fault_axes = 0;
+            f.run(1.0, [&] { late += f.driven(); });
+            between("ticks driven after the failure", late, 0, 0);
+            yes("latched", f.output.state == State::FAULT && f.output.fault_bits == failure.faults);
+            between("in the status", f.status.fault_bits, failure.faults, failure.faults);
+            between("health failed", f.status.health, 3, 3);
+            if (failure.faults == fault_bit(Fault::DRIVE)) yes("time of the failure kept", f.output.drive_fault_time_us == at);
+            yes("arming refused", !f.pointing.arm(Source::VEHICLE) || (f.run(0.01), !f.driven()));
+            yes("cleared", f.pointing.clear_fault());
+            f.run(0.01);
+            yes("not driven until armed", !f.driven());
+        }
+    }
+    test = "disarmed";
+    for (unsigned phase = 0; phase < 4; phase++) {
+        Flight f(Driver::MAVLINK, false);
+        f.start();
+        while (f.tick % 4 != phase) f.step();
+        f.pointing.disarm();
+        unsigned late = 0;
+        f.run(0.5, [&] { late += f.driven(); });
+        between("ticks driven after disarming", late, 0, 0);
+    }
+    test = "refusals in the status";
+    {
+        Flight f(Driver::MAVLINK, false);
+        f.attitude_hz = 0;
+        f.run(0.01);
+        f.pointing.arm(Source::VEHICLE);
+        f.run(0.05);
+        f.send(f.message(Source::VEHICLE, Mode::ANGLE, 3, -0.2));
+        f.run(0.1);
+        between("no attitude", f.status.refusal, 13, 13);
+        f.run(4.0);
+        between("forgotten", f.status.refusal, 0, 0);
+        f.send(f.message(Source::VEHICLE, Mode::ANGLE, 7, -0.2));
+        f.run(0.1);
+        between("no heading", f.status.refusal, 14, 14);
+        f.healthy();
+    }
+}
+
 const struct { const char *name, *id; void (*run)(); } CASES[] = {
     {"hold-mavlink-upright", "POINT-RI-02", [] { hold(Driver::MAVLINK, false); }},
     {"hold-mavlink-inverted", "POINT-RI-02", [] { hold(Driver::MAVLINK, true); }},
@@ -645,6 +1020,11 @@ const struct { const char *name, *id; void (*run)(); } CASES[] = {
     {"refusals", "POINT-REFUSE", refusals},
     {"losses", "POINT-LOSS", losses},
     {"reach", "POINT-LIMIT", reach},
+    {"lease", "POINT-LEASE", lease},
+    {"speeds", "POINT-SPEED", speeds},
+    {"forces", "POINT-FORCE", forces},
+    {"wiring", "POINT-WIRING", wiring},
+    {"inhibits", "POINT-INHIBIT", inhibits},
 };
 
 // The whole chain on random plants: all axes swinging, lock, a 95 degree turn, then follow.

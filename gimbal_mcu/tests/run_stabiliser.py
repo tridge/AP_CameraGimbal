@@ -21,7 +21,7 @@ CORE = ("kinematics", "imu", "estimator", "sensor_guard", "vehicle_aid", "stabil
 # Everything from ArduPilot's bytes to the motor voltage.
 CHAIN = ("controller", "monitor", "pid_voltage", "profile", "trajectory", "pointing")
 POINTING_CASES = ("hold-mavlink-upright", "hold-mavlink-inverted", "hold-siyi-upright", "hold-siyi-inverted",
-                  "directions", "refusals", "losses", "reach")
+                  "directions", "refusals", "losses", "reach", "lease", "speeds", "forces", "wiring", "inhibits")
 VOLTAGE = "-DGIMBAL_ALGORITHM_PID_VOLTAGE"
 CASES = ("kinematics", "rates", "imu", "estimator", "aiding", "modes", "follow", "still", "faults", "stuck", "limits")
 REPLAY_PYTHON = Path(os.environ.get("GIMBAL_REPLAY_PYTHON", Path.home() / "gimble/.venv/bin/python"))

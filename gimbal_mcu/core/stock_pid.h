@@ -40,6 +40,8 @@ public:
         return output_;
     }
 
+    void bound_integral(float limit) { integral_ = clamp(integral_, limit); }
+
     float error() const { return error_; }
     float integral() const { return integral_; }
     float output() const { return output_; }

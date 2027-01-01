@@ -123,7 +123,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     constexpr float JOINT_PER_VOLT[AXIS_COUNT] = {1.0f, -1.0f, -1.0f};
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         Frozen &f = frozen_[i];
-        const bool watched = (m.stabilising || m.centring) && !(m.near_stop_axes & axis_bit(i)) &&
+        const bool watched = (m.stabilising || m.centring) && !((m.near_stop_axes | m.held_axes) & axis_bit(i)) &&
                              !(i == YAW && m.yaw_held);
         // A newly detected mounting changes the attitude without any movement.
         const bool renumbered = fabsf(m.camera_rad[i] - f.last_camera_rad) > 0.1f;
@@ -141,7 +141,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             // normal in follow mode, so yaw then needs much longer evidence.
             const float turned = fabsf(m.camera_rad[i] - f.camera_rad);
             stuck = i == YAW && m.following ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
-                                            : turned > TURNED_RAD;
+                                            : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
         } else {
             const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
             if (fabsf(direction) >= 1.0f) {

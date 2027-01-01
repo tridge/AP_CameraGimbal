@@ -226,7 +226,7 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     }
     lease_source_ = source;
     lease_start_us_ = now_us;
-    accepted_us_ = now_us;
+    refused_us_ = 0;
     stopped_ = false;
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
@@ -259,7 +259,7 @@ Command_Result Controller::check_command(uint64_t now_us, const Command &command
     if (command.mode > Mode::KEEP_ALIVE) {
         return Command_Result::BAD_MODE;
     }
-    const bool available = command.takeover || now_us - accepted_us_ >= profile_.lease_us;
+    const bool available = command.takeover || (refused_us_ && now_us - refused_us_ >= profile_.lease_us);
     if (command.source != lease_source_ && (!available || command.mode == Mode::KEEP_ALIVE)) {
         return Command_Result::LEASE_HELD;
     }
@@ -287,11 +287,11 @@ void Controller::accept(const Command &command)
     stopped_ = command.mode == Mode::HOLD || (stopped_ && command.receipt_us == last_receipt_us_);
     lease_source_ = command.source;
     lease_start_us_ = command.receipt_us;
-    accepted_us_ = command.receipt_us;
     last_receipt_us_ = command.receipt_us;
     if (command.mode == Mode::KEEP_ALIVE) {
         return;
     }
+    refused_us_ = 0;
     motion_expiry_us_ = command.expiry_us;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         if (!(present_axes_ & axis_bit(i))) {
@@ -320,9 +320,10 @@ void Controller::accept(const Command &command)
 bool Controller::control(const Sample &sample, float dt_s, Output &output)
 {
     // Work on a private copy so a late axis failure cannot leave earlier axes enabled.
-    Axis_Output demand[AXIS_COUNT]{};
+    Axis_Output demand[AXIS_COUNT];
     uint8_t saturated_axes = 0;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        demand[i] = Axis_Output{};
         if (!(present_axes_ & axis_bit(i))) {
             continue;
         }
@@ -398,7 +399,10 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     pointing_ = pointing;
     // The caller may share these records with an interrupt or reuse them.
     const Sample sample = input;
-    const Command command = request ? *request : Command{};
+    Command command;  // used only after a request has filled it
+    if (request) {
+        command = *request;
+    }
 
     count_up(counters_.ticks);
     const uint64_t previous_us = last_us_;
@@ -451,6 +455,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
                 lease_start_us_ = command.receipt_us;
                 last_receipt_us_ = command.receipt_us;
                 stopped_ = true;
+                refused_us_ = refused_us_ ? refused_us_ : command.receipt_us;
             }
         }
     }

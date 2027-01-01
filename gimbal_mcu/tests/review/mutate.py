@@ -35,16 +35,16 @@ MUTATIONS = (
     ("update_while_active", C, "state_ == State::ACTIVE || state_ == State::BOOT ||", "state_ == State::BOOT ||"),
     ("arm_request_survives_disarm", C, "    arm_source_ = Source::NONE;\n    if (state_ == State::ACTIVE)", "    if (state_ == State::ACTIVE)"),
     ("arm_request_survives_stop", C, "    arm_source_ = Source::NONE;\n    stop_reason_", "    stop_reason_"),
-    ("lease_from_now", C, "lease_start_us_ = command.receipt_us;", "lease_start_us_ = last_us_;"),
+    ("lease_from_now", C, "lease_source_ = command.source;\n    lease_start_us_ = command.receipt_us;", "lease_source_ = command.source;\n    lease_start_us_ = last_us_;"),
     ("lease_boundary", C, "now_us - lease_start_us_ >= profile_.lease_us", "now_us - lease_start_us_ > profile_.lease_us"),
     ("motion_expiry_boundary", C, "now_us >= motion_expiry_us_", "now_us > motion_expiry_us_"),
     ("expired_boundary", C, "now_us >= command.expiry_us", "now_us > command.expiry_us"),
     ("lifetime_boundary", C, "command.expiry_us - command.receipt_us > profile_", "command.expiry_us - command.receipt_us >= profile_"),
     ("lifetime_wraps", C, "command.expiry_us <= command.receipt_us ||", ""),
     ("arm_receipt_not_set", C, "last_receipt_us_ = now_us;", ""),
-    ("receipt_not_advanced", C, "    last_receipt_us_ = command.receipt_us;\n", ""),
-    ("keep_alive_takes_over", C, "!command.takeover || command.mode == Mode::KEEP_ALIVE", "!command.takeover"),
-    ("keep_alive_extends_motion", C, "    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }\n    motion_expiry_us_ = command.expiry_us;", "    motion_expiry_us_ = command.expiry_us;\n    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }"),
+    ("receipt_not_advanced", C, "    last_receipt_us_ = command.receipt_us;\n    if (command.mode", "    if (command.mode"),
+    ("keep_alive_takes_over", C, "!available || command.mode == Mode::KEEP_ALIVE", "!available"),
+    ("keep_alive_extends_motion", C, "    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }\n    refused_us_ = 0;\n    motion_expiry_us_ = command.expiry_us;", "    motion_expiry_us_ = command.expiry_us;\n    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }"),
     ("absent_axes_accepted", C, "command.axes == 0 || (command.axes & ~present_axes_)", "command.axes == 0"),
     ("unselected_axes_keep_moving", C, "(command.axes & axis_bit(i)) ? command.mode : Mode::HOLD;", "(command.axes & axis_bit(i)) ? command.mode : mode_[i];"),
     ("earth_frame_as_joint", C, "command.earth_axes != 0", "false"),
@@ -129,7 +129,7 @@ MUTATIONS = (
     ("voltage_negative_saturation_missed", V, " || voltage_v <= -pid_.torque_limit", ""),
     ("voltage_rate_ignored", V, "error_rad, rate_rads, dt_s, &", "error_rad, 0.0f, dt_s, &"),
     ("voltage_integral_gain", V, "{gains.kp, gains.ki, gains.kd,", "{gains.kp, 0.0f, gains.kd,"),
-    ("monitor_keeps_last_arm", M, "    *this = fresh;\n", "    (void)fresh;\n"),
+    ("monitor_keeps_last_arm", M, "    degraded_ = Degraded::NONE;\n    probing_ =", "    probing_ ="),
     ("stall_clock_from_zero", M, "    stall_since_us_ = now_us;\n    tracking_since_us_ = now_us;\n    hold", "    tracking_since_us_ = now_us;\n    hold"),
     ("tracking_clock_from_zero", M, "    tracking_since_us_ = now_us;\n    hold", "    hold"),
     ("hold_clock_from_zero", M, "    hold_since_us_ = now_us;\n    mismatch", "    mismatch"),
@@ -202,16 +202,77 @@ EQUIVALENT = {
 }
 
 
+# Where the stabiliser and the controller meet. test_pointing must notice each of these.
+PT, ST, SG, AD = "core/pointing.cpp", "core/stabiliser.cpp", "core/sensor_guard.cpp", "protocols/adapter.h"
+POINTING = (
+    ("refusal_lets_lease_end", C, "command.source == lease_source_ && output.command_result == pointing_->frame_result", "false"),
+    ("any_refusal_renews_lease", C, "pointing_ && command.source == lease_source_ &&", "pointing_ &&"),
+    ("refused_message_starts_later", C, "                stopped_ = true;\n", ""),
+    ("refused_message_renews_for_ever", C, "motion later, and another source need not wait for an owner that is only refused.\n                lease_start_us_ = command.receipt_us;",
+     "motion later, and another source need not wait for an owner that is only refused.\n                lease_start_us_ = now_us;"),
+    ("refused_owner_locks_others_out", C, "(refused_us_ && now_us - refused_us_ >= profile_.lease_us)", "false"),
+    ("one_refusal_loses_lease", C, "now_us - refused_us_ >= profile_.lease_us)", "true)"),
+    ("old_refusals_count", C, "    refused_us_ = 0;\n    motion_expiry_us_", "    motion_expiry_us_"),
+    ("monitor_sees_joint_trajectory", C, "pointing_ ? pointing_->error_rad[i] : ", ""),
+    ("drive_fault_dropped", PT, "sample.drive_fault_axes = drive_fault_axes_;", "sample.drive_fault_axes = 0;"),
+    ("short_drive_fault_missed", PT, "drive_fault_axes_ |= input", "drive_fault_axes_ = input"),
+    ("drive_fault_waits", PT, "stabilised_.faults || drive_fault_axes_ ||", "stabilised_.faults ||"),
+    ("drive_fault_time_lost", PT, "sample.drive_fault_time_us = drive_fault_time_us_;", "sample.drive_fault_time_us = 0;"),
+    ("short_calibration_loss_missed", PT, "uncalibrated_axes_ |= static_cast<uint8_t>(", "uncalibrated_axes_ = static_cast<uint8_t>("),
+    ("calibration_loss_waits", PT, "drive_fault_axes_ || uncalibrated_axes_ ||", "drive_fault_axes_ ||"),
+    ("disarm_waits", PT, " ||\n                         controller_.state() != State::ACTIVE;", ";"),
+    ("probe_overwritten", PT, "!supervised && !controller_.testing(i)", "!supervised"),
+    ("stop_replaced_by_refused", PT, " && !(has_pending_ && pending_.mode == Mode::HOLD)", ""),
+    ("motion_never_expires", PT, "now_us >= controller_.motion_expiry_us()", "false"),
+    ("profile_speed_ignored", PT, "        config.rate_max_rads[i] = fminf(axis.rate_max_rads, config.rate_max_rads[i]);\n", ""),
+    ("held_axes_not_told", PT, "input_.held_axes = output.degraded_axes;", ""),
+    ("reduced_limit_ignored", PT, "            const float limit = controller_.demand_limit(i);\n            held_.axis[i].voltage_v = clamp(q_voltage(i, stabilised_.q_v[i]), limit);",
+     "            held_.axis[i].voltage_v = q_voltage(i, stabilised_.q_v[i]);", "input_.voltage_limit_v[i] = active ? controller_.demand_limit(i) : 0.0f;", "input_.voltage_limit_v[i] = active ? 5.0f : 0.0f;"),
+    ("error_sign", PT, "demand.error_rad[i] = joint_sign(i) *", "demand.error_rad[i] ="),
+    ("pitch_rate_unlimited", ST, "clamp(input.rate_rads[PITCH], config_.rate_max_rads[PITCH])", "input.rate_rads[PITCH]"),
+    ("yaw_rate_unlimited", ST, "clamp(input.rate_rads[YAW], config_.rate_max_rads[YAW])", "input.rate_rads[YAW]"),
+    ("roll_rate_unlimited", ST, "clamp(input.rate_rads[ROLL], config_.rate_max_rads[ROLL])", "input.rate_rads[ROLL]"),
+    ("slew_at_stock_speed", ST, "1.5f * (rate_max_rads / Stabiliser::RATE_MAX_RADS)", "1.5f"),
+    ("slew_starts_at_full_speed", ST, "fminf(speed + 0.003f, ", "fmaxf(speed + 0.003f, "),
+    ("centre_too_fast", ST, "fminf(centre_rads_, config_.rate_max_rads[i])", "(1.5f * config_.rate_max_rads[i])"),
+    ("centre_starts_at_full_speed", ST, "fminf(centre_rads_ + ACCEL_RADSS * SHAPE_S, RATE_MAX_RADS)", "RATE_MAX_RADS"),
+    ("held_axis_winds_up", ST, "rate_[i].bound_integral(HELD_INTEGRAL_V);", ""),
+    ("attitude_loss_keeps_target", ST, "    holding_ = true;\n    stop();", "    holding_ = true;"),
+    ("attitude_loss_recentres", ST, "    holding_ = true;\n    stop();", "    stop();"),
+    ("held_joint_called_stuck", SG, "(m.near_stop_axes | m.held_axes)", "m.near_stop_axes"),
+    ("refusal_not_reported", AD, "            refusal_ = output.command_result;\n", ""),
+    ("refusal_reported_for_ever", AD, " || now_us - refused_us_ >= REFUSAL_US", ""),
+    ("calibration_not_reported", AD, "out.fault_bits = output.fault_bits;", "out.fault_bits = output.fault_bits & 0x3ffff;"),
+)
+POINTING_CASES = ("inhibits", "lease", "refusals", "forces", "wiring", "speeds", "losses", "directions", "reach")
+
+
+def check_pointing(copy, work):
+    program = build.build("test_pointing", [copy / "tests/test_pointing.cpp", copy / "sim/gimbal_plant.cpp", *sorted((copy / "protocols").glob("*.cpp"))],
+                          "pid_voltage", ["-O2", "-I", build.MCU.parent / "include"], copy, work, quiet=True,
+                          core=(*build.CONTROLLER, *build.STABILISER))
+    if not program:
+        return "compiler"
+    for case in POINTING_CASES:
+        if subprocess.run([program, case], capture_output=True, timeout=600).returncode:
+            return f"test_pointing {case}"
+    return None
+
+
 def check(mutation, root):
     """Returns the name of the test that noticed, or None."""
-    name, file, old, new = mutation
+    name, file, *edits = mutation
     copy = root / name / "gimbal_mcu"
     shutil.copytree(build.MCU, copy, ignore=shutil.ignore_patterns("__pycache__", "renode"))
     target = copy / file
     text = target.read_text()
-    if text.count(old) != 1:
-        raise RuntimeError(f"mutation {name} matches {text.count(old)} times")
-    target.write_text(text.replace(old, new))
+    for old, new in zip(edits[::2], edits[1::2]):
+        if text.count(old) != 1:
+            raise RuntimeError(f"mutation {name} matches {text.count(old)} times")
+        text = text.replace(old, new)
+    target.write_text(text)
+    if mutation in POINTING or name == "none_pointing":
+        return check_pointing(copy, root / name)
     traces = []
     for test, algorithm in (("test_core", "pid_min"), *(("test_profiles", algorithm) for algorithm in build.BOARD)):
         program = build.build(test, [copy / f"tests/{test}.cpp"], algorithm, ["-O2"], copy, root / name, quiet=True)
@@ -238,17 +299,18 @@ def check(mutation, root):
 def main():
     names = [argument for argument in sys.argv[1:] if "/" not in argument]
     part, parts = next((map(int, argument.split("/")) for argument in sys.argv[1:] if "/" in argument), (0, 1))
-    chosen = [m for m in MUTATIONS if not names or m[0] in names][part::parts]
-    chosen.insert(0, ("none", C, "namespace Gimbal {", "namespace Gimbal {"))
+    chosen = [m for m in (*MUTATIONS, *POINTING) if not names or m[0] in names][part::parts]
+    untouched = ("namespace Gimbal {", "namespace Gimbal {")
+    chosen[:0] = [("none", C, *untouched), ("none_pointing", C, *untouched)]
     with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(build.JOBS) as pool:
         results = list(pool.map(lambda m: check(m, Path(directory)), chosen))
-    if results[0]:
-        sys.exit(f"the unmodified tree fails: {results[0]}")
-    for (name, file, *_), caught in zip(chosen[1:], results[1:]):
+    if results[0] or results[1]:
+        sys.exit(f"the unmodified tree fails: {results[:2]}")
+    for (name, file, *_), caught in zip(chosen[2:], results[2:]):
         result = "caught" if caught else "equal" if name in EQUIVALENT else "MISSED"
         print(f"{result:8}{name:36}{file:28}{caught or EQUIVALENT.get(name, '')}")
-    missed = sum(not caught and name not in EQUIVALENT for (name, *_), caught in zip(chosen[1:], results[1:]))
-    print(f"{len(chosen) - 1} mutations, {missed} missed")
+    missed = sum(not caught and name not in EQUIVALENT for (name, *_), caught in zip(chosen[2:], results[2:]))
+    print(f"{len(chosen) - 2} mutations, {missed} missed")
     return missed != 0
 
 
