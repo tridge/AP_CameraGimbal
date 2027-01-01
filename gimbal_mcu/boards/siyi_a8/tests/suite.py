@@ -369,7 +369,8 @@ def serial_faults(ports):
                 need(got in want, f"port {port}: health {got}, not {want}")
                 x.transmit_hang, sent = set(), len(x.transmitted[port])
                 accepted = service(x, "uart_write", index[port], 0x2000E000, 40)
-                need(accepted == (0 if FAILED in want else 40), f"port {port} took {accepted} bytes")
+                # a failed port accepts data only during one of its slow retries
+                need(accepted == 40 or FAILED in want and accepted == 0, f"port {port} took {accepted} bytes")
                 x.run(0.02)
                 need(len(x.transmitted[port]) - sent == accepted, f"port {port} did not send")
         return check
@@ -425,6 +426,54 @@ def serial_faults(ports):
         "receive DMA cannot be enabled": (dma_dead, health((FAILED,)), 2.5),
         "receiver stuck in overrun": (receive_stuck, health((FAILED,)), 2.5),
         "transmitter stuck": (refill, health((FAILED,)), 2.5)}, 2.5)
+
+
+def long_serial_fault():
+    """Both links dead for 10 s: reported as failed, retried slowly, then working again."""
+    states = []
+
+    def break_links(x):
+        x.receive_dead = x.transmit_hang = {3, 5}
+        for a in (0x40020030, 0x40020094):
+            x.w32(a, 0)
+        x.keep_writing = [0, 1]
+        began = x.time
+
+        def mend(y):
+            if y.time - began > 10e6:
+                y.receive_dead = y.transmit_hang = set()
+        x.at("adc_poll", mend)
+        x.at("leds_set", lambda y: states.append((y.time - began, y.status())))
+
+    def check(x):
+        during = [s for t, s in states if 2e6 < t < 9.9e6]
+        need(during and all(s == (2, 3, 3, 1, 1) for s in during), f"status during the fault {set(during)}")
+        need(x.status() == (1, 1, 1, 1, 1), f"status after the fault {x.status()}")
+        restarts = [x.r32(service(x, "uart_counters", i) + 12) for i in (0, 1)]
+        need(all(12 <= n <= 17 for n in restarts), f"{restarts} restarts")
+        for i, port in ((0, 3), (1, 5)):
+            x.keep_writing, sent = [], len(x.transmitted[port])
+            x.run(0.05)
+            sent = len(x.transmitted[port])
+            need(service(x, "uart_write", i, 0x2000E000, 40) == 40, "write refused")
+            x.run(0.02)
+            need(len(x.transmitted[port]) - sent == 40, "does not send")
+    return same_flight({"both links": (break_links, check, 12.5)}, 12.5)
+
+
+def link_status():
+    """Health on the scale of the STATUS message: 0 unknown, 1 ok, 2 degraded, 3 failed."""
+    for variant, usb in (("locked", 0), ("usb", 1)):
+        m = machine(variant)
+        m.boot(power_loss=True)
+        need(m.run(1.2) is None and m.status() == (1, 1, 1, 1, usb), f"{variant}: {m.status()}")
+    m.put("test_usb_fault", 1)
+    need(m.run(0.3) is None and m.status() == (2, 1, 1, 1, 3), f"USB dead: {m.status()}")
+    m.put("test_usb_fault", 0)
+    m.adc_hang = True
+    need(m.run(2.5) is None and m.status() == (2, 1, 1, 3, 1), f"ADC dead: {m.status()}")
+    m.adc_hang = False
+    need(m.run(2.5) is None and m.status() == (1, 1, 1, 1, 1), f"ADC back: {m.status()}")
 
 
 def service_faults():
@@ -1235,7 +1284,8 @@ def host_logic():
 
 
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
-    loader_ignores_marks, stack_margin, good_image_after_failures, no_usb_fallback, command_expiry,
+    loader_ignores_marks, stack_margin, good_image_after_failures, no_usb_fallback, command_expiry, long_serial_fault,
+    link_status,
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
     serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, with_controller, host_logic)}
@@ -1279,6 +1329,8 @@ MUTANTS = {
     "trusted-without-usb": ("usb-capability", "locked", B + "main.cpp", "#if SIYI_A8_USB_LOADER_ENTRY", "#if 1"),
     "link-fault-resets": ("serial-faults-camera", "flight", B + "main.cpp", "        steps |= STEP_UARTS;\n",
                           "        steps |= uart_health(PORT_CAMERA) == Link_Health::WORKING ? uint32_t{STEP_UARTS} : 0U;\n"),
+    "no-slow-retry": ("long-serial-fault", "flight", D + "recovery.h", "        restarts_++;\n        return true;",
+                      "        restarts_++;\n        return health_ != Link_Health::FAILED;"),
     "link-not-restarted": ("serial-faults-camera", "flight", B + "uart.cpp", "            start(i);  // again\n", ""),
     "tick-masked": ("masked-sections", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();",
                     "const uint32_t mask = mask_shared();\n    __asm volatile(\"cpsid i\\n cpsie i\");"),

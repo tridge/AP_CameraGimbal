@@ -179,10 +179,8 @@ void main_loop()
             steps = 0;
 
             blink = (blink + 1) % 50;
-            const bool impaired = !clock_state.crystal_ok || !imu_identified() ||
-                                  uart_health(PORT_EXTERNAL) != Link_Health::WORKING ||
-                                  uart_health(PORT_CAMERA) != Link_Health::WORKING ||
-                                  adc_health() != Link_Health::WORKING;
+            board_health_update();
+            const bool impaired = board_health_latest().overall != Status_Health::OK;
             leds_set(impaired && blink < 25, blink < 25);
         }
         __asm volatile("wfi");

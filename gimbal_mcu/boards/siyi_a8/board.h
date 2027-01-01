@@ -99,8 +99,8 @@ uint32_t sensors_completed();
 uint32_t sensors_timeouts();
 bool imu_identified();
 
-// Serial ports. A fault stays in its port: the port is restarted a few times and then marked
-// failed. A failed port reads nothing and refuses writes.
+// Serial ports. A fault stays in its port: the port is restarted a few times, then marked
+// failed and retried once a second. Between retries it reads nothing and refuses writes.
 enum Port : uint8_t { PORT_EXTERNAL, PORT_CAMERA, PORT_COUNT };
 struct Port_Counters {
     uint32_t receive_overflows;   // receive gaps: unread bytes were dropped
@@ -168,6 +168,16 @@ void integration_poll(uint64_t now_us);
 extern "C" void usb_loader_entry(uint64_t now_us);
 void usb_entry_report(uint64_t now_us);
 bool usb_entry_alive();
+
+// Health for the STATUS message 6B/60 in include/apcam/gimbal_mcu_link.h, on the scale of
+// its health byte. The message has room for overall only. A lost service degrades the
+// board but never fails it, since stabilisation goes on. Controller faults are not included.
+enum class Status_Health : uint8_t { UNKNOWN, OK, DEGRADED, FAILED };
+struct Board_Health {
+    Status_Health overall, external_link, camera_link, adc, usb;  // usb unknown: no driver
+};
+void board_health_update();  // main loop, 50 Hz
+const Board_Health &board_health_latest();
 
 // The only way for a protocol to enter the factory loader. The loader was proven to
 // listen on USB alone: entered for a request from a serial link, it would strand the
