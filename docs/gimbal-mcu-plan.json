@@ -1,8 +1,7 @@
 {
   "schema_version": 1,
   "spec": "gimbal-mcu.md",
-  "scope": "offline_only",
-  "first_goal": 3,
+  "scope": "automated_tests_offline_only",
   "artifact_root": "build/gimbal_mcu",
   "existing_baseline": "make -f tools/dev.mk gimbal-mcu-test",
   "shared_paths_for_planned_tasks": [
@@ -26,7 +25,8 @@
       "acceptance": [
         "Six current host tests pass",
         "Record source fingerprint, tools and test log"
-      ]
+      ],
+      "summary": "Record revision, tools and six passing baseline tests."
     },
     {
       "id": 1,
@@ -51,7 +51,8 @@
         "Identical input replays identically on one build",
         "Run strict GNU C++17 host tests with sanitizers and link the C11 PID through a C ABI",
         "Verify section 2 unit conventions, signed SIYI counts, angular rate integration and time conversion"
-      ]
+      ],
+      "summary": "Test controller timing, arming, fault handling and deterministic replay."
     },
     {
       "id": 2,
@@ -76,7 +77,8 @@
         "Reject mismatched input, drive, absent axis and incompatible gains",
         "Check included and excluded code in maps",
         "Pass synthetic budget at equality and reject one-byte and one-microsecond overruns"
-      ]
+      ],
+      "summary": "Exercise two board profiles, compile-time selection and resource limits."
     },
     {
       "id": 3,
@@ -102,7 +104,8 @@
         "Verify measured pose, rate release, recenter and dropped stops",
         "Verify fault, disarm and explicit recovery from stale input",
         "Persist and replay the first failing tick of a deliberate negative test"
-      ]
+      ],
+      "summary": "Drive the three-axis A8 plant through the C++ core in both orientations."
     },
     {
       "id": 4,
@@ -126,7 +129,8 @@
         "Report all three axes and held-out loads against baseline",
         "Reject invalid gains, unsupported drives, non-finite trials and regressions",
         "Repeat deterministic trials without changing stored configuration"
-      ]
+      ],
+      "summary": "Validate offline gains on independent loads and replay failures."
     },
     {
       "id": 5,
@@ -137,7 +141,9 @@
       "paths": [
         "gimbal_mcu/protocols/",
         "sitl/",
-        "camera_app/tests/"
+        "camera_app/tests/",
+        "camera_app/src/",
+        "web/"
       ],
       "target_status": "planned",
       "argv": [
@@ -150,8 +156,10 @@
         "Exercise actual Linux service with replacement controller selected and proven",
         "Run original SITL and MCU UART regressions separately",
         "Verify added MAVLink and MT11 compatibility cases in section 5",
-        "Fail if replacement tests use the stock simulator"
-      ]
+        "Fail if replacement tests use the stock simulator",
+        "Exercise browser and scripted settings readback, persistence, rejection, leases and reconnect through the existing server with no new roles or MCU login."
+      ],
+      "summary": "Verify Linux, ArduPilot SITL and browser/script parity."
     },
     {
       "id": 6,
@@ -172,11 +180,201 @@
         "gimbal-mcu-renode-test"
       ],
       "acceptance": [
-        "Produce a diagnostic ELF and memory report for declared regions",
-        "Run reset, timer, fault and UART fixtures in Renode with stub inventory",
-        "Prove actuator writes are absent and outputs remain inhibited",
-        "Leave physical timing and stack qualification explicitly unverified"
-      ]
+        "Validate diagnostic ELF, linker map and explicit peripheral inventory",
+        "Run RN-01 through RN-08 including independent write monitors and negative controls",
+        "Require zero forbidden writes and inhibited outputs throughout diagnostic scenarios",
+        "Report physical timing, stack and hardware fidelity as unverified"
+      ],
+      "spec_anchor": "renode-diagnostic-specification",
+      "profile": "siyi_a8_diag",
+      "checks": [
+        "RN-01",
+        "RN-02",
+        "RN-03",
+        "RN-04",
+        "RN-05",
+        "RN-06",
+        "RN-07",
+        "RN-08"
+      ],
+      "summary": "Run inhibited Renode diagnostics RN-01 through RN-08."
+    },
+    {
+      "id": 7,
+      "name": "renode-plant",
+      "depends_on": [
+        3,
+        6
+      ],
+      "paths": [
+        "gimbal_mcu/boards/sim_a8_renode/",
+        "gimbal_mcu/sim/renode/",
+        "gimbal_mcu/sim/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-renode-plant-test"
+      ],
+      "spec_anchor": "renode-mechanical-simulation",
+      "profile": "sim_a8_renode",
+      "checks": [
+        "RN-09",
+        "RN-10",
+        "RN-11"
+      ],
+      "acceptance": [
+        "Use a separate simulation-only ELF with the same portable controller and no hardware outputs",
+        "Run RN-09 through RN-11 and compare native replay with exact discrete state and 0.000001 N m absolute torque tolerance",
+        "Reject corrupt exchanges and stale reset epochs without advancing the plant"
+      ],
+      "summary": "Couple the compiled controller to mechanics, RN-09 through RN-11."
+    },
+    {
+      "id": 8,
+      "name": "renode-integration",
+      "depends_on": [
+        4,
+        5,
+        7
+      ],
+      "paths": [
+        "gimbal_mcu/sim/renode/integration/",
+        "gimbal_mcu/tests/integration/",
+        "gimbal_mcu/boards/",
+        "sitl/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-renode-integration-test"
+      ],
+      "spec_anchor": "renode-integration-testing",
+      "release_gate": "replacement_mcu",
+      "required_profiles": 2,
+      "required_participants": [
+        "ArduPilot SITL",
+        "Linux camera-app",
+        "Renode MCU ELF",
+        "mechanical plant"
+      ],
+      "checks": [
+        "RI-01",
+        "RI-02",
+        "RI-03",
+        "RI-04",
+        "RI-05",
+        "RI-06",
+        "RI-07",
+        "RI-08",
+        "RI-09",
+        "RI-10",
+        "RI-11",
+        "RI-12"
+      ],
+      "acceptance": [
+        "Verify ELF identity and CPU pause negative control for each profile. Reject stock responders and bypass routes.",
+        "Pass RI-01 through RI-12 including both mounting directions, two MCU configurations and a pinned reference build.",
+        "Archive MAVLink and UART captures, tick traces, media evidence, plots and failure replay commands.",
+        "Return nonzero for failed, missing or skipped checks. Smoke subsets cannot authorize release."
+      ],
+      "summary": "Run all twelve end-to-end scenarios RI-01 through RI-12."
+    },
+    {
+      "id": 9,
+      "name": "usb-capability",
+      "depends_on": [
+        0
+      ],
+      "paths": [
+        "packaging/a8/",
+        "gimbal_mcu/tests/usb/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-usb-capability-test"
+      ],
+      "spec_anchor": "task-9-establish-feasibility-early",
+      "checks": [
+        "USB-01",
+        "USB-02",
+        "USB-03"
+      ],
+      "acceptance": [
+        "Record hardware support and USB routing for both processors from stock.",
+        "Document independent recovery paths. Mark unproven capabilities blocked."
+      ],
+      "summary": "Start early. Establish both USB paths and recovery, USB-01 through USB-03."
+    },
+    {
+      "id": 10,
+      "name": "usb-package",
+      "depends_on": [
+        8,
+        9
+      ],
+      "paths": [
+        "gimbal_mcu/boards/",
+        "gimbal_mcu/drivers/",
+        "packaging/a8/",
+        "tools/",
+        "gimbal_mcu/tests/usb/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-usb-package-test"
+      ],
+      "spec_anchor": "task-10-production-port-and-paired-package",
+      "checks": [
+        "USB-04",
+        "USB-05",
+        "USB-06"
+      ],
+      "acceptance": [
+        "Verify production build differences and paired artifacts.",
+        "Reject incompatible or corrupted inputs and recover interrupted transactions in fixtures."
+      ],
+      "summary": "Build the production port and paired package. Test USB-04 through USB-06."
+    },
+    {
+      "id": 11,
+      "name": "usb-evidence",
+      "depends_on": [
+        10
+      ],
+      "paths": [
+        "gimbal_mcu/tests/usb/",
+        "packaging/a8/"
+      ],
+      "target_status": "planned",
+      "argv": [
+        "make",
+        "-f",
+        "tools/dev.mk",
+        "gimbal-mcu-usb-evidence-test"
+      ],
+      "spec_anchor": "task-11-physical-acceptance-and-builder-handoff",
+      "checks": [
+        "USB-07",
+        "USB-08",
+        "USB-09"
+      ],
+      "acceptance": [
+        "Check recorded evidence of stock USB installation and both live versions after cold boot.",
+        "Verify camera and gimbal operation, settings, upgrade and recovery. Do not open devices from this target."
+      ],
+      "release_gate": "paired_usb_release",
+      "summary": "Check physical acceptance records USB-07 through USB-09."
     }
   ],
   "firmware": {
@@ -196,5 +394,18 @@
       "interval_seconds": "_s",
       "project_torque": "_nm"
     }
-  }
+  },
+  "release_goal": {
+    "installation": "USB from supported stock A8 Mini",
+    "components": [
+      "AP_CameraGimbal Linux camera application",
+      "ArduPilot-based gimbal MCU firmware"
+    ],
+    "verification": "Check both running versions, camera operation and stabilization after cold boot without USB",
+    "usb_status": "unverified"
+  },
+  "spec_version": "1.0",
+  "first_demo": 3,
+  "release_task": 11,
+  "starting_commit": "cf0f85058c62fcbb618ac54cbab94168f27821b8"
 }

@@ -1,252 +1,173 @@
-# Portable gimbal controller for AP_CameraGimbal
+# SIYI A8 Mini • Camera and gimbal firmware
 
-**Implementation specification · draft 2 · first target SIYI A8 Mini**
+**Builder specification 1.0 • AP_CameraGimbal • First target SIYI A8 Mini**
 
-Build one portable **GNU C++17** controller inside [gimbal_mcu/](../gimbal_mcu/README.md).
-Run the same controller against a deterministic mechanical model, a microcontroller
-simulator and eventually a physical board. Keep the existing Linux camera application
-and its public interfaces working with both stock and replacement controllers.
+> Build one USB-installable release for both processors. Run the AP_CameraGimbal
+> application on the Linux camera processor and a new ArduPilot-compatible
+> controller on the gimbal MCU. Keep one existing camera web interface for
+> people and automation. Prove the complete system in simulation and then on
+> an authorized test unit. Report precisely what passed and what remains blocked.
 
-The [machine-readable plan](gimbal-mcu-plan.json) lists dependencies, file scopes,
-test commands and acceptance criteria. Start with the [AI handoff](#7-ai-handoff-and-test-evidence).
-Only the baseline is implemented. All profiles and new targets below are proposals.
+This file replaces the previous gimbal MCU specification and task list in the
+starting checkout. Use this file as the source of requirements. The builder
+needs only this file and the source repository.
 
-**First build goal** — a simulated A8 accepts a command through the existing camera
-protocol, moves three simulated joints, reports measured attitude, stops on stale
-input, and can replay the run deterministically. A second, deliberately different
-virtual board must build from the same core. No motor or flash access is needed.
+[Build order](#start-here) · [Camera interface](#1-ownership-and-boundaries) ·
+[Controller](#2-c-interface-and-timing) · [Renode integration](#renode-integration-testing) ·
+[USB acceptance](#8-usb-installation-and-release)
 
-## Build order for tonight
+## Definition of done
 
-Start in the AP_CameraGimbal root. Each row should be independently reviewable.
-Resolve failures before advancing to dependent work. Aim for rows 0–3 tonight.
-Rows 4–6 can proceed independently after their listed dependencies pass.
+1. Starting from a supported **stock** A8 Mini, the user connects USB, selects
+   one release and starts one installation. A documented power source and
+   guided power cycle are acceptable. No separate SD installation, web upload,
+   Ethernet connection, case opening or debug adapter is needed.
+2. Disconnect USB and cold boot. Read back both running firmware versions.
+   Demonstrate live video, zoom, photo capture and recording while the gimbal
+   stabilizes and follows ArduPilot commands. The system operates without a PC.
+3. From the existing camera server, a person and an automated client can each
+   inspect status, configure supported settings, test controls and verify the
+   same result. Keep the gimbal MCU a black box.
+4. Demonstrate a second USB upgrade, recovery after interruption and restoration
+   of the previous working pair with calibration intact. Deliver the source,
+   installer, paired firmware archive, instructions and evidence listed in
+   [section 8](#8-usb-installation-and-release).
 
-| Order | Deliverable | Done when |
-| --- | --- | --- |
-| 0 | Establish the baseline | Run the six existing controller tests below. Record the repo revision, local changes, compiler and test output. |
-| 1 | Portable controller and clock | A C++ test supplies timestamped samples and commands. A disarmed or faulted tick has an empty output mask. Replaying identical input twice produces identical output on the same build. |
-| 2 | Two virtual board profiles | Three-axis torque and two-axis position profiles share the core. Run a reduced build and a full build. Fail incompatible configurations and deliberate budget overruns. |
-| 3 | Closed-loop A8 simulation | The existing Python protocol adapter drives the C++ controller. Exercise angle, rate, stop, recenter, stale data and fault recovery in both mounting orientations. |
-| 4 | Offline autotune and replay | Produce a per-axis comparison against baseline. Reject regressions and preserve the last accepted gains. |
-| 5 | Linux and ArduPilot integration | Run the real camera service with the simulated MCU. Verify routing, discovery, frame conventions and disconnects in ArduPilot SITL. |
-| 6 | Cortex-M4 diagnostics build | Cross-compile the same core, inspect the link map and run a motor-inhibited image in Renode. Keep it outside camera release packages. |
+**First engineering risk — USB access to both processors.** The current A8
+package installs the camera application from microSD. A USB path to the gimbal
+alone cannot establish USB access to the Linux updater. Investigate [task 9](#task-9-establish-feasibility-early)
+immediately after the baseline tests. If the stock device cannot accept both images over
+USB, identify the exact missing capability, keep the release blocked and
+continue independent work. Report any two-step alternative separately.
 
-### Commands that exist today
+## Start here
+
+- **Repository** [fredgaffey/AP_CameraGimbal](https://github.com/fredgaffey/AP_CameraGimbal/tree/gimbal-mcu)
+  on branch `gimbal-mcu`. Starting reference `cf0f85058c62fcbb618ac54cbab94168f27821b8`.
+  Preserve later work. Record the revision actually used.
+- **Existing work** includes the Linux application, web service, camera SITL,
+  a C11 axis PID, a Python mechanical model and six host tests. The replacement
+  MCU firmware, Renode suites and paired USB installer remain to be built.
+- **First command** from the repository root with Make, Python 3 and a C compiler
 
 ```sh
-# Host C compiler, Python 3 and Make. No camera or Arm toolchain required.
 make -f tools/dev.mk gimbal-mcu-test
-
-# Optional cross-compile smoke check. This produces an object only.
-mkdir -p build/gimbal_mcu
-arm-none-eabi-gcc -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
-    -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard \
-    -c gimbal_mcu/axis_pid.c -o build/gimbal_mcu/axis_pid.o
-
-# Existing integration suites, after installing their own dependencies.
-make -C camera_app mcu-uart-test
-make sitl-test CAMERA=a8
-make -f tools/dev.mk ardupilot-mavlink-test
 ```
 
-The first command exercises the [C axis PID](../gimbal_mcu/axis_pid.c) and
-[Python mechanical model](../gimbal_mcu/simulation.py). The integration suites
-currently exercise their existing simulators. Passing those suites alone gives no
-coverage of a replacement MCU. Add an explicit controller selection and record the
-actual backend in each integration test report. See [SITL setup](../sitl/README.md).
+Use the current checkout or clone the branch if needed. Work through the
+dependency table. Treat each row as an independently testable change.
+The first useful demonstration is task 3. Continue through the release gates.
+Start tasks 1 and 9 after task 0. If the USB path is blocked, continue tasks
+1–8 and prepare offline fixtures for task 10. Only mark a task passed when
+all of its prerequisites and checks pass.
+
+| ID | Depends on | Work and acceptance | Make target in `tools/dev.mk` |
+| --- | --- | --- | --- |
+| 0 | — | Record revision, tools and six passing baseline tests. | `gimbal-mcu-test` |
+| 1 | 0 | Test controller timing, arming, fault handling and deterministic replay. | `gimbal-mcu-core-test` |
+| 2 | 1 | Exercise two board profiles, compile-time selection and resource limits. | `gimbal-mcu-profiles-test` |
+| 3 | 2 | Drive the three-axis A8 plant through the C++ core in both orientations. | `gimbal-mcu-closed-loop-test` |
+| 4 | 3 | Validate offline gains on independent loads and replay failures. | `gimbal-mcu-tune-test` |
+| 5 | 3 | Verify Linux, ArduPilot SITL and browser/script parity. | `gimbal-mcu-integration-test` |
+| 6 | 2 | Run inhibited Renode diagnostics RN-01 through RN-08. | `gimbal-mcu-renode-test` |
+| 7 | 3, 6 | Couple the compiled controller to mechanics, RN-09 through RN-11. | `gimbal-mcu-renode-plant-test` |
+| 8 | 4, 5, 7 | Run all twelve end-to-end scenarios RI-01 through RI-12. | `gimbal-mcu-renode-integration-test` |
+| 9 | 0 | Start early. Establish both USB paths and recovery, USB-01 through USB-03. | `gimbal-mcu-usb-capability-test` |
+| 10 | 8, 9 | Build the production port and paired package. Test USB-04 through USB-06. | `gimbal-mcu-usb-package-test` |
+| 11 | 10 | Check physical acceptance records USB-07 through USB-09. | `gimbal-mcu-usb-evidence-test` |
+
+Only the task 0 target exists at the starting reference. Implement the others
+with their tests. Run each as `make -f tools/dev.mk <target>`. Tests default to
+simulation or recorded evidence. Task 11 checks a completed bench report and
+must never initiate a flash. The specification itself authorizes no device
+access, motor movement or publication.
 
 ## 1. Ownership and boundaries
 
-| Component | Owns | Boundary |
-| --- | --- | --- |
-| ArduPilot | Gimbal manager, pilot and mission requests, aircraft attitude | MAVLink Gimbal Device v2 and Camera v2 |
-| Linux camera service | Camera component, imaging, recording, zoom, network routes, web controls and logs | Existing camera backends and private MCU link |
-| Gimbal MCU | External serial port, serial gimbal device, command arbitration, sensing, stabilization, drive inhibit and faults | Board drivers below, normalized commands above |
-| Simulation | Clock, mechanical response, simulated sensors, link interruption and replay | Same C++ controller inputs and outputs as the board |
-
-The MCU must keep its control deadline when Linux is absent, restarting or busy.
-On the A8 serial route, Linux must not publish a second gimbal device or execute
-a gimbal command already consumed by the MCU. Preserve the existing Linux network
-route. If serial and network clients can both reach the same axis, the MCU arbitrates
-them before motion. One command must produce one state transition.
-
-### Proposed layout
-
-Keep the current PID API available while moving code into these areas incrementally.
-Create files as needed. Follow section 8 for vendor files and provenance.
-
-| Path under `gimbal_mcu/` | Contents |
+| Component | Responsibility |
 | --- | --- |
-| `core/` | Controller state, estimator interface, modes, trajectory limiting, PID and fault logic |
-| `hal/` | Clock, sensor acquisition, drive, transport and persistent storage contracts |
-| `drivers/` | Reusable device drivers, with injected bus and clock operations |
-| `boards/<name>/` | Hardware selection, pin mapping, bus configuration, startup, linker layout and timing budgets |
-| `protocols/` | MAVLink device, SIYI SDK and A8 private framing adapters |
-| `sim/` | Synthetic sensors, deterministic clock, mechanical model and replay adapters |
-| `tests/` | C++ tests, protocol fixtures, reference traces, integration and regression tests |
+| Vehicle running ArduPilot | Gimbal manager, pilot and mission commands, aircraft state |
+| Camera Linux processor | AP_CameraGimbal camera application, imaging, video, network routes, existing web interface, logs and camera configuration |
+| Gimbal MCU | External UART, MAVLink gimbal device, control arbitration, estimation, stabilization, sensors, actuators, calibration, limits and faults |
+| Simulation | Virtual clock, sensors, mechanics, fault injection, traces and replay. Execute the same portable controller as the board. |
 
-Start with compile-time C++ board descriptors. Add a generator only when multiple
-boards justify one. Keep Linux, Python, RTOS, vendor SDK and MCU register headers
-outside the portable core. Only board glue selects implementations. A new board
-using existing peripherals should require no edits to the controller or protocols.
+Keep public camera behavior compatible with the stock gimbal. Preserve default
+SITL and camera-only packaging. Retain necessary platform components and list
+them in the release notes. Replacing the camera and gimbal applications does
+not require replacing the Linux kernel, ISP, root filesystem or bootloaders.
+
+### One interface for people and AI
+
+Extend the existing A8 server in `web/mt11-web.cpp` and `web/webroot/`.
+Reuse its existing access checks, browser sessions, scripted client support
+and request handlers. No additional roles, accounts, login, server or direct
+browser-to-MCU connection. Keep client-visible behavior independent of MCU type.
+
+| Existing page | Required behavior |
+| --- | --- |
+| Status | Show both firmware versions, active mode, control owner, measured pose, health, faults and freshness. Mark unavailable readings stale. |
+| Parameters | Show supported settings, units and bounds. Validate and save, then read back confirmed values. Preserve calibration and reject incompatible settings. |
+| Live | Retain video, zoom, centre, bounded manual controls and stop. Respect ownership, disconnect expiry and takeover. |
+
+Document how a scripted client uses those same handlers. Return stable field
+names and explicit failures. Linux forwards supported operations through the
+camera service. The MCU retains final authority over physical limits, faults
+and command expiry. Reading or saving settings never arms or moves a drive.
+
+**Task 5 acceptance.** Change a setting in the browser and read it back from a
+script. Reverse the direction, restart and verify persistence. Reject an invalid
+change without altering the last good value. Test overlapping pilot and browser
+commands, disconnect during motion, stale data and reconnection. A retry must
+never replay a motion request or write a setting twice.
+
+### Source layout
+
+Keep `gimbal_mcu/core/` portable. Put abstract interfaces in `hal/`, reusable
+sensor and drive code in `drivers/`, hardware selection and startup in
+`boards/<name>/`, protocol adapters in `protocols/`, models in `sim/` and
+fixtures in `tests/`, all under `gimbal_mcu/`. Keep Linux and web integration
+in the existing `camera_app/` and `web/` trees.
 
 ## 2. C++ interface and timing
 
-### Language and units
+Use **GNU C++17** with `-fno-exceptions -fno-rtti`. Follow the
+[ArduPilot style guide](https://ardupilot.org/dev/docs/style-guide.html).
+Use four spaces, lower-case functions and variables with underscores,
+capitalized class names separated by underscores and scoped enums. Keep the
+core independent of an OS, vendor headers, heap allocation and the C++ standard
+library. Compile the existing `gimbal_mcu/axis_pid.c` as C11 with a thin
+C-linkage adapter. Keep it as the numerical reference. Use Python for host
+tests and simulation. Never maintain separate host and board control laws.
 
-Use **GNU C++17** for the new portable core, drivers, HAL and native tests.
-Match the [camera project's compiler policy](cpp-refactor.md) with
-`-std=gnu++17 -fno-exceptions -fno-rtti`. This is the camera project's language
-choice. Follow the [ArduPilot style guide](https://ardupilot.org/dev/docs/style-guide.html)
-for naming and units. Use four spaces, lower-case names with underscores for
-variables and functions, capitalized class names with underscores, and scoped
-PascalCase enums with uppercase entries and trailing commas. Keep the MCU core
-free of heap allocation and C++ standard library dependencies.
+| Quantity | Convention |
+| --- | --- |
+| Angle, rate, acceleration | `angle_rad`, `rate_rads`, `accel_radss` |
+| Time and frequency | Monotonic `uint64_t now_us`, `timeout_ms`, `dt_s`, `sample_hz` |
+| Frames and axis order | Frame before unit, e.g. `gyro_body_rads`. Roll, pitch, yaw internally. Scalar-first MAVLink quaternions. |
+| Degree boundaries | `pitch_deg`, `rate_degs`, `angle_cd` for hundredths. SIYI fields in tenths use explicit raw counts. |
+| Mechanical torque | `torque_nm` for N·m, a project convention |
 
-Retain the tested [C11 PID](../gimbal_mcu/axis_pid.c) as the numerical baseline.
-Compile it with the C compiler and expose its header through an `extern "C"`
-wrapper in the C++ adapter. Keep vendor C drivers in C. Expose a thin C ABI to
-Python for host simulation with explicit field conversion. Keep C++ class layout
-private. Maintain one active PID implementation. Require differential tests
-against the baseline before replacing it.
+Convert once at the boundary. Test both signs, 900 SIYI angle counts → 90° →
+π/2 rad and nearest-count round trips. At π rad/s, an unconstrained 1,000 µs
+tick advances by 0.00314159 rad within 1e−7 rad.
 
-Use SI units internally and **roll, pitch, yaw** axis order. Apply the same names
-in the C++ API, replay fixtures and reports. Place the frame before the unit
-when a field has a fixed reference frame. For a selectable frame, carry the
-frame enum alongside the values. Suffix single-value getters as well.
+### Portable tick contract
 
-| Quantity | Examples | Meaning |
-| --- | --- | --- |
-| Angle | `angle_rad`, `get_yaw_rad()` | Radians |
-| Angular velocity | `rate_rads`, `gyro_body_rads` | Radians per second |
-| Angular acceleration | `accel_radss` | Radians per second squared |
-| Clock and interval | `now_us`, `timeout_ms`, `dt_s` | Microseconds, milliseconds, seconds |
-| Sample frequency | `sample_hz` | Hertz |
-| Degree-based boundaries | `pitch_deg`, `rate_degs`, `angle_cd` | Degrees, degrees per second, hundredths of a degree |
-| Mechanical torque | `torque_nm`, `disturbance_nm` | Newton metres. The project defines this suffix locally. |
+Implement a caller-owned `Gimbal::Controller` with explicit initialization,
+arm, disarm, fault clear and `step(now_us, sample, command, output)`.
+Each instance owns its state. Test two instances interleaved.
 
-Convert at each protocol or sensor boundary exactly once. Keep calibration
-separate from wire transforms. Use scalar-first MAVLink quaternions. SIYI
-angle counts are **tenths** of a degree for the fields described in section 5.
-Keep them in a signed integer such as `pitch_raw` until conversion. Test that
-900 counts yield 90° and π/2 rad before axis transforms or travel limits.
-Check both signs, round trips to the nearest count, and 1000 µs → 0.001 s.
-A rate of π rad/s over that interval must advance an unconstrained target by
-0.00314159 rad within 1e-7 rad. These tests catch scale errors that a closed-loop
-test can hide if both ends share the same conversion bug.
+| Record | Minimum fields |
+| --- | --- |
+| Sample | Timestamp, valid axes, angles and rates. Require valid timestamped aircraft attitude before earth-frame control. |
+| Command | Source, receipt and expiry timestamps, mode, frame, axis mask, target angles and rates. A null command means no new request. |
+| Output | Enabled mask, per-axis drive kind and corresponding torque, angular speed or position, fault bits. Zero position is a valid setpoint. |
 
-### Controller API
-
-This declaration sketches the in-memory API for milestone 1. Each caller owns a
-controller instance with its own integrator, estimator and fault state. Initialize
-all state explicitly and keep the wire format separate.
-
-```cpp
-#include <stdint.h>
-
-namespace Gimbal {
-
-constexpr uint8_t AXIS_COUNT = 3;
-
-enum class Axis : uint8_t {
-    ROLL,
-    PITCH,
-    YAW,
-};
-
-enum class Drive : uint8_t {
-    ABSENT,
-    TORQUE,
-    VELOCITY,
-    POSITION,
-};
-
-enum class Mode : uint8_t {
-    INHIBIT,
-    HOLD,
-    ANGLE,
-    RATE,
-    CENTER,
-};
-
-enum class Frame : uint8_t {
-    VEHICLE,
-    EARTH,
-};
-
-struct Sample {
-    uint64_t time_us{};
-    uint8_t valid_axes{};
-    float angle_rad[AXIS_COUNT]{};
-    float rate_rads[AXIS_COUNT]{};
-};
-
-struct Command {
-    uint64_t received_us{};
-    uint64_t expires_us{};
-    Mode mode{Mode::INHIBIT};
-    Frame frame{Frame::VEHICLE};
-    uint8_t axes{};
-    float angle_rad[AXIS_COUNT]{};
-    float rate_rads[AXIS_COUNT]{};
-};
-
-struct Axis_Output {
-    Drive kind{Drive::ABSENT};
-    float torque_nm{};
-    float rate_rads{};
-    float angle_rad{};
-};
-
-struct Output {
-    uint8_t enabled_axes{};
-    Axis_Output axis[AXIS_COUNT]{};
-    uint32_t faults{};
-};
-
-struct Config;
-
-class Controller {
-public:
-    bool init(const Config &config);
-    bool arm();
-    bool clear_fault();
-    void disarm();
-    bool step(uint64_t now_us, const Sample &sample,
-              const Command *command, Output &output);
-};
-
-} // namespace Gimbal
-```
-
-Define the configuration and private controller state during implementation.
-A null command pointer means no new command. Read only the output field named by
-the drive kind and clear the other fields on every tick. A command must never
-implicitly arm a drive. For the first milestone use joint-space vehicle commands.
-Add timestamped vehicle attitude and an estimator validity flag before accepting
-earth-frame commands. Return an unsupported status until those inputs exist.
-
-**Tick contract**
-
-1. Start every tick with a fully initialized, inhibited output. Snapshot the latest
-   complete sensor sample and selected command. Keep asynchronous parsing outside the tick.
-2. Reject invalid timestamps, expired commands, missing required axes, non-finite
-   active fields and stale estimates. Check ordering before subtracting unsigned times.
-   Establish the time origin on the first tick with outputs inhibited.
-3. Compute elapsed seconds from successive ticks. Enforce the profile's minimum and
-   maximum interval. Never integrate a large time jump after a pause or reboot.
-4. Resolve the target, apply travel, speed and acceleration limits, then step each
-   supported controller. Clamp limited yaw joints physically. Wrap only continuous axes.
-5. Publish a coherent output only after every enabled axis succeeds. Any failing axis
-   clears the entire output mask. The HAL must inhibit disabled channels explicitly.
-   Zero position is a valid command and cannot represent drive disable.
-6. Record timing, saturation, fault and dropped-message counters outside the critical
-   path. No blocking I/O, persistent writes, heap allocation or logging inside the tick.
-
-Start the host model at its existing 1 ms step. Test several time steps and injected
-jitter. Hardware rates, maximum sample age, command deadlines and watchdog budgets
-must come from each board's measurements. Keep them separate from telemetry rates.
+1. Begin each tick inhibited. Snapshot complete inputs. Establish time on the first tick without enabling output.
+2. Reject stale, future, reversed or non-finite active inputs. Check time ordering before unsigned subtraction. Enforce profile timing bounds. Never integrate across a missed deadline or reboot.
+3. Apply travel, speed and acceleration limits before control. Clamp limited yaw and wrap continuous yaw only. Seed a healthy mode transition from measured pose.
+4. Publish all enabled axes together. A failure on any required axis inhibits every output in that tick. Explicitly disable unused channels in the driver.
+5. Keep parsing, storage, logging and blocking operations outside the tick. Track saturation, dropped messages and overruns. Start simulation at 1 ms. Measure real board deadlines separately.
 
 ## 3. Drivers and board profiles
 
@@ -271,7 +192,8 @@ Board pin assignments and torque scaling remain unknown until independently veri
 | --- | --- | --- |
 | `sim_a8` | Three axes, A8 transforms, synthetic inertias | Torque into simulation only |
 | `sim_two_axis` | Pitch and yaw with position servos, no roll | Simulated position only |
-| `siyi_a8_diag` | N32G4FR startup, timestamps, read-only diagnostics | Permanently inhibited |
+| `siyi_a8_diag` | Synthetic Cortex-M4 startup, timestamps and read-only diagnostics pending N32G4FR verification | Permanently inhibited |
+| `sim_a8_renode` | Simulation-only Cortex-M4 and host plant | Synthetic torque mailbox only |
 
 A torque actuator can use the existing axis PID. A velocity actuator needs a bounded
 rate demand. A position servo receives a bounded position target. Never reinterpret
@@ -347,12 +269,21 @@ motion requests while the lease is active. Keep camera operations independent.
 
 ## 5. Linux and ArduPilot compatibility
 
-### Source inventory
+Run the established regression suites in addition to task 5 after installing
+their dependencies. They use existing simulators. Record which controller is
+actually selected in every new test.
 
-The checkout inspected was `67099f9`. The requested “MK11” is assumed to mean
-**SIYI MT11**. The following references are pinned for reproducibility. They
-describe camera-side behavior. No standalone MT11 motor controller was located
-in the fork's master or `pr-gimbal-mount` trees inspected.
+```sh
+make -C camera_app mcu-uart-test
+make sitl-test CAMERA=a8
+make -f tools/dev.mk ardupilot-mavlink-test
+```
+
+### Camera-side references
+
+Use the SIYI MT11 work as camera-side compatibility references for A8.
+Keep MT11-specific behavior capability-gated. The references below do not
+supply a verified motor controller for the A8.
 
 | Reference | Reuse or test |
 | --- | --- |
@@ -366,11 +297,11 @@ base. Preserve the source revision with each fixture. No branch merge is implied
 
 ### Private link and camera routing
 
-Use the [Linux backends](../camera_app/src/backends/) and [current simulator](../sitl/gimbal_sim.py)
+Use the [Linux backends](https://github.com/fredgaffey/AP_CameraGimbal/tree/cf0f85058c62fcbb618ac54cbab94168f27821b8/camera_app/src/backends) and [current simulator](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/sitl/gimbal_sim.py)
 as compatibility references. Keep the protocol version independent of the control
 profile. The following are settings for fixtures, never instructions to open ports.
 
-| Property | [A8](../include/apcam/target_a8.h) | [MT11](../include/apcam/target_mt11.h) |
+| Property | [A8](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/include/apcam/target_a8.h) | [MT11](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/include/apcam/target_mt11.h) |
 | --- | --- | --- |
 | Private UART, 230400 8N1 | `/dev/ttyS1`, v2 | `/dev/ttyAMA3`, v3 |
 | Linux → MCU IDs | `2C → 2E` | `34 → 2E` |
@@ -381,8 +312,8 @@ profile. The following are settings for fixtures, never instructions to open por
    attitude `6B/50`, preset `6B/07` and SIYI tunnel `6B/16`.
    Exercise SDK `07` rate, `08` center, `0D` pose and `0E` absolute yaw then pitch
    in tenths of degrees. Validate both orientations against independent wire examples
-   using the [shared transform definitions](../include/apcam/gimbal_transform.h).
-2. Preserve the [serial routing contract](../camera_app/README.md). The MCU owns the
+   using the [shared transform definitions](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/include/apcam/gimbal_transform.h).
+2. Preserve the [serial routing contract](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/camera_app/README.md). The MCU owns the
    external 115200 port. Deliver camera MAVLink bytes to Linux via `6B/3F` and
    return replies via `6B/35` with `0A` acknowledgement. Bound reassembly, pace
    fragments and prevent telemetry interleaving within one fragmented packet.
@@ -425,7 +356,7 @@ operation during motion and verify one response with no controller stall.
 
 ## 6. Mechanical simulation and offline PID tuning
 
-Keep [MechanicalA8](../gimbal_mcu/simulation.py) as a protocol and plant adapter.
+Keep [MechanicalA8](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/gimbal_mcu/simulation.py) as a protocol and plant adapter.
 Move trajectory and control into the portable C++ tick so host and MCU execute one
 controller. The plant advances from actual output. Disabled torque produces free
 decay. Model servo response separately. Keep ground truth inaccessible to the
@@ -455,52 +386,240 @@ Check convergence with half the integration step at the same control frequency.
   profile hash and scores. No automatic parameter write or physical excitation.
   Real hardware tuning requires a separate procedure and measured limits.
 
-Renode exercises compiled firmware, startup, timers, interrupt handling and UART
-behavior. The host plant exercises mechanics. Connect them later through a
-versioned fixed-step exchange with sequence numbers, sample time and demand kind.
-Advance once per acknowledged tick. Reject duplicate, missing or out-of-order
-steps. Explicitly label stubbed peripherals and uncovered hardware behavior.
+### Renode diagnostic specification
 
+**Task 6 · requires task 2.** Run the real cross-compiled controller
+on a simulated Cortex-M4. Verify boot, interrupt scheduling, UART handling, fault
+latching and drive inhibition. Task 7 separately tests motion in the mechanical
+model. Neither task requires a physical device or a vendor image.
 
-## 7. AI handoff and test evidence
+Use the [Renode platform description](https://renode.readthedocs.io/en/latest/basic/describing_platforms.html),
+[Robot Framework test runner](https://renode.readthedocs.io/en/latest/introduction/testing.html),
+[virtual time](https://renode.readthedocs.io/en/latest/advanced/time_framework.html)
+and [watchpoint hooks](https://renode.readthedocs.io/en/latest/basic/using-python.html).
+Pin the tested Renode, Robot Framework and Arm GNU toolchain versions in the
+test environment once the first passing run establishes a working combination.
 
-Use this prompt from the repository root in the working copy that contains
-`gimbal_mcu/`. A clean clone needs those files and the Make target first.
+#### Files and ownership
 
-> Read docs/gimbal-mcu.md and docs/gimbal-mcu-plan.json. Work offline on the
-> first task whose dependencies have passed and whose acceptance checks remain
-> incomplete. Start by running task 0. Use GNU C++17 for new firmware and follow
-> section 2 for ArduPilot naming, units and conversion tests. Keep the C11 PID
-> baseline. Preserve unrelated edits. For each planned task write a failing test, implement the smallest complete behavior, run the task
-> and its dependencies, and record evidence. Continue until task 3 passes before
-> attempting optional work. Leave time to rerun the baseline and summarize the
-> last passing task, failures and next command. Do not access hardware, package
-> releases, publish changes, or change acceptance thresholds to get a green run.
+| Proposed path under `gimbal_mcu/` | Responsibility |
+| --- | --- |
+| `boards/siyi_a8_diag/` | Reset vector, startup, linker script, board descriptor and permanently inhibited output driver. No command may arm it. |
+| `sim/renode/platform.repl` | CPU, interrupt controller, virtual timer, UART, memory, synthetic sensor input and monitored output registers. |
+| `sim/renode/boot.resc` | Create an isolated machine, install monitors, load the ELF and wait for the runner. Never jump directly to main. |
+| `sim/renode/diagnostics.robot` | Reset per case, advance virtual time, drive simulated UART bytes, inject faults and collect assertions. |
+| `sim/renode/run.py` | Check prerequisites, invoke the suite with a timeout, extract ELF and map usage, compare traces and write section 7 evidence. |
+| `sim/renode/platform.json` | Versioned addresses, source references, region sizes, IRQ assignments, timer frequency, UART settings and model fidelity. |
 
-### Execution rules
+Start with a synthetic Cortex-M4 platform. For each peripheral record whether
+it is modeled, substituted, stubbed or missing. Declare the CPU ABI, FPU,
+endianness, vector base, reserved memory, stack and interrupt numbers. Generate
+or verify the linker and emulator maps against that descriptor. Keep synthetic
+values distinct from measurements. Require an independent source for each
+N32G4FR-specific mapping before labeling the platform hardware-matched.
 
-- Read the plan as data. Each `argv` runs from the repo root. A planned target
-  must be implemented with its tests. Its name alone confers no coverage.
-  `paths` and the shared paths give the intended edit scope. Coordinate changes
-  to shared interfaces and keep one owner for each shared file.
-- Budget the first 10% of the night for baseline and fixtures, 40% for the
-  controller and profiles, 30% for closed-loop tests and 20% for verification
-  and handoff. Defer optional work if the core takes longer. Stop a failing
-  task after two unsuccessful repair attempts, capture the smallest reproducer
-  and continue only with independent work.
-- Each requirement gets a stable ID such as `GM-01-LEASE`. Include it in the
-  corresponding test and report. Check expected results against hand-calculated
-  vectors, analytical models or independent captures. Never regenerate expected
-  outputs from the implementation under test to resolve a failure.
-- Keep a fast host suite independent of cameras, network, root privileges,
-  wall-clock sleeps and Arm tools. Run strict warnings on GNU C++17 and the C11 baseline,
-  address and undefined behavior sanitizers in native host tests, and a separate optimized build. Test two
-  controller instances interleaved to detect shared state. Check finite outputs,
-  saturation, time reversal, timestamp wrap in the HAL and all state transitions.
-- For each target run at least one negative test that demonstrates the gate
-  detects its intended failure. A missing dependency, zero collected tests or
-  skipped mandatory scenario cannot pass. Emit a nonzero exit on failure or
-  blockage. Keep task results separate from the static plan.
+Compile the same GNU C++17 controller and C11 PID used in host tests. Preserve
+a symbolized ELF, map and compiler flags. Load only the diagnostic ELF and start
+through its vector table. Initialize RAM with a nonzero pattern to expose startup
+errors. Check stack range and alignment, Thumb reset entry, initialized data,
+cleared BSS and the first inhibited tick. Reject overlapping sections, writes
+to reserved regions and unexpected unmapped accesses. Exclude all release,
+flash, motor, commutation and physical PWM drivers from the diagnostic build.
+
+#### Acceptance tests
+
+The synthetic fixture uses a 1,000 µs tick. A test clock advances only through
+Renode virtual time. Use a 60 s host timeout for each task 6 diagnostic case.
+Record the effective time quantum and synchronize observations at completed
+tick boundaries. The following checks are mandatory.
+
+| ID | Stimulus | Required observation |
+| --- | --- | --- |
+| RN-01 | Cold boot twice in fresh machines, then warm reset during a partial UART message | Startup checks pass. Each boot starts a new epoch with no queued input, lease or integral carryover. |
+| RN-02 | After startup, advance 1,000 timer periods and drain the last interrupt before the next period | Exactly 1,000 completed control ticks in sequence. Check the timer interrupt count independently of the firmware log. |
+| RN-03 | Send a valid A8 diagnostic pose query through the virtual UART, then split it at every byte boundary | Exactly one reply per complete query with expected IDs, sequence and checksum. Incomplete prefixes produce no reply. |
+| RN-04 | Inject bad checksum, truncated packet past parser timeout, wrong destination and queue overflow, then send a valid query | No motion or unintended reply. Check error counters, bounded recovery and a correct final response. |
+| RN-05 | Deliver fresh samples, then samples at the configured maximum age and one microsecond beyond it | Accept the boundary. Latch a stale-sample fault on the first expired tick. Fresh input alone cannot clear it. |
+| RN-06 | Delay one control interval beyond its limit, then restore timing and issue an explicit fault clear | No catch-up integration. Record the timing fault, repeat checks and remain disarmed. |
+| RN-07 | Send arm, rate, angle and recenter requests before, during and after a fault and reset | No enabled axes or nonzero drive demands. Observe zero forbidden writes from reset through shutdown. |
+| RN-08 | In a disposable synthetic machine, deliberately write a monitored test register and separately feed the memory checker an over-budget map | Each negative control must trigger its exact expected failure. A missing monitor, unrelated failure or timeout fails the suite. |
+
+Use a minimal read-only query fixture for RN-03 and RN-04 in task 6. Its payload
+can be fixed if labeled as such. Full production routing remains in task 5.
+Install independent bus monitors **before the first instruction**. Cover all
+declared drive-enable, PWM, GPIO and DMA paths, including aliases. Fail on a
+forbidden write even when its value is zero. Treat absent coverage as a failed
+check. Report observed writes and address coverage separately from the firmware's
+output mask. This establishes inhibition on the declared model only.
+
+### Renode mechanical simulation
+
+**Task 7 · requires tasks 3 and 6.** Use a separate, simulation-only
+ELF with a synthetic actuator mailbox. Keep task 6 permanently inhibited. The
+mailbox is the only destination for simulated torque. Keep all physical output
+monitors active. Reject either ELF if its profile or protocol version disagrees
+with the selected machine.
+
+1. Start each run with a fixed seed, a recorded initial pose and a new reset
+   epoch. At tick `k` publish a coherent section 7 sample and optional command
+   before raising the timer interrupt. Use `now_us = k * 1000`.
+2. Wait for one complete response containing schema version, epoch, tick,
+   timestamp, enabled mask, drive kinds, SI demands and fault bits. Use the
+   sequence number as the final commit field so partially written data is ignored.
+3. Validate the response and advance the host plant exactly once to tick `k+1`.
+   Apply zero torque on disabled axes. On missing, duplicate, stale, out-of-order
+   or malformed data, freeze the plant, record the first failure and abort.
+   Never reuse the previous demand.
+4. Replay the exact recorded samples through the native controller independently
+   of plant integration. Compare modes, faults, sequence and masks exactly.
+   For the synthetic torque PID use an initial absolute tolerance of 0.000001 N·m.
+   Reject non-finite outputs. Version any subsequent tolerance changes.
+
+| ID | Required scenario | Pass condition |
+| --- | --- | --- |
+| RN-09 | Repeat a seeded run twice with the same ELF and inputs | Identical logical traces after removing host metadata. Native replay agrees at every tick within the declared tolerances. |
+| RN-10 | Run the section 6 nominal disturbance and both additional loads for every axis, then expire a rate lease | Meet the section 6 tracking bounds. Stop integrating on expiry and inhibit on the first expired lease tick. |
+| RN-11 | Corrupt each exchange condition in step 3 independently and reset mid-run | Detect the first bad exchange with no extra plant step. A new epoch rejects the previous response. |
+
+#### Automation and evidence
+
+Both entry points are planned. Run from the repository root.
+
+```sh
+make -f tools/dev.mk gimbal-mcu-renode-test
+make -f tools/dev.mk gimbal-mcu-renode-plant-test
+```
+
+Record each task under the section 7 run directory. Include `report.json`,
+`test.log`, Robot `output.xml`, the ELF and map, the platform inventory, UART
+bytes with virtual timestamps, monitored writes and tick traces. Record hashes
+of the ELF, fixtures and effective platform. On failure include the exact replay
+command, first divergent tick and expected and observed values. Missing tools
+or dependencies yield `blocked` and a nonzero exit. No fallback to host-only
+tests. Physical execution time, actual stack headroom, electrical behavior and
+recovery on real silicon stay explicitly unverified.
+
+### Renode integration testing
+
+**Task 8 · planned · mandatory release gate for the replacement MCU.** Tasks
+4, 5 and 7 must pass for the same source and configuration. Run ArduPilot SITL,
+the actual Linux `camera-app`, the compiled controller under Renode and the host
+mechanical model together. Passing their separate suites is insufficient.
+Run the section 1 browser and script checks against this stack as well.
+Keep the existing camera-only release workflow unchanged.
+
+The proposed target runs from the repository root.
+
+```sh
+make -f tools/dev.mk gimbal-mcu-renode-integration-test
+```
+
+#### Connections and routing
+
+```text
+ArduPilot SITL  <--- MAVLink 2 / external UART --->  MCU ELF in Renode
+                                                       |           |
+Linux camera-app  <---- A8 private UART bridge --------+           |
+                                                                   |
+SITL aircraft motion ---> host plant <---- simulation mailbox -----+
+                           |                                       ^
+                           +---- virtual IMU and encoders ---------+
+```
+
+- Put orchestration, byte forwarding and fault injection in
+  `gimbal_mcu/sim/renode/integration/`. Keep independent scenarios and expected
+  results in `gimbal_mcu/tests/integration/`. Reuse setup from the
+  [ArduPilot harness](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/tests/run_ardupilot_mavlink_test.sh) and
+  [camera SITL transport](https://github.com/fredgaffey/AP_CameraGimbal/blob/cf0f85058c62fcbb618ac54cbab94168f27821b8/sitl/README.md). Allocate isolated loopback ports,
+  temporary camera settings and media per run. Tear down only owned processes.
+- Route ArduPilot's gimbal and camera traffic through the simulated external
+  UART at 115200 8N1. Connect the private UART at 230400 8N1 through a loopback
+  byte bridge to `CAMERA_APP_UART=udp://127.0.0.1:<port>`. Preserve ordering,
+  rate limits and fragmentation. The bridge may frame bytes for transport.
+  It must never synthesize protocol replies, state estimates or motor demands.
+- Select the task 7 simulation ELF with the real task 5 protocol handlers.
+  Disable the stock gimbal responder and fixed task 6 query fixture. Remove
+  direct camera-to-autopilot network shortcuts for serial routing tests. Enable
+  direct aircraft-state input only once, as specified in section 5.
+- Feed vehicle motion into the plant as a disturbance. Send only simulated
+  sensor readings and normal protocol messages into the MCU. Derive the expected
+  optical axis from independent vehicle and plant truth. Keep the selected
+  simulated drive as the sole source of plant torque. Preserve task 6 bus monitors.
+
+#### Clock and proof of execution
+
+Pace live runs at 1× initially. Record the mapping between SITL time, Renode
+virtual time, plant tick and the Linux monotonic clock. At each 1 ms control
+tick, deliver inputs due by that timestamp, run one complete MCU exchange,
+then advance the plant once. Reject missing ticks, time reversal and stale
+epochs. Require a declared maximum clock skew per fixture and report the
+observed maximum. Block accelerated runs unless all timeout sources share
+the accelerated timeline. Use virtual time for flight metrics and a separate
+host watchdog for deadlocks. Reproduce failing inputs via task 7 replay.
+
+Record the loaded ELF hash, compiled profile, MCU boot epoch and tick count.
+Correlate a seeded command across both ends of the relevant UART, the firmware
+handler and the observed plant or camera effect. Before the scored scenarios,
+pause the emulated CPU, drain pending bytes and issue a fresh query. A reply
+while paused fails the gate. Resume, discard stale traffic and verify a new
+query succeeds. Require this negative control for every tested profile.
+
+#### Release scenarios
+
+These are initial synthetic test targets. Freeze scenario inputs and thresholds
+before running candidates. Use separate fixtures for upright and inverted A8
+mounts. Keep requested poses inside travel limits except in explicit limit tests.
+
+| ID | Exercise | Required result |
+| --- | --- | --- |
+| RI-01 | Discover both components on cold start and reconnect | Within 10 s of valid heartbeats see one gimbal and one camera with distinct IDs, correct capabilities and no duplicate responses. |
+| RI-02 | Hold earth lock while each base axis oscillates ±5° at 0.5 Hz | After 2 s settling, measure 20 s of optical-axis error. RMS ≤1°, peak ≤3°. Apply the same bounds to horizon roll error. |
+| RI-03 | Fly a 60 s circle with the aircraft nose toward the ROI and pitch within travel | After the first 2 s, 95th percentile pointing error ≤2° with no frame reversal. Derive the reference from vehicle and ROI positions. |
+| RI-04 | Drive pilot angle, rate, stop, recenter and takeover through ArduPilot | Both signs and mounting transforms agree with section 5. Stop integrating at expiry, respect limits and reject competing commands. |
+| RI-05 | Replay baseline and offline-tuned gains on nominal, 125% and 90% inertia | Meet section 6 bounds on each axis and retain baseline on regression. Verify the firmware gain hash. No live optimization. |
+| RI-06 | Zoom, capture once and start and stop recording during motion | Verify zoom state, one still and a decodable recording. No duplicate actions or missed MCU ticks. |
+| RI-07 | Independently drop or corrupt external MAVLink and private UART traffic, including both stop packets | Enforce the affected source's lease on the first expired tick. Reject corrupt frames. Reconnect without replaying stale motion. |
+| RI-08 | Reset the MCU during rate control | Observe a new epoch, cleared demands, inhibited outputs and rediscovery. No drive until a new explicit arm and fresh command. |
+| RI-09 | Restart Linux during MCU stabilization with a healthy direct control lease | Hold RI-02 bounds throughout the restart. Rediscover the camera within 10 s of readiness without restarting the MCU. |
+| RI-10 | Repeat shared scenarios on two distinct declared simulated MCU configurations | Run at least two separate ELF builds with different processor budgets. Verify equivalent supported behavior and explicit rejection of unavailable features. A host-only profile cannot satisfy this check. |
+| RI-11 | Run the previous accepted firmware and candidate against identical inputs | Compare tracking RMS, settling time, missed ticks, memory and fault behavior. Fail new faults, missed deadlines, budget violations or more than 5% degradation in tracking RMS or settling time. |
+| RI-12 | Run a seeded hour of simulated flight with repeated mode changes and link interruptions | Zero unplanned resets, unaccounted ticks, forbidden writes or queue overflows. Bounded memory and successful recovery after every scheduled interruption. |
+
+For RI-10, start with the same A8 mechanism and two CPU/memory configurations so
+axis differences cannot mask a regression. Declare the second profile and build
+it before claiming portability. For RI-11, pin an accepted reference ELF and its
+provenance. For the first release require a reviewed, frozen reference build
+before scoring the candidate. Never use the candidate as its own reference.
+Record absolute tolerances for near-zero reference metrics before comparison.
+
+#### Gate result and artifacts
+
+Require all twelve checks and the execution negative control. A missing
+dependency, absent reference, unimplemented second profile or skipped scenario
+is `blocked`. An observed violation is `fail`. Both return nonzero. A smoke
+subset can aid development but cannot satisfy the release gate.
+
+Alongside the section 7 report save a scenario matrix, process versions, seeds,
+configuration and artifact hashes, MAVLink log, raw bidirectional UART captures,
+fault schedule, tick trace and camera evidence. Generate plots of target versus
+measured orientation, pointing error, actuator saturation and clock skew.
+Each failure must identify the first divergent timestamp, relevant frame or
+tick, expected and observed outcome and a replay command. A simulation pass
+still leaves the physical checks in section 8 outstanding.
+
+## 7. Test evidence and AI development
+
+Write a failing test for each new behavior, implement the smallest complete
+change and rerun affected dependencies. Preserve unrelated work. Record a
+minimal reproducer if blocked and continue independent tasks. Use stable
+check IDs, deterministic clocks, fixed seeds and independent expected values.
+Never regenerate expected values from a failing implementation to make it pass.
+
+Run strict compiler warnings, host address and undefined behavior sanitizers
+and a separate optimized build. Exercise invalid samples, saturation, reversal,
+clock wrap, missing sensors and state transitions. Include negative controls.
+A missing prerequisite, skipped required scenario or zero collected tests
+must return nonzero. Keep performed checks distinct from planned checks.
 
 ### Evidence contract
 
@@ -533,27 +652,72 @@ across builds and compare logical fields without comparing object padding. Repla
 must reproduce a recorded failure before a fix. Keep a minimal regression case
 after the fix and retain the original trace for diagnosis.
 
-## 8. Release boundaries
+## 8. USB installation and release
 
-The overnight deliverable is host simulation and evidence. Keep existing camera
-packages and default SITL behavior unchanged. Publish the original controller, tests, simulator
-and documentation under the project license. Follow [the third-party inventory](../THIRD_PARTY.md)
-and keep third-party components under their own terms.
+### Task 9. Establish feasibility early
 
-For vendor firmware, publish the model, board revision, version, official source,
-file size and SHA-256 when verified. Include the vendor binary publicly when the
-applicable redistribution rights are documented and any notice or source obligations
-are met. Record the basis per artifact. Otherwise link to the
-[official A8 download](https://www.siyi.biz/en/product/tri-axis-single-camera-gimbal/a8-mini/download/)
-and allow a local, hash-checked input. Reference the [A8 packaging notes](../packaging/a8/platform/README.md)
-and [MT11 base image notes](../packaging/mt11/base/README.md). Treat a device dump
-as a separate artifact. Check for credentials, identifiers and unit-specific
-calibration before sharing anything derived from it. The host suite must run
-without a vendor download.
+Read `packaging/a8/README.md` and the
+[manufacturer's A8 documentation](https://www.siyi.biz/en/product/tri-axis-single-camera-gimbal/a8-mini/download/).
+The existing package documents camera v0.3.7 and gimbal v0.4.9 as its starting
+pair. Treat that as a candidate to investigate. Record support by board revision,
+bootloader and starting software pair.
 
-Before enabling hardware, independently verify the board revision, pin map, drive
-inhibit polarity, sensors, scaling, electrical limits, timing and watchdog response.
-Require an independently reviewed bench procedure and a tested recovery path.
-Track firmware installation, interrupted update recovery and automatic rollback
-as separate qualifications. A successful host restore or emulator run does not
-demonstrate autonomous rollback on the physical device.
+| ID | Required evidence |
+| --- | --- |
+| USB-01 | Identify the unit and both versions before writing. Record normal and update-mode USB identities, endpoint ownership and reconnect behavior. Reject unknown revisions. |
+| USB-02 | Establish a supported route from USB to each destination, accepted image format, size limits, verification and install order. Explain how the first camera image reaches stock Linux without a preinstalled project agent. |
+| USB-03 | Identify a recovery path after each partial update, including either application failing to start. Mark assumptions and capture references separately. |
+
+Use documentation and sanitized fixtures first. An emulator can test the
+protocol assumptions. Physical claims require matching board evidence. Leave
+the release blocked if either path remains unverified. Continue simulation,
+development and package tests against clearly labeled fixtures.
+
+### Task 10. Production port and paired package
+
+Implement a board-specific production target after independently verifying
+the MCU, pin map, clocks, memory regions, calibration storage, feedback,
+commutation, drive inhibit polarity, power limits and watchdog. Record the
+controller revision shared with task 8, every build difference and production
+memory map. Reject diagnostic and simulation images in the installer.
+
+Deliver a single versioned archive containing the matched Linux application
+and MCU images, manifest with board IDs and permitted starting pairs, versions,
+sizes and hashes, compatible installer, license notices, installation instructions
+and recovery instructions. Preserve vendor-required verification mechanisms.
+Keep original code under the project license. Document retained components and
+their terms in `THIRD_PARTY.md`. Include third-party files only with verified
+redistribution rights. Keep device credentials and calibration out of releases.
+
+The installer must validate **both** images and compatibility before changing
+either processor. Preserve settings and calibration. Inhibit drives, update in
+the verified order, reconnect to the same unit across resets and verify each
+running image. Track progress per release and device. After interruption, check
+actual state before resuming. Keep incomplete or incompatible pairs inhibited.
+Return a clear per-processor result and recovery action.
+
+| ID | Offline acceptance |
+| --- | --- |
+| USB-04 | Wrong board, corrupt or truncated payload, mixed versions, unknown base, insufficient space or missing recovery route stops installation before the first write. |
+| USB-05 | Simulate disconnection, host restart and power loss at each persistent transition. Resume or recover without selecting another device. |
+| USB-06 | Test first install, repeat install, upgrade and restore. Inject a wrong running version or failed health check. Prevent false success and preserve calibration. |
+
+### Task 11. Physical acceptance and builder handoff
+
+Use a separately authorized bench procedure and a recoverable test unit.
+Confirm inhibition, electrical limits, timing, stack headroom and watchdog
+behavior before powered movement. Record board revision, anonymized unit ID,
+source revision, package hashes, starting and ending versions and test logs.
+
+| ID | Mandatory evidence |
+| --- | --- |
+| USB-07 | Install from a supported stock unit using USB alone for data. Disconnect USB, cold boot and independently confirm both project build IDs. |
+| USB-08 | Demonstrate camera functions and concurrent gimbal stabilization through ArduPilot. Verify angle and rate control, safe stop, settings persistence and matching browser and script readback. |
+| USB-09 | Upgrade to a second compatible pair and restore the previous pair via USB. Verify both builds and calibration after each reboot. Demonstrate interruption recovery on the test unit. Record whether recovery is automatic or requires the host. |
+
+**Return to the owner** the source revision, reproducible build commands,
+matched installer and images, supported-device matrix, test reports, known
+limitations and recovery instructions. State which checks passed, failed or
+remain blocked. If no installable pair is verified, return the working source
+and evidence with the specific blocker. Never label a simulated or partial
+installation as a completed release.
