@@ -1058,7 +1058,7 @@ MUTANTS = {
     "no-pull-up": ("registers-match-stock", "locked", U, "PULL_UP_ON = 1U << 28", "PULL_UP_ON = 1U << 25"),
     "early-address": ("identity-matches-stock", "locked", U, "        new_address = static_cast<uint8_t>(setup.value);",
                       "        reg32(USB_ADDR) = 0x80U | setup.value;\n        new_address = 0xFF;"),
-    "reset-keeps-address": ("reset-at-every-transaction-0", "locked", U, "    new_address = 0xFF;\n    stage = Stage::IDLE;\n    reg32(USB_TABLE)", "    stage = Stage::IDLE;\n    reg32(USB_TABLE)"),
+    "reset-ignored": ("reset-at-every-transaction-0", "locked", U, "    endpoint_open(CONTROL, TYPE_CONTROL, rx(VALID) | tx(STALL));\n    reg32(USB_ADDR)", "    reg32(USB_ADDR)"),
     "no-empty-packet": ("packets", "locked", U, "full_packet_last = length == PACKET;", "full_packet_last = false;"),
     "halt-keeps-toggle": ("stalls-and-recovery", "locked", U, "RX_STATE | RX_TOGGLE, rx(VALID));\n        requests_reset", "RX_STATE, rx(VALID));\n        requests_reset"),
     "masks-interrupts": ("time-bound", "locked", U, "    counters.interrupts++;", "    counters.interrupts++;\n    __asm volatile(\"cpsid i\\n nop\\n cpsie i\");"),
