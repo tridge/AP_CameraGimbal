@@ -19,7 +19,8 @@ public:
     Config_Error init(const Profile &profile, const Gain_Set &gains);
 
     // Request arming in the next step, which must still be healthy. The request is
-    // never kept for later. The source owns the lease from that tick.
+    // never kept for later. The source owns the lease from that tick. Refused between a
+    // disarm and the next step, so that every drive sees an inhibited output first.
     bool arm(Source source);
 
     // Drop setpoints, integrators, lease and any arm request now. The previously
@@ -29,7 +30,8 @@ public:
     // Return from FAULT to CHECKS. Arming is then a separate request.
     bool clear_fault();
 
-    // Refused while ACTIVE. Leaving returns to FAULT if faults are still latched.
+    // Refused while ACTIVE or without an accepted profile. Faults are still recorded, except
+    // late ticks, because flash writes may pause them. Leaving then returns to FAULT.
     bool enter_update();
     bool leave_update();
 
@@ -56,8 +58,7 @@ private:
     void stop(State next, Stop_Reason reason);
     void activate(uint64_t now_us, const Sample &sample);
     Command_Result check_command(uint64_t now_us, const Command &command) const;
-    void accept(const Command &command, const Sample &sample);
-    void seed(uint8_t axis, const Sample &sample);
+    void accept(const Command &command);
     bool control(const Sample &sample, float dt_s, Output &output);
     void publish(Output &output) const;
 
@@ -70,14 +71,17 @@ private:
     uint64_t last_receipt_us_{};
     uint64_t motion_expiry_us_{};
     uint64_t fault_time_us_{};
+    uint64_t drive_fault_time_us_{};
     uint32_t fault_bits_{};
     State state_{State::BOOT};
     Fault primary_fault_{Fault::NONE};
     Stop_Reason stop_reason_{Stop_Reason::NONE};
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};
-    Mode mode_[AXIS_COUNT]{};
     uint8_t present_axes_{};
+    uint8_t uncalibrated_axes_{};
+    bool stop_unseen_{};  // disarmed, but no inhibited output published yet
+    bool stopped_{};      // the newest receipt time carried a stop
     bool configured_{};
     bool has_sample_{};
 };

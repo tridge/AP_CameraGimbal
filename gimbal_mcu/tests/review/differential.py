@@ -1,7 +1,7 @@
 """Random sequences through the reference model and the C++ controller.
-python3 -m gimbal_mcu.tests.review.differential [--raw | --known] [first seed] [sequences]
+python3 -m gimbal_mcu.tests.review.differential [--raw] [first seed] [sequences]
 --raw also reports the differences in model.CHOICES, which the specification leaves open.
---known reproduces model.FINDINGS, so any difference it prints is new."""
+"""
 import collections
 import ctypes
 import math
@@ -49,7 +49,7 @@ def sequence(lib, seed, variant, choices):
     sample_time, receipt, history = now, now, collections.deque(maxlen=12)
     bad = rng.choice((0.0, 0.01, 0.05, 0.3))
     times, floats = (ctypes.c_uint64 * 4)(), (ctypes.c_float * 12)()
-    data, out = (ctypes.c_uint8 * 8)(), (ctypes.c_uint32 * 6)()
+    data, out = (ctypes.c_uint8 * 9)(), (ctypes.c_uint32 * 6)()
     try:
         for tick in range(TICKS):
             # Calls between ticks, often several at once.
@@ -89,6 +89,7 @@ def sequence(lib, seed, variant, choices):
                 valid = rng.randrange(256)
             if rng.random() < bad:
                 drive = rng.randrange(256)
+            calibrated = rng.randrange(256) if rng.random() < bad else 7
             command = None
             if rng.random() < 0.3:
                 receipt = rng.choice((now, now, now, now - rng.randrange(3000), receipt, receipt - 1, now + 1)) % WRAP
@@ -100,11 +101,11 @@ def sequence(lib, seed, variant, choices):
                                source=rng.choice((1, 1, 1, 2, 2, 3, 4, 0, 5, 255)), mode=rng.choice((0, 1, 2, 3, 4, 4, 5, 255)),
                                frame=rng.choice((0,) * 9 + (1, 255)), takeover=rng.random() < 0.3,
                                axes=rng.choice((reference.present,) * 5 + (2, 4, 1, 0, 8, 255)))
-            sample = dict(time=sample_time, angle=angle, rate=rate, valid=valid, drive=drive)
+            sample = dict(time=sample_time, angle=angle, rate=rate, valid=valid, drive=drive, calibrated=calibrated)
             c = command or dict(receipt=0, expiry=0, angle=[0] * 3, rate=[0] * 3, source=0, mode=0, frame=0, axes=0, takeover=0)
             times[:] = [now, sample_time, c["receipt"], c["expiry"]]
             floats[:] = angle + rate + c["angle"] + c["rate"]
-            data[:] = [valid, drive, command is not None, c["source"], c["mode"], c["frame"], c["axes"], c["takeover"]]
+            data[:] = [valid, drive, command is not None, c["source"], c["mode"], c["frame"], c["axes"], c["takeover"], calibrated]
             lib.review_step(core, times, floats, data, out)
             want = reference.step(now, sample, command)
             history.append(f"step now={now} dt={step} sample={sample} command={command} -> core {tuple(out)} model {want}")
@@ -120,20 +121,18 @@ def main():
     arguments = [a for a in sys.argv[1:] if not a.startswith("--")]
     first, count = int(arguments[0]) if arguments else 0, int(arguments[1]) if len(arguments) > 1 else 1500
     choices = frozenset() if "--raw" in sys.argv else frozenset(model.CHOICES)
-    if "--known" in sys.argv:
-        choices |= frozenset(model.FINDINGS)
     kinds, examples = collections.Counter(), {}
     for algorithm in build.BOARD:
         lib = load(algorithm)
         for seed in range(first, first + count):
-            variant = (0, 0, 2, 0, 0, 1)[seed % 6] if algorithm == "pid_min" else (0, 0, 2)[seed % 3]
+            variant = (0, 0, 2, 0, 0, 1)[seed % 6] if algorithm != "servo_min" else (0, 0, 2)[seed % 3]
             found = sequence(lib, seed, variant, choices)
             if found:
                 key = (algorithm, "rejected profile" if variant == 2 else "valid profile", found[0])
                 kinds[key] += 1
                 if key not in examples or found[1] < examples[key][1]:
                     examples[key] = (seed, found[1], found[2])
-    print(f"{2 * count} sequences of up to {TICKS} ticks, {sum(kinds.values())} differ")
+    print(f"{len(build.BOARD) * count} sequences of up to {TICKS} ticks, {sum(kinds.values())} differ")
     for key, number in kinds.most_common(25):
         seed, tick, history = examples[key]
         print(f"{number:6} {key} first at seed {seed} tick {tick}")

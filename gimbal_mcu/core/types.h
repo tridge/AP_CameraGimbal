@@ -21,7 +21,7 @@ enum class State : uint8_t { BOOT, CHECKS, READY, ACTIVE, FAULT, UPDATE_PENDING 
 enum class Source : uint8_t { NONE, CAMERA, VEHICLE, WEB, DIAGNOSTIC };
 
 enum class Mode : uint8_t {
-    HOLD,        // stop and hold the measured pose
+    HOLD,        // slow down within the limits and hold
     ANGLE,       // move to angle_rad
     RATE,        // move at rate_rads until expiry
     RECENTER,    // move to the profile's centre
@@ -53,7 +53,8 @@ enum class Fault : uint8_t {
     TRACKING,         // kept far from its target for held_max_us
     SENSOR_MISMATCH,  // measured speed contradicts the change in measured angle
     OVERLOAD,         // high demand for Axis_Protection::sustained_us
-    LAST = OVERLOAD,
+    UNCALIBRATED,     // a joint lost its calibration after the checks had passed
+    LAST = UNCALIBRATED,
     NONE = 255,
 };
 
@@ -98,7 +99,9 @@ struct Sample {
     float angle_rad[AXIS_COUNT];
     float rate_rads[AXIS_COUNT];
     uint8_t valid_axes;
-    uint8_t drive_fault_axes;  // set from Actuator_Group or the drive's own status
+    uint8_t drive_fault_axes;  // from Actuator_Group::apply, any bit counts, fitted or not
+    uint8_t calibrated_axes;   // angles that use a valid stored calibration
+    uint64_t drive_fault_time_us;  // Actuator_Group::fault_time_us, 0 if unknown
     Attitude aircraft;
 };
 
@@ -140,6 +143,8 @@ struct Output {
     uint8_t unproven_axes;  // still limited by the start-up check
     uint8_t degraded_axes;  // enabled, but yielding to an outside force
     Degraded degraded_reason[AXIS_COUNT];
+    uint8_t uncalibrated_axes;     // these keep the controller in CHECKS
+    uint64_t drive_fault_time_us;  // from the driver, or the tick that saw the failure
     bool probing;           // a demand is briefly turned around to tell a push from a runaway
 };
 

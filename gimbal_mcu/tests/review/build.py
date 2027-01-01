@@ -1,13 +1,15 @@
 """Host compiles for the review tests. They share the core's flags but not its evidence code."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import os
 import subprocess
 
+JOBS = int(os.environ.get("GIMBAL_JOBS", "4"))  # other work shares this machine
 MCU = Path(__file__).resolve().parents[2]
 REVIEW = Path(__file__).resolve().parent
 OUT = MCU.parent / "build/gimbal_mcu/review"
 SANITIZED = ["-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-BOARD = {"pid_min": "sim_a8", "servo_min": "sim_two_axis"}
+BOARD = {"pid_min": "sim_a8", "servo_min": "sim_two_axis", "pid_voltage": "sim_a8_voltage"}
 
 
 def build(name, sources, algorithm, flags, mcu=MCU, out=OUT, quiet=False):
@@ -17,7 +19,7 @@ def build(name, sources, algorithm, flags, mcu=MCU, out=OUT, quiet=False):
     files = [path for path in sorted((mcu / "core").glob("*.cpp"))
              if path.stem == algorithm or not path.stem.startswith(("pid_", "servo_"))]
     files += [mcu / "boards" / BOARD[algorithm] / "profile.cpp", mcu / "hal/actuator_group.cpp", *map(Path, sources)]
-    if algorithm == "pid_min":
+    if algorithm != "servo_min":
         files.append(mcu / "axis_pid.c")
 
     def one(source):
@@ -28,7 +30,7 @@ def build(name, sources, algorithm, flags, mcu=MCU, out=OUT, quiet=False):
                        capture_output=quiet)
         return target
     try:
-        with ThreadPoolExecutor(8) as pool:
+        with ThreadPoolExecutor(JOBS) as pool:
             objects = list(pool.map(one, files))
         target = work / name
         subprocess.run(["g++", *flags, *objects, "-lm", "-o", target], check=True, capture_output=quiet)

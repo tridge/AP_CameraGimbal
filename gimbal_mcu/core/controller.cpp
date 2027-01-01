@@ -60,7 +60,7 @@ Config_Error Controller::init(const Profile &profile, const Gain_Set &gains)
 
 bool Controller::arm(Source source)
 {
-    if (state_ != State::READY || !motion_source(source)) {
+    if (state_ != State::READY || stop_unseen_ || !motion_source(source)) {
         return false;
     }
     arm_source_ = source;
@@ -72,6 +72,7 @@ void Controller::disarm()
     arm_source_ = Source::NONE;
     if (state_ == State::ACTIVE) {
         stop(State::READY, Stop_Reason::DISARMED);
+        stop_unseen_ = true;
     }
 }
 
@@ -83,6 +84,7 @@ bool Controller::clear_fault()
     fault_bits_ = 0;
     primary_fault_ = Fault::NONE;
     fault_time_us_ = 0;
+    drive_fault_time_us_ = 0;
     has_sample_ = false;  // the sensor clock may have restarted
     state_ = State::CHECKS;
     return true;
@@ -90,7 +92,7 @@ bool Controller::clear_fault()
 
 bool Controller::enter_update()
 {
-    if (state_ == State::ACTIVE || state_ == State::BOOT || state_ == State::UPDATE_PENDING) {
+    if (!configured_ || state_ == State::ACTIVE || state_ == State::BOOT || state_ == State::UPDATE_PENDING) {
         return false;
     }
     stop(State::UPDATE_PENDING, Stop_Reason::UPDATE);
@@ -103,7 +105,11 @@ bool Controller::leave_update()
         return false;
     }
     has_sample_ = false;
-    state_ = fault_bits_ ? State::FAULT : State::CHECKS;
+    state_ = State::CHECKS;
+    if (fault_bits_) {
+        state_ = State::FAULT;
+        stop_reason_ = Stop_Reason::FAULT;
+    }
     return true;
 }
 
@@ -112,9 +118,6 @@ void Controller::stop(State next, Stop_Reason reason)
     for (Axis_State &axis : axis_) {
         axis.trajectory.clear();
         axis.algorithm.reset();
-    }
-    for (Mode &mode : mode_) {
-        mode = Mode::HOLD;
     }
     lease_source_ = Source::NONE;
     arm_source_ = Source::NONE;
@@ -130,7 +133,7 @@ void Controller::latch(uint32_t faults, uint64_t now_us)
         fault_time_us_ = now_us;
     }
     fault_bits_ |= faults;
-    if (state_ != State::FAULT) {
+    if (state_ != State::FAULT && state_ != State::UPDATE_PENDING) {
         stop(State::FAULT, Stop_Reason::FAULT);
     }
 }
@@ -170,7 +173,7 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
     if ((sample.valid_axes & present_axes_) != present_axes_) {
         faults |= fault_bit(Fault::AXIS_INVALID);
     }
-    if (sample.drive_fault_axes & present_axes_) {
+    if (sample.drive_fault_axes) {
         faults |= fault_bit(Fault::DRIVE);
     }
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
@@ -219,24 +222,19 @@ uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
     return faults;
 }
 
-void Controller::seed(uint8_t axis, const Sample &sample)
-{
-    const bool has_rate = (profile_.axis[axis].inputs & INPUT_RATE) != 0;
-    axis_[axis].trajectory.seed(sample.angle_rad[axis], has_rate ? sample.rate_rads[axis] : 0.0f);
-}
-
 void Controller::activate(uint64_t now_us, const Sample &sample)
 {
     const Source source = arm_source_;
     stop(State::ACTIVE, Stop_Reason::NONE);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         if (present_axes_ & axis_bit(i)) {
-            axis_[i].trajectory.seed(sample.angle_rad[i], 0.0f);
+            axis_[i].trajectory.seed(sample.angle_rad[i]);
             axis_[i].monitor.start(now_us, sample.time_us, sample.angle_rad[i]);
         }
     }
     lease_source_ = source;
     lease_start_us_ = now_us;
+    stopped_ = false;
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
 
@@ -252,7 +250,10 @@ Command_Result Controller::check_command(uint64_t now_us, const Command &command
         return Command_Result::FUTURE;
     }
     // Equal receipt times are allowed so a stop in the same microsecond is not lost.
-    if (command.receipt_us < last_receipt_us_) {
+    // Nothing else in that microsecond may then undo the stop.
+    if (command.receipt_us < last_receipt_us_ ||
+        (stopped_ && command.receipt_us == last_receipt_us_ && command.mode < Mode::KEEP_ALIVE &&
+         command.mode != Mode::HOLD)) {
         return Command_Result::REPLAYED;
     }
     if (command.expiry_us <= command.receipt_us ||
@@ -287,9 +288,9 @@ Command_Result Controller::check_command(uint64_t now_us, const Command &command
     return Command_Result::ACCEPTED;
 }
 
-void Controller::accept(const Command &command, const Sample &sample)
+void Controller::accept(const Command &command)
 {
-    const bool new_owner = command.source != lease_source_;
+    stopped_ = command.mode == Mode::HOLD || (stopped_ && command.receipt_us == last_receipt_us_);
     lease_source_ = command.source;
     lease_start_us_ = command.receipt_us;
     last_receipt_us_ = command.receipt_us;
@@ -302,10 +303,6 @@ void Controller::accept(const Command &command, const Sample &sample)
             continue;
         }
         const Mode mode = (command.axes & axis_bit(i)) ? command.mode : Mode::HOLD;
-        if (new_owner || mode != mode_[i]) {
-            seed(i, sample);
-            mode_[i] = mode;
-        }
         Trajectory &trajectory = axis_[i].trajectory;
         switch (mode) {
         case Mode::ANGLE:
@@ -335,11 +332,14 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
             continue;
         }
         Axis_State &axis = axis_[i];
+        bool yielding = false;
         if (axis.monitor.degraded() != Degraded::NONE) {
-            axis.trajectory.yield(sample.angle_rad[i], axis.monitor.limits().yield_error_rad);
+            yielding = axis.trajectory.yield(sample.angle_rad[i], axis.monitor.limits().yield_error_rad, dt_s);
             axis.algorithm.reset();  // a long hold must not wind up the integrator
         }
-        axis.trajectory.advance(dt_s);
+        if (!yielding) {
+            axis.trajectory.advance(dt_s);
+        }
         bool saturated = false;
         if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
                                  axis.trajectory.error_rad(sample.angle_rad[i]), sample.rate_rads[i],
@@ -369,6 +369,8 @@ void Controller::publish(Output &output) const
     output.primary_fault = primary_fault_;
     output.fault_time_us = fault_time_us_;
     output.stop_reason = stop_reason_;
+    output.drive_fault_time_us = drive_fault_time_us_;
+    output.uncalibrated_axes = uncalibrated_axes_;
     output.lease_source = lease_source_;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         output.setpoint_rad[i] = axis_[i].trajectory.setpoint_rad();
@@ -395,22 +397,35 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
 
     count(counters_.ticks);
     const uint64_t previous_us = last_us_;
-    const uint32_t time_faults = state_ == State::BOOT || state_ == State::UPDATE_PENDING || !configured_
-                                     ? 0U : check_time(now_us);
+    const uint32_t time_faults = state_ == State::BOOT || !configured_ ? 0U : check_time(now_us);
     last_us_ = now_us;
+    uncalibrated_axes_ = static_cast<uint8_t>(present_axes_ & ~sample.calibrated_axes);
+    if (sample.drive_fault_axes && configured_ && !(fault_bits_ & fault_bit(Fault::DRIVE))) {
+        const bool known = sample.drive_fault_time_us && sample.drive_fault_time_us <= now_us;
+        drive_fault_time_us_ = known ? sample.drive_fault_time_us : now_us;
+    }
 
     if (!configured_) {
         latch(fault_bit(Fault::CONFIG), now_us);
     } else if (state_ == State::BOOT) {
         state_ = State::CHECKS;  // the first tick only establishes time
-    } else if (state_ != State::UPDATE_PENDING) {
+        if (sample.drive_fault_axes) {
+            latch(fault_bit(Fault::DRIVE), now_us);
+        }
+    } else {
         uint32_t faults = time_faults | check_sample(now_us, sample);
+        if (state_ == State::UPDATE_PENDING) {
+            faults &= ~fault_bit(Fault::DEADLINE_MISSED);
+        }
+        if (uncalibrated_axes_ && (state_ == State::READY || state_ == State::ACTIVE)) {
+            faults |= fault_bit(Fault::UNCALIBRATED);
+        }
         if (!faults && state_ == State::ACTIVE) {
             faults = check_motion(now_us, sample);  // needs inputs already known good
         }
         if (faults) {
             latch(faults, now_us);
-        } else if (state_ == State::CHECKS) {
+        } else if (state_ == State::CHECKS && !uncalibrated_axes_) {
             state_ = State::READY;
         } else if (state_ == State::READY && arm_source_ != Source::NONE) {
             activate(now_us, sample);
@@ -422,7 +437,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     if (request) {
         output.command_result = check_command(now_us, command);
         if (output.command_result == Command_Result::ACCEPTED) {
-            accept(command, sample);
+            accept(command);
         } else {
             count(counters_.rejected_commands);
         }
@@ -432,10 +447,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
         if (now_us >= motion_expiry_us_) {
             // Freeze at once instead of ramping down: an expired rate must not integrate.
             for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-                if (axis_[i].trajectory.moving()) {
-                    axis_[i].trajectory.expire(sample.angle_rad[i]);
-                    mode_[i] = Mode::HOLD;
-                }
+                axis_[i].trajectory.expire();
             }
         }
         const float dt_s = seconds_from_us(static_cast<uint32_t>(now_us - previous_us));
@@ -444,6 +456,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
         }
     }
     publish(output);
+    stop_unseen_ = false;
 }
 
 }  // namespace Gimbal

@@ -130,7 +130,7 @@ void test_rejection()
         equal(item.name, controller.init(record.profile, record.gains), item.error);
         printf("{\"configuration\":\"%s\",\"reason\":\"%s\"}\n", item.name, config_error_name(item.error));
         Sample sample{};
-        sample.valid_axes = ALL_AXES;
+        sample.valid_axes = sample.calibrated_axes = ALL_AXES;
         Output output;
         for (uint64_t now_us = 1000; now_us <= 3000; now_us += 1000) {
             sample.time_us = now_us;

@@ -1,5 +1,6 @@
 """One plausible bug at a time against the author's core, profile and closed-loop tests.
-python3 -m gimbal_mcu.tests.review.mutate [name ...]   Lists the mutations no test notices."""
+python3 -m gimbal_mcu.tests.review.mutate [name ...] [part/parts]   Lists the mutations no test
+notices. GIMBAL_JOBS sets how many run at once."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
@@ -10,7 +11,7 @@ from pathlib import Path
 
 from . import build
 
-C, T, P, H, D = "core/controller.cpp", "core/trajectory.cpp", "core/profile.cpp", "hal/actuator_group.cpp", "axis_pid.c"
+C, T, P, H, D, M, V = "core/controller.cpp", "core/trajectory.cpp", "core/profile.cpp", "hal/actuator_group.cpp", "axis_pid.c", "core/monitor.cpp", "core/pid_voltage.cpp"
 MUTATIONS = (
     ("age_boundary", C, "now_us - sample.time_us > profile_.sample_age_max_us", "now_us - sample.time_us >= profile_.sample_age_max_us"),
     ("early_boundary", C, "elapsed_us < profile_.period_min_us", "elapsed_us <= profile_.period_min_us"),
@@ -20,7 +21,6 @@ MUTATIONS = (
     ("equal_time_allowed", C, "now_us <= last_us_", "now_us < last_us_"),
     ("sample_reversal_ignored", C, "has_sample_ && sample.time_us < last_sample_us_", "false"),
     ("repeated_sample_refused", C, "has_sample_ && sample.time_us < last_sample_us_", "has_sample_ && sample.time_us <= last_sample_us_"),
-    ("drive_fault_ignored", C, "sample.drive_fault_axes & present_axes_", "false"),
     ("infinite_angle_is_travel", C, "if (!__builtin_isfinite(angle))", "if (angle != angle)"),
     ("rate_nan_ignored", C, "if (!__builtin_isfinite(rate))", "if (false)"),
     ("negative_overspeed_ignored", C, "rate < -axis.overspeed_rads || rate > axis.overspeed_rads", "rate > axis.overspeed_rads"),
@@ -32,16 +32,10 @@ MUTATIONS = (
     ("clear_from_rejected_profile", C, "!configured_ || state_ != State::FAULT", "state_ != State::FAULT"),
     ("clear_to_ready", C, "has_sample_ = false;  // the sensor clock may have restarted\n    state_ = State::CHECKS;", "has_sample_ = false;\n    state_ = State::READY;"),
     ("clear_keeps_sample_time", C, "    has_sample_ = false;  // the sensor clock may have restarted\n", ""),
-    ("update_keeps_sample_time", C, "    has_sample_ = false;\n    state_ = fault_bits_", "    state_ = fault_bits_"),
     ("update_while_active", C, "state_ == State::ACTIVE || state_ == State::BOOT ||", "state_ == State::BOOT ||"),
-    ("update_drops_faults", C, "state_ = fault_bits_ ? State::FAULT : State::CHECKS;", "state_ = State::CHECKS;"),
-    ("update_exit_to_ready", C, "fault_bits_ ? State::FAULT : State::CHECKS", "fault_bits_ ? State::FAULT : State::READY"),
     ("arm_request_survives_disarm", C, "    arm_source_ = Source::NONE;\n    if (state_ == State::ACTIVE)", "    if (state_ == State::ACTIVE)"),
     ("arm_request_survives_stop", C, "    arm_source_ = Source::NONE;\n    motion_expiry_us_", "    motion_expiry_us_"),
-    ("arm_any_source", C, "state_ != State::READY || !motion_source(source)", "state_ != State::READY"),
-    ("arm_while_active", C, "state_ != State::READY || !motion_source(source)", "(state_ != State::READY && state_ != State::ACTIVE) || !motion_source(source)"),
     ("expiry_survives_stop", C, "    motion_expiry_us_ = 0;\n", ""),
-    ("modes_survive_stop", C, "        mode = Mode::HOLD;", "        (void)mode;"),
     ("lease_from_now", C, "lease_start_us_ = command.receipt_us;", "lease_start_us_ = last_us_;"),
     ("lease_boundary", C, "now_us - lease_start_us_ >= profile_.lease_us", "now_us - lease_start_us_ > profile_.lease_us"),
     ("motion_expiry_boundary", C, "now_us >= motion_expiry_us_", "now_us > motion_expiry_us_"),
@@ -52,10 +46,6 @@ MUTATIONS = (
     ("receipt_not_advanced", C, "    last_receipt_us_ = command.receipt_us;\n", ""),
     ("keep_alive_takes_over", C, "!command.takeover || command.mode == Mode::KEEP_ALIVE", "!command.takeover"),
     ("keep_alive_extends_motion", C, "    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }\n    motion_expiry_us_ = command.expiry_us;", "    motion_expiry_us_ = command.expiry_us;\n    if (command.mode == Mode::KEEP_ALIVE) {\n        return;\n    }"),
-    ("takeover_not_seeded", C, "new_owner || mode != mode_[i]", "mode != mode_[i]"),
-    ("expiry_keeps_mode", C, "                    mode_[i] = Mode::HOLD;\n", ""),
-    ("expiry_keeps_speed", C, "trajectory.seed(sample.angle_rad[i], 0.0f);\n                    mode_", "trajectory.hold();\n                    mode_"),
-    ("arm_seeds_measured_speed", C, "axis_[i].trajectory.seed(sample.angle_rad[i], 0.0f);\n        }\n    }\n    lease", "seed(i, sample);\n        }\n    }\n    lease"),
     ("absent_axes_accepted", C, "command.axes == 0 || (command.axes & ~present_axes_)", "command.axes == 0"),
     ("unselected_axes_keep_moving", C, "(command.axes & axis_bit(i)) ? command.mode : Mode::HOLD;", "(command.axes & axis_bit(i)) ? command.mode : mode_[i];"),
     ("earth_frame_as_joint", C, "command.frame != Frame::JOINT", "false"),
@@ -65,13 +55,11 @@ MUTATIONS = (
     ("recenter_to_zero", C, "move_to(profile_.axis[i].centre_rad)", "move_to(0.0f)"),
     ("counter_wraps", C, "if (counter != UINT32_MAX) {", "if (true) {"),
     ("init_keeps_old_state", C, "    *this = Controller{};\n    if (error", "    if (error"),
-    ("yaw_takes_long_way", T, "continuous_ ? wrap_angle(target_ - setpoint_rad_)", "false ? 0.0f"),
+    ("yaw_takes_long_way", T, "continuous_ ? wrap_angle(goal - setpoint_rad_)", "false ? 0.0f"),
     ("yaw_error_not_wrapped", T, "return continuous_ ? wrap_angle(error) : error;", "return error;"),
     ("yaw_setpoint_not_wrapped", T, "setpoint_rad_ = wrap_angle(setpoint_rad_);", ""),
     ("no_braking_at_travel", T, "    if (!continuous_) {\n        rate = clamp", "    if (false) {\n        rate = clamp"),
     ("no_stopping_distance", T, "return clamp(rate, 0.0f, distance_rad / dt_s);", "return distance_rad / dt_s;"),
-    ("seed_speed_unlimited", T, "setpoint_rads_ = clamp(rate_rads, -rate_max_rads_, rate_max_rads_);", "setpoint_rads_ = rate_rads;"),
-    ("seed_not_clamped", T, "wrap_angle(angle_rad) : clamp(angle_rad, min_rad_, max_rad_);\n    setpoint_rads_", "wrap_angle(angle_rad) : angle_rad;\n    setpoint_rads_"),
     ("speed_kept_at_stop", T, "        setpoint_rads_ = 0.0f;\n    }\n}", "    }\n}"),
     ("servo_range_unchecked", "core/servo_min.cpp", "!(setpoint_rad >= min_rad_ && setpoint_rad <= max_rad_)", "false"),
     ("negative_saturation_missed", "core/pid_min.cpp", " || torque_nm <= -pid_.torque_limit", ""),
@@ -88,6 +76,124 @@ MUTATIONS = (
     ("group_forgets_inhibit", H, "    enabled_axes_ = 0;\n", ""),
     ("group_stops_at_first_failure", H, "            failed |= axis_bit(i);\n        }\n    }\n    enabled_axes_", "            failed |= axis_bit(i);\n            break;\n        }\n    }\n    enabled_axes_"),
     ("group_low_limit_unchecked", H, "value >= limits.demand_min && ", ""),
+    ("drive_fault_ignored", C, "    if (sample.drive_fault_axes) {\n        faults", "    if (false) {\n        faults"),
+    ("spare_drive_ignored", C, "    if (sample.drive_fault_axes) {\n        faults", "    if (sample.drive_fault_axes & present_axes_) {\n        faults"),
+    ("boot_drive_fault_ignored", C, "        if (sample.drive_fault_axes) {\n            latch", "        if (false) {\n            latch"),
+    ("drive_time_unchecked", C, "sample.drive_fault_time_us && sample.drive_fault_time_us <= now_us", "true"),
+    ("drive_time_replaced", C, " && !(fault_bits_ & fault_bit(Fault::DRIVE))) {", ") {"),
+    ("drive_time_survives_clear", C, "    drive_fault_time_us_ = 0;\n", ""),
+    ("uncalibrated_arms", C, "state_ == State::CHECKS && !uncalibrated_axes_", "state_ == State::CHECKS"),
+    ("calibration_loss_ignored", C, "uncalibrated_axes_ && (state_ == State::READY || state_ == State::ACTIVE)", "false"),
+    ("calibration_loss_ready_only", C, "uncalibrated_axes_ && (state_ == State::READY || state_ == State::ACTIVE)", "uncalibrated_axes_ && state_ == State::READY"),
+    ("update_keeps_sample_time", C, "    has_sample_ = false;\n    state_ = State::CHECKS;\n    if", "    state_ = State::CHECKS;\n    if"),
+    ("update_drops_faults", C, "    if (fault_bits_) {\n        state_ = State::FAULT;", "    if (false) {\n        state_ = State::FAULT;"),
+    ("update_exit_to_ready", C, "    state_ = State::CHECKS;\n    if (fault_bits_)", "    state_ = State::READY;\n    if (fault_bits_)"),
+    ("update_keeps_reason", C, "        stop_reason_ = Stop_Reason::FAULT;\n", ""),
+    ("update_without_profile", C, "!configured_ || state_ == State::ACTIVE", "state_ == State::ACTIVE"),
+    ("update_pause_faults", C, "faults &= ~fault_bit(Fault::DEADLINE_MISSED);", ""),
+    ("update_left_by_fault", C, " && state_ != State::UPDATE_PENDING) {\n        stop(", ") {\n        stop("),
+    ("disarm_unseen", C, "        stop_unseen_ = true;\n", ""),
+    ("never_rearms", C, "    stop_unseen_ = false;\n", ""),
+    ("arm_any_source", C, " || !motion_source(source)) {\n        return false;", ") {\n        return false;"),
+    ("arm_while_active", C, "state_ != State::READY || stop_unseen_", "(state_ != State::READY && state_ != State::ACTIVE) || stop_unseen_"),
+    ("stop_undone_in_same_microsecond", C, "stopped_ && command.receipt_us == last_receipt_us_ && command.mode <", "false && command.mode <"),
+    ("stop_blocks_keep_alive", C, "command.mode < Mode::KEEP_ALIVE &&\n         ", ""),
+    ("stop_blocks_stop", C, " &&\n         command.mode != Mode::HOLD", ""),
+    ("stop_blocks_forever", C, "(stopped_ && command.receipt_us == last_receipt_us_);", "stopped_;"),
+    ("stop_survives_arm", C, "    stopped_ = false;\n", ""),
+    ("expiry_ramps_down", T, "        if (!returning_) {\n            setpoint_rads_ = 0.0f;\n        }\n", ""),
+    ("expiry_stops_a_return", T, "        if (!returning_) {\n            setpoint_rads_ = 0.0f;", "        returning_ = false;\n        {\n            setpoint_rads_ = 0.0f;"),
+    ("seed_not_clamped", T, "    clear();\n    setpoint_rad_ = continuous_ ? wrap_angle(angle_rad) : clamp(angle_rad, min_rad_, max_rad_);\n}", "    clear();\n    setpoint_rad_ = continuous_ ? wrap_angle(angle_rad) : angle_rad;\n}"),
+    ("new_motion_keeps_return", T, "        motion_ = motion;\n        returning_ = false;", "        motion_ = motion;"),
+    ("repeat_forgets_return", T, "    if (motion_ != motion) {", "    {"),
+    ("yield_jumps", T, "clamp(excess, -step, step)", "excess"),
+    ("yield_leaves_travel", T, "wrap_angle(next) : clamp(next, min_rad_, max_rad_);\n    setpoint_rads_", "wrap_angle(next) : next;\n    setpoint_rads_"),
+    ("yield_moves_home", T, "    if (!returning_) {\n        returning_ = true;", "    {\n        returning_ = true;"),
+    ("yield_keeps_speed", T, "max_rad_);\n    setpoint_rads_ = 0.0f;\n    return true;", "max_rad_);\n    return true;"),
+    ("no_return", T, "motion_ == Motion::ANGLE || returning_", "motion_ == Motion::ANGLE"),
+    ("rounding_lost", T, " + residual_rad_;", ";"),
+    ("residual_survives_arm", T, "    residual_rad_ = 0.0f;\n}", "}"),
+    ("continuous_servo", P, "axis.drive == Drive_Kind::POSITION) {\n            return false;", "false) {\n            return false;"),
+    ("incomplete_group_left_on", H, "        if (drive.ops->inhibit) {", "        if (false) {"),
+    ("group_ignores_failed_inhibit", H, "drive.ops->inhibit(drive.context) == Status::OK && usable", "(drive.ops->inhibit(drive.context), usable)"),
+    ("group_inhibits_until_failure", H, "drive.ops->inhibit(drive.context) == Status::OK && usable", "usable && drive.ops->inhibit(drive.context) == Status::OK"),
+    ("group_fault_time_lost", H, "                fault_time_us_ = fault_us;", ""),
+    ("group_fault_time_latest", H, "fault_us < fault_time_us_", "fault_us > fault_time_us_"),
+    ("group_fault_time_kept", H, "    fault_time_us_ = 0;\n", ""),
+    ("voltage_windup_kept", V, "    pid_.integral_torque = 0.0f;", ""),
+    ("voltage_limit_ignored", V, "    pid_.torque_limit = demand_limit;", "    (void)demand_limit;"),
+    ("voltage_failure_ignored", V, "        return false;", "        return true;"),
+    ("voltage_as_torque", V, "{Drive_Kind::VOLTAGE, 0.0f, 0.0f, 0.0f, voltage_v}", "{Drive_Kind::TORQUE, voltage_v, 0.0f, 0.0f, 0.0f}"),
+    ("voltage_wrong_field", V, "0.0f, 0.0f, 0.0f, voltage_v}", "voltage_v, 0.0f, 0.0f, 0.0f}"),
+    ("voltage_sign", V, "0.0f, voltage_v}", "0.0f, -voltage_v}"),
+    ("voltage_positive_saturation_missed", V, "voltage_v >= pid_.torque_limit || ", ""),
+    ("voltage_negative_saturation_missed", V, " || voltage_v <= -pid_.torque_limit", ""),
+    ("voltage_rate_ignored", V, "error_rad, rate_rads, dt_s, &", "error_rad, 0.0f, dt_s, &"),
+    ("voltage_integral_gain", V, "{gains.kp, gains.ki, gains.kd,", "{gains.kp, 0.0f, gains.kd,"),
+    ("monitor_keeps_probe", M, "    probing_ = false;\n    pushes_ = 0;", "    pushes_ = 0;"),
+    ("monitor_keeps_pushes", M, "    probing_ = false;\n    pushes_ = 0;", "    probing_ = false;"),
+    ("monitor_keeps_degraded", M, "    degraded_ = Degraded::NONE;\n    limit_test", "    limit_test"),
+    ("monitor_keeps_limit_test", M, "    limit_test_us_ = 0;\n    held_us_", "    held_us_"),
+    ("monitor_keeps_held_time", M, "    held_us_ = 0;\n", ""),
+    ("monitor_keeps_load_time", M, "    sustained_us_ = 0;\n", ""),
+    ("monitor_keeps_mismatch", M, "    mismatch_rad_ = 0.0f;\n    stall", "    stall"),
+    ("monitor_keeps_stall_clock", M, "    stall_since_us_ = now_us;\n    tracking_since_us_ = now_us;\n    hold", "    tracking_since_us_ = now_us;\n    hold"),
+    ("monitor_keeps_tracking_clock", M, "    tracking_since_us_ = now_us;\n    hold", "    hold"),
+    ("monitor_keeps_hold_clock", M, "    hold_since_us_ = now_us;\n    mismatch", "    mismatch"),
+    ("monitor_keeps_angle", M, "    previous_rad_ = angle_rad;\n    mismatch_rad_ = 0.0f;\n    stall", "    mismatch_rad_ = 0.0f;\n    stall"),
+    ("probe_not_reversed", M, "demand_ = -static_cast<float>(opposed_direction_)", "demand_ = static_cast<float>(opposed_direction_)"),
+    ("probe_at_full_when_unproven", M, "(opposed_direction_) * undegraded_limit()", "(opposed_direction_) * full_limit_"),
+    ("probe_at_reduced_limit", M, "(opposed_direction_) * undegraded_limit()", "(opposed_direction_) * demand_limit()"),
+    ("limit_test_not_reversed", M, "        demand_ = -demand_;", ""),
+    ("voltage_probe_not_sent", M, "        demand.voltage_v = demand_;", ""),
+    ("torque_probe_not_sent", M, "        demand.torque_nm = demand_;", ""),
+    ("monitor_wrap", M, "continuous_ ? wrap_angle(to_rad - from_rad) : to_rad - from_rad", "to_rad - from_rad"),
+    ("opposed_small_demand", M, "magnitude(demand_) < limits_.opposed_demand * undegraded_limit()) {\n        opposed", "false) {\n        opposed"),
+    ("opposed_ignores_direction", M, "direction != opposed_direction_ || along", "along"),
+    ("opposed_ignores_return", M, " || along > 0.0f ||", " ||"),
+    ("opposed_ignores_braking", M, "along > 0.0f ||\n        speed < opposed_speed_rads_ * (1.0f - limits_.opposed_slowing)", "along > 0.0f"),
+    ("opposed_peak_not_kept", M, "    if (speed > opposed_speed_rads_) {\n        opposed_speed_rads_ = speed;\n    }\n", ""),
+    ("push_backoff_missing", M, " * static_cast<float>(1U << pushes_)", ""),
+    ("push_backoff_unbounded", M, "pushes_ < 3", "pushes_ < 31"),
+    ("join_off", M, "    if (probing_ || !has_rate_ ||", "    if (true || !has_rate_ ||"),
+    ("join_restarts", M, "    if (probing_ || !has_rate_ ||", "    if (!has_rate_ ||"),
+    ("join_any_motion", M, " || (rate_rads > 0.0f) == (demand_ > 0.0f)", ""),
+    ("join_slow", M, "magnitude(rate_rads) < JOIN_SPEED_RADS", "false"),
+    ("join_weak", M, "magnitude(demand_) < JOIN_DEMAND * undegraded_limit()", "false"),
+    ("probe_farthest_fixed", M, "        farthest_rad_ = angle_rad;\n    } else if", "    } else if"),
+    ("probe_no_settle", M, "elapsed_us >= limits_.probe_settle_us", "true"),
+    ("probe_speed_not_lowest", M, " || speed_rads < probe_speed_rads_", ""),
+    ("probe_speed_while_returning", M, "back <= 0.0f && speed_rads", "speed_rads"),
+    ("probe_ignores_speed", M, "(back <= 0.0f && speed_rads - probe_speed_rads_ >= limits_.probe_speed_rads) || ", ""),
+    ("probe_endless", M, " || elapsed_us >= limits_.probe_us", ""),
+    ("stop_test_wrong_side", M, "(low_rad_ + high_rad_) ? 1.0f : -1.0f", "(low_rad_ + high_rad_) ? -1.0f : 1.0f"),
+    ("stop_test_ignored", M, "* inward > limits_.stall_travel_rad", "* inward > 1.0e9f"),
+    ("stop_test_endless", M, "now_us - limit_test_us_ >= limits_.probe_us", "false"),
+    ("recovers_at_once", M, "now_us - recover_since_us_ >= limits_.recover_us", "true"),
+    ("recovery_clock_kept", M, "        recover_since_us_ = now_us;", ""),
+    ("recovery_keeps_pushes", M, "            degraded_ = Degraded::NONE;\n            pushes_ = 0;", "            degraded_ = Degraded::NONE;"),
+    ("tracking_ignored", M, "degraded_ = Degraded::TRACKING;", ""),
+    ("tracking_clock_kept", M, "    if (error <= limits_.tracking_error_rad) {\n        tracking_since_us_ = now_us;", "    if (error <= limits_.tracking_error_rad) {"),
+    ("tracking_hides_held", M, "degraded_ != Degraded::HELD", "degraded_ == Degraded::NONE"),
+    ("held_while_moving", M, "error <= limits_.stall_error_rad ||\n        magnitude(change(angle_rad, stall_from_rad_)) > limits_.stall_travel_rad", "error <= limits_.stall_error_rad"),
+    ("held_without_error", M, "error <= limits_.stall_error_rad ||\n        magnitude", "magnitude"),
+    ("stop_test_anywhere", M, "error_rad > 0.0f ? angle_rad <= low_rad_ : angle_rad >= high_rad_", "true"),
+    ("heat_never_cools", M, "total_us > elapsed_us ? total_us - elapsed_us : 0", "total_us"),
+    ("heat_cools_at_once", M, "total_us > elapsed_us ? total_us - elapsed_us : 0", "0"),
+    ("heat_counts_light_load", M, "load >= 0.99f * full_limit_ * limits_.degraded_demand", "true"),
+    ("heat_counts_healthy", M, "degraded_ != Degraded::NONE &&\n                          (", "("),
+    ("held_cause_swapped", M, "degraded_ == Degraded::TRACKING ? Fault::TRACKING : Fault::STALLED", "degraded_ == Degraded::TRACKING ? Fault::STALLED : Fault::TRACKING"),
+    ("mismatch_repeated_sample", M, "sample_us <= previous_us_", "false"),
+    ("mismatch_angle_ignored", M, "rate_rads * dt_s - change(angle_rad, previous_rad_)", "rate_rads * dt_s"),
+    ("mismatch_rate_ignored", M, "rate_rads * dt_s - change(angle_rad, previous_rad_)", "change(angle_rad, previous_rad_)"),
+    ("mismatch_never_forgets", M, "sample_us - mismatch_since_us_ >= limits_.mismatch_us", "false"),
+    ("proven_by_any_pose", M, "magnitude(error_rad) > limits_.startup_hold_rad", "false"),
+    ("proven_by_time_lost", M, "now_us - hold_since_us_ >= limits_.startup_hold_us", "false"),
+    ("proven_by_motion_lost", M, ">= limits_.startup_travel_rad", ">= 1.0e9f"),
+    ("proven_by_opposed_motion", M, "change(angle_rad, prove_from_rad_) * static_cast<float>(direction)", "magnitude(change(angle_rad, prove_from_rad_))"),
+    ("proven_by_weak_demand", M, "const bool driven = magnitude(demand_) >= limits_.opposed_demand * demand_limit();", "const bool driven = demand_ != 0.0f;"),
+    ("proven_by_test", M, "probing_ || limit_test_us_) {\n        prove_direction_ = 0;  // a test demand says nothing about the wiring", "false) {"),
+    ("proven_while_faulty", M, "!faults && !proven_", "!proven_"),
 )
 
 
@@ -102,7 +208,7 @@ def check(mutation, root):
         raise RuntimeError(f"mutation {name} matches {text.count(old)} times")
     target.write_text(text.replace(old, new))
     traces = []
-    for test, algorithm in (("test_core", "pid_min"), ("test_profiles", "pid_min"), ("test_profiles", "servo_min")):
+    for test, algorithm in (("test_core", "pid_min"), *(("test_profiles", algorithm) for algorithm in build.BOARD)):
         program = build.build(test, [copy / f"tests/{test}.cpp"], algorithm, ["-O2"], copy, root / name, quiet=True)
         if not program:
             return "compiler"
@@ -111,25 +217,30 @@ def check(mutation, root):
             return f"{test} {algorithm}"
         if test == "test_profiles":
             traces.append([line for line in done.stdout.splitlines() if line.startswith('{"decision"')])
-    if traces[0] != traces[1]:
+    if any(trace != traces[0] for trace in traces):
         return "decision trace"
-    library = build.build("controller", [copy / "sim/controller_abi.cpp"], "pid_min", ["-O2", "-fPIC", "-shared"], copy,
-                          root / name, quiet=True)
-    env = {**os.environ, "GIMBAL_CONTROLLER_LIB": str(library), "GIMBAL_EVIDENCE_DIR": str(root / name)}
-    done = subprocess.run([sys.executable, "-B", "-m", "gimbal_mcu.tests.test_closed_loop"], cwd=build.MCU.parent,
-                          env=env, capture_output=True, text=True, timeout=300)
-    return "closed loop" if done.returncode else None
+    for algorithm, module in (("pid_min", "test_closed_loop"), ("pid_min", "test_protection"), ("pid_voltage", "test_protection")):
+        library = build.build("controller", [copy / "sim/controller_abi.cpp"], algorithm, ["-O2", "-fPIC", "-shared"],
+                              copy, root / name, quiet=True)
+        env = {**os.environ, "GIMBAL_CONTROLLER_LIB": str(library), "GIMBAL_EVIDENCE_DIR": str(root / name)}
+        done = subprocess.run([sys.executable, "-B", "-m", f"gimbal_mcu.tests.{module}"], cwd=build.MCU.parent,
+                              env=env, capture_output=True, text=True, timeout=900)
+        if done.returncode:
+            return f"{module} {algorithm}"
+    return None
 
 
 def main():
-    chosen = [m for m in (("none", C, "namespace Gimbal {", "namespace Gimbal {"), *MUTATIONS)
-              if len(sys.argv) < 2 or m[0] in (*sys.argv[1:], "none")]
-    with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(8) as pool:
+    names = [argument for argument in sys.argv[1:] if "/" not in argument]
+    part, parts = next((map(int, argument.split("/")) for argument in sys.argv[1:] if "/" in argument), (0, 1))
+    chosen = [m for m in MUTATIONS if not names or m[0] in names][part::parts]
+    chosen.insert(0, ("none", C, "namespace Gimbal {", "namespace Gimbal {"))
+    with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(build.JOBS) as pool:
         results = list(pool.map(lambda m: check(m, Path(directory)), chosen))
     if results[0]:
         sys.exit(f"the unmodified tree fails: {results[0]}")
     for (name, file, *_), caught in zip(chosen[1:], results[1:]):
-        print(f"{'caught' if caught else 'MISSED':8}{name:32}{file:28}{caught or ''}")
+        print(f"{'caught' if caught else 'MISSED':8}{name:36}{file:28}{caught or ''}")
     missed = results[1:].count(None)
     print(f"{len(chosen) - 1} mutations, {missed} missed")
     return missed != 0

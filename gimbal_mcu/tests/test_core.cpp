@@ -330,14 +330,14 @@ void test_rate_expiry()
     for (int i = 0; i < 50; i++) {
         rig.tick();
         if (i == 0 || i == 49) {
-            near("stopped at the measured pose", rig.output.setpoint_rad[PITCH], 0.005, 1e-7);
+            near("stopped where the setpoint was", rig.output.setpoint_rad[PITCH], 0.006, 1e-7);
             near("setpoint speed is zero", rig.output.setpoint_rads[PITCH], 0, 0);
         }
     }
     equal<int>("lease still holds the pose", rig.output.enabled_axes, ALL_AXES);
     rig.tick(&command);
     equal("expired command refused", rig.output.command_result, Command_Result::EXPIRED);
-    near("expired command does not move", rig.output.setpoint_rad[PITCH], 0.005, 1e-7);
+    near("expired command does not move", rig.output.setpoint_rad[PITCH], 0.006, 1e-7);
 }
 
 void test_lease_expiry()
@@ -405,7 +405,7 @@ void test_ownership()
     rig.tick(&web);
     equal("takeover accepted", rig.output.command_result, Command_Result::ACCEPTED);
     equal("new owner", rig.output.lease_source, Source::WEB);
-    near("takeover starts from the measured pose", rig.output.setpoint_rad[PITCH], -0.001, 1e-7);
+    near("takeover continues from the setpoint", rig.output.setpoint_rad[PITCH], 0.002, 1e-7);
     near("previous owner's other axis stops", rig.output.setpoint_rads[YAW], 0, 0);
     camera.takeover = true;
     rig.tick(&camera);
@@ -578,23 +578,24 @@ void test_mode_change()
         rig.tick();
     }
     yes("setpoint has left the blocked joint", rig.output.setpoint_rad[YAW] > 0.1f);
+    // The joint lags far behind. No demand may jump to it: 10 rad/s, 10 rad/s2 and 1 N m/rad
+    // allow 10 mrad, 10 mrad/s and 10 mN m in one tick.
     rig.sample.angle_rad[YAW] = 0.02f;
-    rig.sample.rate_rads[YAW] = 0.3f;
+    rig.tick();
+    Output before = rig.output;
+    const auto smooth = [&](const char *name) {
+        near(name, rig.output.setpoint_rad[YAW], before.setpoint_rad[YAW], 0.01);
+        near(name, rig.output.setpoint_rads[YAW], before.setpoint_rads[YAW], 0.01001);
+        near(name, rig.output.axis[YAW].torque_nm, before.axis[YAW].torque_nm, 0.01);
+        before = rig.output;
+    };
     Command rate = rig.command(Mode::RATE);
     rate.rate_rads[YAW] = 0.3f;
     rig.tick(&rate);
-    near("rate mode starts at the measured pose", rig.output.setpoint_rad[YAW], 0.0203, 1e-6);
-    near("and measured speed", rig.output.setpoint_rads[YAW], 0.3, 1e-6);
-    near("without a torque step", rig.output.axis[YAW].torque_nm, 0.0003, 1e-6);
-    rate = rig.command(Mode::RATE);
-    rate.rate_rads[YAW] = 0.3f;
-    rig.tick(&rate);
-    near("a refreshed rate continues", rig.output.setpoint_rad[YAW], 0.0206, 1e-6);
-
+    smooth("angle to rate");
     Command centre = rig.command(Mode::RECENTER, 1000000);
     rig.tick(&centre);
-    near("recenter starts at the measured pose", rig.output.setpoint_rad[YAW], 0.02, 5e-4);
-    rig.sample.rate_rads[YAW] = 0.0f;
+    smooth("rate to recenter");
     for (int i = 0; i < 900; i++) {
         rig.sample.angle_rad[YAW] = rig.output.setpoint_rad[YAW];
         rig.tick();

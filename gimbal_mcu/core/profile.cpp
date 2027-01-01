@@ -84,6 +84,9 @@ bool travel_valid(const Axis_Profile &axis)
         return false;
     }
     if (axis.continuous) {
+        if (axis.drive == Drive_Kind::POSITION) {
+            return false;  // a position servo has a fixed range
+        }
         // Travel limits on a continuous axis contradict each other.
         return axis.min_rad == 0.0f && axis.max_rad == 0.0f && within(axis.centre_rad, -PI_F, PI_F);
     }

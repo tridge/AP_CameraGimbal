@@ -6,6 +6,7 @@ import math
 BOOT, CHECKS, READY, ACTIVE, FAULT, UPDATE = range(6)
 (F_CONFIG, F_REVERSED, F_EARLY, F_DEADLINE, F_FUTURE, F_SREV, F_STALE, F_AXIS, F_NONFINITE, F_TRAVEL,
  F_SPEED, F_DRIVE, F_CONTROL) = (1 << n for n in range(13))
+F_UNCALIBRATED = 1 << 18
 HOLD, ANGLE, RATE, RECENTER, KEEP_ALIVE = range(5)
 (C_NONE, C_OK, C_INACTIVE, C_SOURCE, C_FUTURE, C_EXPIRED, C_REPLAYED, C_LIFETIME, C_LEASE, C_MODE, C_FRAME,
  C_AXES, C_TARGET) = range(13)
@@ -21,15 +22,8 @@ CHOICES = {
     "keep_alive_takeover": "KEEP_ALIVE never takes a lease, as the header says",
     "target_bound": "a finite target beyond 1000 is refused instead of clamped",
     "sample_clock": "clear and update exit forget the last sample time; a reversed sample does not replace it",
+    "update_pause": "a late tick during an update is no fault, flash writes pause the loop",
     "update_from_boot": "update entry is refused in BOOT",
-}
-
-# Confirmed differences where the controller is wrong or the specification must decide. --known
-# reproduces them so that a long run can look past them for anything else.
-FINDINGS = {
-    "update_without_profile": "with a rejected profile update entry succeeds, then the next step cancels it",
-    "update_ignores_faults": "no fault is recorded while UPDATE_PENDING",
-    "update_stop_reason": "FAULT entered from UPDATE_PENDING keeps the stop reason UPDATE",
 }
 
 
@@ -45,13 +39,14 @@ class Model:
         self.last = self.last_sample = None
         self.pending = self.lease = 0
         self.lease_start = self.last_receipt = 0
+        self.unseen = self.stopped = False
 
     def _inhibit(self, state, reason):
         self.state, self.stop = state, reason
         self.pending = self.lease = 0
 
     def arm(self, source):
-        if not self.valid or self.state != READY or source not in SOURCES or (
+        if not self.valid or self.state != READY or self.unseen or source not in SOURCES or (
                 self.pending and "rearm_replaces" not in self.choices):
             return False
         self.pending = source
@@ -61,6 +56,7 @@ class Model:
         self.pending = 0
         if self.state == ACTIVE:
             self._inhibit(READY, S_DISARMED)
+            self.unseen = True  # one inhibited tick must come before the next arm
 
     def clear(self):
         if not self.valid or self.state != FAULT:
@@ -71,7 +67,7 @@ class Model:
         return True
 
     def enter_update(self):
-        if self.state in (ACTIVE, UPDATE) or (not self.valid and "update_without_profile" not in self.choices):
+        if self.state in (ACTIVE, UPDATE) or not self.valid:
             return False
         if self.state == BOOT and "update_from_boot" in self.choices:
             return False
@@ -81,7 +77,7 @@ class Model:
     def leave_update(self):
         if self.state != UPDATE:
             return False
-        self.state = FAULT if self.faults else CHECKS
+        self.state, self.stop = (FAULT, S_FAULT) if self.faults else (CHECKS, self.stop)
         if "sample_clock" in self.choices:
             self.last_sample = None
         return True
@@ -108,6 +104,8 @@ class Model:
                 out |= F_STALE
             if not out & F_SREV or "sample_clock" not in self.choices:
                 self.last_sample = s["time"]
+        if s["drive"]:
+            out |= F_DRIVE  # also a drive the profile does not use
         for n, axis in enumerate(self.p["axis"]):
             if not axis:
                 continue
@@ -115,8 +113,6 @@ class Model:
             angle, rate = s["angle"][n], s["rate"][n]
             if not s["valid"] >> n & 1:
                 out |= F_AXIS
-            if s["drive"] >> n & 1:
-                out |= F_DRIVE
             if not math.isfinite(angle):
                 out |= F_NONFINITE
             elif not lo - margin <= angle <= hi + margin:
@@ -139,6 +135,8 @@ class Model:
         if c["expiry"] <= now:
             reasons.append(C_EXPIRED)
         if c["receipt"] < self.last_receipt:
+            reasons.append(C_REPLAYED)
+        if self.stopped and c["receipt"] == self.last_receipt and c["mode"] in (ANGLE, RATE, RECENTER):
             reasons.append(C_REPLAYED)
         if c["expiry"] <= c["receipt"] or c["expiry"] - c["receipt"] > self.p["lifetime"]:
             reasons.append(C_LIFETIME)
@@ -170,29 +168,37 @@ class Model:
             return FAULT, 0, self.faults, C_INACTIVE if command else C_NONE, 0, self.stop
         first = self.last is None
         pending, self.pending = self.pending, 0
-        if self.state == UPDATE and "update_ignores_faults" in self.choices:
-            self.last = now
-            return UPDATE, 0, self.faults, C_INACTIVE if command else C_NONE, 0, self.stop
         if first and "first_tick" in self.choices:
             self.last, self.state = now, CHECKS
-            return CHECKS, 0, 0, C_INACTIVE if command else C_NONE, 0, self.stop
+            if sample["drive"]:
+                self.faults = F_DRIVE
+                self._inhibit(FAULT, S_FAULT)
+            return self.state, 0, self.faults, C_INACTIVE if command else C_NONE, 0, self.stop
         faults = self._time(now) | self._sample(now, sample)
+        if self.state == UPDATE and "update_pause" in self.choices:
+            faults &= ~F_DEADLINE
+        uncalibrated = self.present & ~sample["calibrated"]
+        if uncalibrated and self.state in (READY, ACTIVE):
+            faults |= F_UNCALIBRATED
+        self.unseen = False
         if faults:
             self.faults |= faults
-            if self.state != UPDATE and not (self.state == FAULT and "update_stop_reason" in self.choices):
+            if self.state not in (UPDATE, FAULT):
                 self._inhibit(FAULT, S_FAULT)
         elif first and self.state == BOOT:
             self.state = CHECKS
         elif self.state == CHECKS:
-            self.state = READY
+            self.state = CHECKS if uncalibrated else READY
         elif self.state == READY and pending:
             self.state, self.lease, self.stop = ACTIVE, pending, S_NONE
             self.lease_start = self.last_receipt = now
+            self.stopped = False
         elif self.state == ACTIVE and now - self.lease_start >= self.p["lease"]:
             self._inhibit(READY, S_LEASE)
         if command:
             result = self._command(now, command)
             if result == C_OK:
+                self.stopped = command["mode"] == HOLD or (self.stopped and command["receipt"] == self.last_receipt)
                 self.lease, self.lease_start = command["source"], command["receipt"]
                 self.last_receipt = command["receipt"]
         enabled = self.present if self.state == ACTIVE else 0

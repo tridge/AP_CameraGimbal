@@ -3,11 +3,7 @@
 
 #include "../../core/units.h"
 #include "../../hal/actuator_group.h"
-#if defined(GIMBAL_ALGORITHM_PID_MIN)
-#include "../../boards/sim_a8/profile.h"
-#else
-#include "../../boards/sim_two_axis/profile.h"
-#endif
+#include "board.h"
 
 using namespace Gimbal;
 using namespace Test;
@@ -18,13 +14,8 @@ const char *Test::test_case = "";
 
 namespace {
 
-#if defined(GIMBAL_ALGORITHM_PID_MIN)
-const Profile &board = sim_a8_profile;
-const Gain_Set &board_gains = sim_a8_gains;
-#else
-const Profile &board = sim_two_axis_profile;
-const Gain_Set &board_gains = sim_two_axis_gains;
-#endif
+const Profile &board = REVIEW_BOARD(profile);
+const Gain_Set &board_gains = REVIEW_BOARD(gains);
 
 struct Drive {
     bool on;

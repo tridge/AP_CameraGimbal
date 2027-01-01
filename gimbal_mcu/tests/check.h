@@ -61,6 +61,7 @@ struct Rig {
         for (uint8_t axis = 0; axis < Gimbal::AXIS_COUNT; axis++) {
             if (profile.axis[axis].present) {
                 sample.valid_axes |= Gimbal::axis_bit(axis);
+                sample.calibrated_axes |= Gimbal::axis_bit(axis);
             }
         }
     }

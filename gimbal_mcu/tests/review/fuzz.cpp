@@ -8,6 +8,7 @@
 #include "../../core/controller.h"
 #include "../../core/units.h"
 #include "../../hal/actuator_group.h"
+#include "board.h"
 
 using namespace Gimbal;
 
@@ -69,7 +70,7 @@ const Actuator_Ops drive_ops = {
 void make_profile(Random &random, Profile &profile, Gain_Set &gains, bool hostile)
 {
     const Algorithm_Descriptor &algorithm = Controller::algorithm();
-    const bool torque = algorithm.drive == Drive_Kind::TORQUE;
+    const bool effort = algorithm.drive != Drive_Kind::POSITION;
     profile.period_us = 1000;
     profile.period_min_us = 500;
     profile.period_max_us = 1000 + random.below(4000);
@@ -83,7 +84,7 @@ void make_profile(Random &random, Profile &profile, Gain_Set &gains, bool hostil
             continue;
         }
         axis.present = true;
-        axis.continuous = random.chance(0.25f);
+        axis.continuous = random.chance(effort ? 0.25f : 0.02f);
         axis.drive = algorithm.drive;
         axis.inputs = static_cast<uint8_t>(algorithm.inputs | (random.chance(0.3f) ? INPUT_RATE : 0));
         if (!axis.continuous) {
@@ -95,8 +96,20 @@ void make_profile(Random &random, Profile &profile, Gain_Set &gains, bool hostil
         axis.rate_max_rads = random.decade(-3.0f, 2.0f);
         axis.accel_max_radss = random.decade(-2.0f, 5.0f);
         axis.overspeed_rads = (axis.inputs & INPUT_RATE) ? axis.rate_max_rads * random.real(1.0f, 3.0f) : 0.0f;
-        if (torque) {
-            axis.torque_max_nm = random.decade(-3.0f, 1.0f);
+        if (effort) {
+            (algorithm.drive == Drive_Kind::TORQUE ? axis.torque_max_nm : axis.voltage_max_v) = random.decade(-3.0f, 1.0f);
+            axis.protection = LENIENT;
+            if (random.chance(0.3f)) {
+                axis.protection.stall_error_rad = 0.01f;  // degraded and probing on random samples
+                axis.protection.stall_us = axis.protection.tracking_us = axis.protection.recover_us = 20000;
+                axis.protection.yield_error_rad = 0.05f;
+                axis.protection.tracking_error_rad = 0.1f;
+                axis.protection.degraded_demand = 0.4f;
+                axis.protection.opposed_demand = axis.protection.opposed_travel_rad = 0.01f;
+                axis.protection.probe_settle_us = 2000;
+                axis.protection.probe_us = 10000;
+                axis.protection.probe_speed_rads = 0.1f;
+            }
             gains.axis[i] = {random.decade(-3.0f, 2.0f), random.decade(-3.0f, 2.0f), random.decade(-3.0f, 1.0f)};
         }
         if (hostile) {
@@ -137,8 +150,8 @@ uint64_t run(uint64_t seed, bool crowd)
         present = static_cast<uint8_t>(present | (axis.present ? axis_bit(i) : 0));
         drives[i].healthy = true;
         drives[i].limits = {Controller::algorithm().drive, -3.5e0f * 2, 3.5e0f * 2};
-        if (axis.drive == Drive_Kind::TORQUE) {
-            drives[i].limits = {Drive_Kind::TORQUE, -axis.torque_max_nm, axis.torque_max_nm};
+        if (const float limit = demand_limit(axis); limit != 0.0f) {
+            drives[i].limits = {axis.drive, -limit, limit};
         }
         if (axis.present || random.chance(0.3f)) {
             table[i] = {&drives[i], &drive_ops};
@@ -211,10 +224,12 @@ uint64_t run(uint64_t seed, bool crowd)
         }
         sample.valid_axes = static_cast<uint8_t>(random.chance(bad) ? random.below(256) : present);
         sample.drive_fault_axes = drive_faults;
-        bool broken = now <= last_now || now - last_now < 500 || now - last_now > profile.period_max_us ||
+        sample.calibrated_axes = static_cast<uint8_t>(random.chance(bad) ? random.below(8) : present);
+        const bool armable = entry == State::READY || entry == State::ACTIVE;
+        bool broken = (armable && (~sample.calibrated_axes & present)) || now <= last_now || now - last_now < 500 || now - last_now > profile.period_max_us ||
                       sample.time_us > now || now - sample.time_us > profile.sample_age_max_us ||
                       (has_sample && sample.time_us < last_sample) || (~sample.valid_axes & present) ||
-                      (drive_faults & present);
+                      drive_faults;
         for (uint8_t i = 0; i < AXIS_COUNT; i++) {
             const Axis_Profile &axis = profile.axis[i];
             const bool uses_rate = (axis.inputs & INPUT_RATE) != 0;
@@ -258,12 +273,14 @@ uint64_t run(uint64_t seed, bool crowd)
         }
         const uint64_t dt_us = now - last_now;
         last_now = now;
-        if (entry != State::BOOT && entry != State::UPDATE_PENDING && sample.time_us <= now &&
+        if (entry != State::BOOT && sample.time_us <= now &&
             !(has_sample && sample.time_us < last_sample)) {
             last_sample = sample.time_us;
             has_sample = true;
         }
 
+        const bool updating = entry == State::UPDATE_PENDING;
+        const bool late = dt_us > profile.period_max_us;  // allowed while flash writes pause the loop
         const bool on = output.enabled_axes != 0;
         const bool was_on = before.enabled_axes != 0;
         if (!accepted) {
@@ -273,7 +290,8 @@ uint64_t run(uint64_t seed, bool crowd)
         }
         if (!on) {
             for (const Axis_Output &axis : output.axis) {
-                if (axis.kind != Drive_Kind::NONE || axis.torque_nm != 0.0f || axis.rate_rads != 0.0f || axis.position_rad != 0.0f) {
+                if (axis.kind != Drive_Kind::NONE || axis.torque_nm != 0.0f || axis.rate_rads != 0.0f ||
+                    axis.position_rad != 0.0f || axis.voltage_v != 0.0f) {
                     hit(BAD_DEMAND);
                 }
             }
@@ -281,7 +299,8 @@ uint64_t run(uint64_t seed, bool crowd)
         if (broken && on) {
             hit(ENABLED_ON_FAULT);
         }
-        if (broken && entry != State::BOOT && entry != State::UPDATE_PENDING && (output.state != State::FAULT || !output.fault_bits)) {
+        if (broken && entry != State::BOOT && !(updating && late) &&
+            ((!updating && output.state != State::FAULT) || !output.fault_bits)) {
             hit(FAULT_NOT_LATCHED);
         }
         if (on && !was_on && !armed) {
@@ -325,9 +344,11 @@ uint64_t run(uint64_t seed, bool crowd)
             }
             const float setpoint = output.setpoint_rad[i], speed = output.setpoint_rads[i];
             const float low = axis.continuous ? -PI_F : axis.min_rad, high = axis.continuous ? PI_F : axis.max_rad;
-            const bool torque = axis.drive == Drive_Kind::TORQUE;
-            if (demand.kind != axis.drive || demand.rate_rads != 0.0f || (torque ? demand.position_rad : demand.torque_nm) != 0.0f ||
-                (torque ? !(fabsf(demand.torque_nm) <= axis.torque_max_nm) : !(demand.position_rad >= low && demand.position_rad <= high))) {
+            const float effort = axis.drive == Drive_Kind::TORQUE ? demand.torque_nm : demand.voltage_v;
+            const float other = axis.drive == Drive_Kind::TORQUE ? demand.voltage_v : demand.torque_nm;
+            const bool servo = axis.drive == Drive_Kind::POSITION;
+            if (demand.kind != axis.drive || demand.rate_rads != 0.0f || (servo ? effort : demand.position_rad) != 0.0f || other != 0.0f ||
+                (!servo ? !(fabsf(effort) <= demand_limit(axis)) : !(demand.position_rad >= low && demand.position_rad <= high))) {
                 hit(BAD_DEMAND);
             }
             if (!(setpoint >= low && setpoint <= high) || !(fabsf(speed) <= axis.rate_max_rads)) {
@@ -349,19 +370,19 @@ uint64_t run(uint64_t seed, bool crowd)
             }
             const float reach = axis.rate_max_rads * dt * 1.001f + 2e-6f;
             const bool expired = (moving & axis_bit(i)) && now >= expiry;
-            if (expired && (speed != 0.0f || (now - dt_us >= expiry && !same_angle(axis, setpoint, last, 0.0f)))) {
+            if (expired && !(output.degraded_axes & axis_bit(i)) && !(before.degraded_axes & axis_bit(i)) && (speed != 0.0f || (now - dt_us >= expiry && !same_angle(axis, setpoint, last, 0.0f)))) {
                 hit(MOVED_AFTER_EXPIRY);
             }
-            if (!motion && !expired) {
-                if (!same_angle(axis, setpoint, last, reach)) {
-                    hit(SPEED_JUMP);
-                }
+            if (!same_angle(axis, setpoint, last, reach)) {
+                hit(SPEED_JUMP);
+            }
+            if (!expired && !output.degraded_axes && !before.degraded_axes) {
                 const float change = fabsf(speed - before.setpoint_rads[i]);
                 if (change > axis.accel_max_radss * dt * 1.001f + 1e-5f * axis.rate_max_rads && !(speed == 0.0f && (setpoint == low || setpoint == high))) {
                     hit(ACCEL_JUMP);
                 }
             }
-            if (!torque && !same_angle(axis, demand.position_rad, before.axis[i].position_rad, reach)) {
+            if (servo && !same_angle(axis, demand.position_rad, before.axis[i].position_rad, reach)) {
                 hit(SERVO_DEMAND_STEP);
             }
         }
@@ -385,11 +406,11 @@ uint64_t run(uint64_t seed, bool crowd)
                 hit(tripped ? DRIVE_REARMED : SPARE_DRIVE);
             }
         }
-        if ((reported & present) && entry != State::BOOT && entry != State::UPDATE_PENDING && accepted &&
+        if (reported && entry != State::BOOT && entry != State::UPDATE_PENDING && accepted &&
             !(output.fault_bits & fault_bit(Fault::DRIVE))) {
             hit(DRIVE_FAULT_LOST);
         }
-        tripped = tripped || (drive_faults & present);
+        tripped = tripped || drive_faults;
         spare_tripped = spare_tripped || (drive_faults & ~present);
 
         uint32_t words[20] = {static_cast<uint32_t>(output.state), output.enabled_axes, output.fault_bits,
@@ -399,7 +420,8 @@ uint64_t run(uint64_t seed, bool crowd)
         for (uint8_t i = 0; i < AXIS_COUNT; i++) {
             memcpy(&words[8 + 4 * i], &output.setpoint_rad[i], 4);
             memcpy(&words[9 + 4 * i], &output.setpoint_rads[i], 4);
-            memcpy(&words[10 + 4 * i], &output.axis[i].torque_nm, 4);
+            const float effort = output.axis[i].torque_nm + output.axis[i].voltage_v;
+            memcpy(&words[10 + 4 * i], &effort, 4);
             memcpy(&words[11 + 4 * i], &output.axis[i].position_rad, 4);
         }
         for (const uint32_t word : words) {

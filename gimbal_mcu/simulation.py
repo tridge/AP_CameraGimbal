@@ -180,7 +180,8 @@ class MechanicalA8(Gimbal):
             self.now_us += self.TICK_US
             time_us, angles, rates = self.sensors.read(self.now_us, joints)
             sample = controller.Sample(time_us=max(time_us, 0), angle_rad=controller.Vector(*angles),
-                                       rate_rads=controller.Vector(*rates), valid_axes=controller.ALL_AXES)
+                                       rate_rads=controller.Vector(*rates), valid_axes=controller.ALL_AXES,
+                                       calibrated_axes=controller.ALL_AXES)
             command = self._motion
             if command is None and self._alive:
                 command = self._command(controller.KEEP_ALIVE, self.TICK_US * 2)

@@ -53,7 +53,7 @@ class Recorder:
         self.ticks.append({
             "tick": len(self.ticks), "now_us": now_us, "events": events,
             "sample": {"time_us": sample.time_us, "age_us": now_us - sample.time_us, "valid_axes": sample.valid_axes,
-                       "drive_fault_axes": sample.drive_fault_axes,
+                       "drive_fault_axes": sample.drive_fault_axes, "calibrated_axes": sample.calibrated_axes,
                        "angle_rad": [pack(v) for v in sample.angle_rad], "rate_rads": [pack(v) for v in sample.rate_rads]},
             "command": None if command is None else {
                 "receipt_us": command.receipt_us, "expiry_us": command.expiry_us, "source": command.source,
