@@ -693,3 +693,26 @@ gimbal-mcu-test: build/gimbal_mcu/axis_pid.so
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
+
+# Simulation-only USB/MCU update study (task 9). The unit tests exercise the
+# recovered loader protocol, full image validation and disconnect recovery
+# against an in-process loader model; there is no serial or USB transport.
+.PHONY: gimbal-mcu-usb-test
+gimbal-mcu-usb-test:
+	cd gimbal_mcu/tools && python3 -B -m unittest -v test_mcu_update_sim
+
+# Release gate. A stock A8 USB install stays BLOCKED until a real transport,
+# the MCU post-commit recovery route and the camera-over-USB route are proven
+# on hardware (see gimbal_mcu/docs/usb-feasibility.md). This target always
+# reports "blocked" and exits nonzero while either route is unproven, so it
+# cannot be mistaken for a passing release check. The simulation tests above
+# still run and must pass first.
+.PHONY: gimbal-mcu-usb-capability-test
+gimbal-mcu-usb-capability-test: gimbal-mcu-usb-test
+	@echo "gimbal-mcu-usb-capability-test: BLOCKED"
+	@echo "  MCU loader protocol and image validation: simulated (pass)"
+	@echo "  real serial/USB transport: MISSING (NullTransport only)"
+	@echo "  MCU recovery after a committed app fails to start: UNPROVEN"
+	@echo "  camera image over USB: relay inference, not demonstrated"
+	@echo "  -> release blocked; see gimbal_mcu/docs/usb-feasibility.md"
+	@exit 1
