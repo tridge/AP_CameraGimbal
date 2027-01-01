@@ -1,0 +1,430 @@
+#include "controller.h"
+
+#include "units.h"
+
+namespace Gimbal {
+
+namespace {
+
+// Keeps wrap_angle() exact enough and inside int32 range.
+constexpr float TARGET_LIMIT = 1000.0f;
+
+void count(uint32_t &counter)
+{
+    if (counter != UINT32_MAX) {
+        counter++;
+    }
+}
+
+bool motion_source(Source source)
+{
+    return source > Source::NONE && source <= Source::DIAGNOSTIC;
+}
+
+bool target_valid(float value)
+{
+    return value >= -TARGET_LIMIT && value <= TARGET_LIMIT;  // false for NaN
+}
+
+Fault highest_priority(uint32_t faults)
+{
+    for (uint8_t bit = 0; bit <= static_cast<uint8_t>(Fault::LAST); bit++) {
+        if (faults & (uint32_t{1} << bit)) {
+            return static_cast<Fault>(bit);
+        }
+    }
+    return Fault::NONE;
+}
+
+}  // namespace
+
+Config_Error Controller::init(const Profile &profile, const Gain_Set &gains)
+{
+    const Config_Error error = validate_config(profile, gains, Selected_Algorithm::descriptor);
+    *this = Controller{};
+    if (error != Config_Error::NONE) {
+        return error;
+    }
+    profile_ = profile;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (profile.axis[i].present) {
+            present_axes_ |= axis_bit(i);
+            axis_[i].trajectory.configure(profile.axis[i]);
+            axis_[i].algorithm.configure(profile.axis[i], gains.axis[i]);
+            axis_[i].monitor.configure(profile.axis[i]);
+        }
+    }
+    configured_ = true;
+    return error;
+}
+
+bool Controller::arm(Source source)
+{
+    if (state_ != State::READY || !motion_source(source)) {
+        return false;
+    }
+    arm_source_ = source;
+    return true;
+}
+
+void Controller::disarm()
+{
+    arm_source_ = Source::NONE;
+    if (state_ == State::ACTIVE) {
+        stop(State::READY, Stop_Reason::DISARMED);
+    }
+}
+
+bool Controller::clear_fault()
+{
+    if (!configured_ || state_ != State::FAULT) {
+        return false;
+    }
+    fault_bits_ = 0;
+    primary_fault_ = Fault::NONE;
+    fault_time_us_ = 0;
+    has_sample_ = false;  // the sensor clock may have restarted
+    state_ = State::CHECKS;
+    return true;
+}
+
+bool Controller::enter_update()
+{
+    if (state_ == State::ACTIVE || state_ == State::BOOT || state_ == State::UPDATE_PENDING) {
+        return false;
+    }
+    stop(State::UPDATE_PENDING, Stop_Reason::UPDATE);
+    return true;
+}
+
+bool Controller::leave_update()
+{
+    if (state_ != State::UPDATE_PENDING) {
+        return false;
+    }
+    has_sample_ = false;
+    state_ = fault_bits_ ? State::FAULT : State::CHECKS;
+    return true;
+}
+
+void Controller::stop(State next, Stop_Reason reason)
+{
+    for (Axis_State &axis : axis_) {
+        axis.trajectory.clear();
+        axis.algorithm.reset();
+    }
+    for (Mode &mode : mode_) {
+        mode = Mode::HOLD;
+    }
+    lease_source_ = Source::NONE;
+    arm_source_ = Source::NONE;
+    motion_expiry_us_ = 0;
+    stop_reason_ = reason;
+    state_ = next;
+}
+
+void Controller::latch(uint32_t faults, uint64_t now_us)
+{
+    if (!fault_bits_) {
+        primary_fault_ = highest_priority(faults);
+        fault_time_us_ = now_us;
+    }
+    fault_bits_ |= faults;
+    if (state_ != State::FAULT) {
+        stop(State::FAULT, Stop_Reason::FAULT);
+    }
+}
+
+uint32_t Controller::check_time(uint64_t now_us)
+{
+    if (now_us <= last_us_) {
+        return fault_bit(Fault::TIME_REVERSED);
+    }
+    const uint64_t elapsed_us = now_us - last_us_;
+    if (elapsed_us < profile_.period_min_us) {
+        return fault_bit(Fault::TIME_EARLY);
+    }
+    if (elapsed_us > profile_.period_max_us) {
+        count(counters_.missed_deadlines);
+        return fault_bit(Fault::DEADLINE_MISSED);
+    }
+    return 0;
+}
+
+uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
+{
+    uint32_t faults = 0;
+    if (sample.time_us > now_us) {
+        faults |= fault_bit(Fault::SAMPLE_FUTURE);
+    } else {
+        if (now_us - sample.time_us > profile_.sample_age_max_us) {
+            faults |= fault_bit(Fault::SAMPLE_STALE);
+        }
+        if (has_sample_ && sample.time_us < last_sample_us_) {
+            faults |= fault_bit(Fault::SAMPLE_REVERSED);
+        } else {
+            last_sample_us_ = sample.time_us;
+            has_sample_ = true;
+        }
+    }
+    if ((sample.valid_axes & present_axes_) != present_axes_) {
+        faults |= fault_bit(Fault::AXIS_INVALID);
+    }
+    if (sample.drive_fault_axes & present_axes_) {
+        faults |= fault_bit(Fault::DRIVE);
+    }
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        const Axis_Profile &axis = profile_.axis[i];
+        if (!axis.present) {
+            continue;
+        }
+        const float angle = sample.angle_rad[i];
+        const float low = axis.continuous ? -PI_F : axis.min_rad;
+        const float high = axis.continuous ? PI_F : axis.max_rad;
+        if (!__builtin_isfinite(angle)) {
+            faults |= fault_bit(Fault::NON_FINITE);
+        } else if (angle < low - axis.travel_margin_rad || angle > high + axis.travel_margin_rad) {
+            faults |= fault_bit(Fault::OUT_OF_TRAVEL);
+        }
+        if (axis.inputs & INPUT_RATE) {
+            const float rate = sample.rate_rads[i];
+            if (!__builtin_isfinite(rate)) {
+                faults |= fault_bit(Fault::NON_FINITE);
+            } else if (rate < -axis.overspeed_rads || rate > axis.overspeed_rads) {
+                faults |= fault_bit(Fault::OVERSPEED);
+            }
+        }
+    }
+    return faults;
+}
+
+uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
+{
+    uint32_t faults = 0;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (present_axes_ & axis_bit(i)) {
+            const float angle = sample.angle_rad[i];
+            faults |= axis_[i].monitor.check(now_us, sample.time_us, angle, sample.rate_rads[i],
+                                             axis_[i].trajectory.error_rad(angle));
+        }
+    }
+    return faults;
+}
+
+void Controller::seed(uint8_t axis, const Sample &sample)
+{
+    const bool has_rate = (profile_.axis[axis].inputs & INPUT_RATE) != 0;
+    axis_[axis].trajectory.seed(sample.angle_rad[axis], has_rate ? sample.rate_rads[axis] : 0.0f);
+}
+
+void Controller::activate(uint64_t now_us, const Sample &sample)
+{
+    const Source source = arm_source_;
+    stop(State::ACTIVE, Stop_Reason::NONE);
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (present_axes_ & axis_bit(i)) {
+            axis_[i].trajectory.seed(sample.angle_rad[i], 0.0f);
+            axis_[i].monitor.start(now_us, sample.time_us, sample.angle_rad[i]);
+        }
+    }
+    lease_source_ = source;
+    lease_start_us_ = now_us;
+    last_receipt_us_ = now_us;  // refuses anything received before this arm
+}
+
+Command_Result Controller::check_command(uint64_t now_us, const Command &command) const
+{
+    if (state_ != State::ACTIVE) {
+        return Command_Result::NOT_ACTIVE;
+    }
+    if (!motion_source(command.source)) {
+        return Command_Result::BAD_SOURCE;
+    }
+    if (command.receipt_us > now_us) {
+        return Command_Result::FUTURE;
+    }
+    // Equal receipt times are allowed so a stop in the same microsecond is not lost.
+    if (command.receipt_us < last_receipt_us_) {
+        return Command_Result::REPLAYED;
+    }
+    if (command.expiry_us <= command.receipt_us ||
+        command.expiry_us - command.receipt_us > profile_.command_lifetime_max_us) {
+        return Command_Result::BAD_LIFETIME;
+    }
+    if (now_us >= command.expiry_us) {
+        return Command_Result::EXPIRED;
+    }
+    if (command.mode > Mode::KEEP_ALIVE) {
+        return Command_Result::BAD_MODE;
+    }
+    if (command.source != lease_source_ && (!command.takeover || command.mode == Mode::KEEP_ALIVE)) {
+        return Command_Result::LEASE_HELD;
+    }
+    if (command.mode == Mode::KEEP_ALIVE) {
+        return Command_Result::ACCEPTED;
+    }
+    if (command.frame != Frame::JOINT) {
+        return Command_Result::BAD_FRAME;
+    }
+    if (command.axes == 0 || (command.axes & ~present_axes_)) {
+        return Command_Result::BAD_AXES;
+    }
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if ((command.axes & axis_bit(i)) &&
+            ((command.mode == Mode::ANGLE && !target_valid(command.angle_rad[i])) ||
+             (command.mode == Mode::RATE && !target_valid(command.rate_rads[i])))) {
+            return Command_Result::BAD_TARGET;
+        }
+    }
+    return Command_Result::ACCEPTED;
+}
+
+void Controller::accept(const Command &command, const Sample &sample)
+{
+    const bool new_owner = command.source != lease_source_;
+    lease_source_ = command.source;
+    lease_start_us_ = command.receipt_us;
+    last_receipt_us_ = command.receipt_us;
+    if (command.mode == Mode::KEEP_ALIVE) {
+        return;
+    }
+    motion_expiry_us_ = command.expiry_us;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (!(present_axes_ & axis_bit(i))) {
+            continue;
+        }
+        const Mode mode = (command.axes & axis_bit(i)) ? command.mode : Mode::HOLD;
+        if (new_owner || mode != mode_[i]) {
+            seed(i, sample);
+            mode_[i] = mode;
+        }
+        Trajectory &trajectory = axis_[i].trajectory;
+        switch (mode) {
+        case Mode::ANGLE:
+            trajectory.move_to(command.angle_rad[i]);
+            break;
+        case Mode::RATE:
+            trajectory.move_at(command.rate_rads[i]);
+            break;
+        case Mode::RECENTER:
+            trajectory.move_to(profile_.axis[i].centre_rad);
+            break;
+        case Mode::HOLD:
+        case Mode::KEEP_ALIVE:
+            trajectory.hold();
+            break;
+        }
+    }
+}
+
+bool Controller::control(const Sample &sample, float dt_s, Output &output)
+{
+    // Work on a private copy so a late axis failure cannot leave earlier axes enabled.
+    Axis_Output demand[AXIS_COUNT]{};
+    uint8_t saturated_axes = 0;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (!(present_axes_ & axis_bit(i))) {
+            continue;
+        }
+        Axis_State &axis = axis_[i];
+        axis.trajectory.advance(dt_s);
+        bool saturated = false;
+        if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
+                                 axis.trajectory.error_rad(sample.angle_rad[i]), sample.rate_rads[i],
+                                 dt_s, axis.monitor.demand_limit(), demand[i], saturated)) {
+            return false;
+        }
+        axis.monitor.applied(demand[i]);
+        if (saturated) {
+            saturated_axes |= axis_bit(i);
+        }
+    }
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        output.axis[i] = demand[i];
+    }
+    output.enabled_axes = present_axes_;
+    output.saturated_axes = saturated_axes;
+    if (saturated_axes) {
+        count(counters_.saturated_ticks);
+    }
+    return true;
+}
+
+void Controller::publish(Output &output) const
+{
+    output.state = state_;
+    output.fault_bits = fault_bits_;
+    output.primary_fault = primary_fault_;
+    output.fault_time_us = fault_time_us_;
+    output.stop_reason = stop_reason_;
+    output.lease_source = lease_source_;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        output.setpoint_rad[i] = axis_[i].trajectory.setpoint_rad();
+        output.setpoint_rads[i] = axis_[i].trajectory.setpoint_rads();
+        if (state_ == State::ACTIVE && (present_axes_ & axis_bit(i)) && !axis_[i].monitor.proven()) {
+            output.unproven_axes |= axis_bit(i);
+        }
+    }
+}
+
+void Controller::step(uint64_t now_us, const Sample &input, const Command *request, Output &output)
+{
+    output = Output{};
+    // The caller may share these records with an interrupt or reuse them.
+    const Sample sample = input;
+    const Command command = request ? *request : Command{};
+
+    count(counters_.ticks);
+    const uint64_t previous_us = last_us_;
+    const uint32_t time_faults = state_ == State::BOOT || state_ == State::UPDATE_PENDING || !configured_
+                                     ? 0U : check_time(now_us);
+    last_us_ = now_us;
+
+    if (!configured_) {
+        latch(fault_bit(Fault::CONFIG), now_us);
+    } else if (state_ == State::BOOT) {
+        state_ = State::CHECKS;  // the first tick only establishes time
+    } else if (state_ != State::UPDATE_PENDING) {
+        uint32_t faults = time_faults | check_sample(now_us, sample);
+        if (!faults && state_ == State::ACTIVE) {
+            faults = check_motion(now_us, sample);  // needs inputs already known good
+        }
+        if (faults) {
+            latch(faults, now_us);
+        } else if (state_ == State::CHECKS) {
+            state_ = State::READY;
+        } else if (state_ == State::READY && arm_source_ != Source::NONE) {
+            activate(now_us, sample);
+        } else if (state_ == State::ACTIVE && now_us - lease_start_us_ >= profile_.lease_us) {
+            stop(State::READY, Stop_Reason::LEASE_EXPIRED);
+        }
+    }
+
+    if (request) {
+        output.command_result = check_command(now_us, command);
+        if (output.command_result == Command_Result::ACCEPTED) {
+            accept(command, sample);
+        } else {
+            count(counters_.rejected_commands);
+        }
+    }
+
+    if (state_ == State::ACTIVE) {
+        if (now_us >= motion_expiry_us_) {
+            // Freeze at once instead of ramping down: an expired rate must not integrate.
+            for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+                if (axis_[i].trajectory.moving()) {
+                    axis_[i].trajectory.seed(sample.angle_rad[i], 0.0f);
+                    mode_[i] = Mode::HOLD;
+                }
+            }
+        }
+        const float dt_s = seconds_from_us(static_cast<uint32_t>(now_us - previous_us));
+        if (!control(sample, dt_s, output)) {
+            latch(fault_bit(Fault::CONTROL), now_us);
+        }
+    }
+    publish(output);
+}
+
+}  // namespace Gimbal
