@@ -76,7 +76,7 @@ MUTATIONS = (
      "LoaderFacts.test_zeros_block_the_receiver_and_the_flush_does_not"),
     (UPDATE, "if (info.mode, info.version) != (wanted, firmware.version):", "if False:",
      "Confirmation.test_old_version_still_running"),
-    (UPDATE, "if health not in (HEALTH_PENDING, HEALTH_OK) or faults:", "if False:",
+    (UPDATE, "if health not in (HEALTH_PENDING, HEALTH_OK, HEALTH_UNPROVEN) or faults:", "if False:",
      "Confirmation.test_reported_fault"),
     (UPDATE, "if (kind, motors, word, build) !=", "if () and () !=", "Confirmation.test_wrong_build"),
     (UPDATE, "HEALTH_PENDING, HEALTH_OK = 0, 1\nHEALTH_UNPROVEN = 2", "HEALTH_PENDING, HEALTH_OK = 0, 2\nHEALTH_UNPROVEN = 1",
