@@ -66,32 +66,32 @@ def entry_inside_the_healthy_mark():
     """The update request interrupts the main loop at every step of its own flash work."""
     frame, done = proto.begin_frame(OK_SIZE), []
     full = ([us.suite.identity("locked")] + [us.COLD, HEALTHY] * 256)[:510]
-    for marks in (None, full):
-        for place in ("boot_guard_mark_healthy", "append", "program", "erase_page"):
-            for nth in (1, 2, 3):
-                m = connected(seconds=4.0, **({"marks": marks} if marks else {}))
-                seen, armed = [0], [False]
 
-                def begin(x):
-                    armed[0] = True
+    def inject(place, nth):
+        def action(m):
+            seen, armed = [0], [False]
 
-                def hit(x):
-                    armed[0] |= place == "boot_guard_mark_healthy"
-                    if armed[0]:
-                        seen[0] += 1
-                        if seen[0] == nth:
-                            x.usb.out(x.host.address, 3, x.host.out_toggle.get(3, 0), frame)
-                m.at("boot_guard_mark_healthy", begin)
-                m.at(place, hit)
-                m.run(3.0)
-                if seen[0] < nth:
-                    continue
-                need(m.reset_cause == "software", f"{place} {nth}: {m.reset_cause}")
-                need(m.r32(us.STATE) != us.READY, f"{place} {nth}: ready word kept")
-                need(m.boot() == "loader", f"{place} {nth}: application again")
-                done.append(f"{place}{nth}{'f' if marks else ''}")
-    need(done, "nothing was interrupted")
-    return " ".join(done)
+            def hit(x):
+                armed[0] |= place == "boot_guard_mark_healthy"
+                if armed[0]:
+                    seen[0] += 1
+                    if seen[0] == nth:
+                        x.usb.out(x.host.address, 3, x.host.out_toggle.get(3, 0), frame)
+            m.at("boot_guard_mark_healthy", lambda x: armed.__setitem__(0, True))
+            m.at(place, hit)
+            m.run(1.5)
+            need(seen[0] >= nth, f"not reached: {seen[0]}")
+            need(m.reset_cause == "software", f"{m.reset_cause}")
+            need(m.r32(us.STATE) != us.READY, "ready word kept")
+            need(m.boot() == "loader", "application again")
+        return f"{place} {nth}", action
+    for marks, places in (({}, (("boot_guard_mark_healthy", 1), ("append", 1), ("program", 1), ("flash_idle", 1))),
+                          ({"marks": full}, (("append", 1), ("erase_page", 1), ("flash_idle", 2), ("append", 2),
+                                             ("program", 3)))):
+        m = connected(seconds=4.9, **marks)
+        need(HEALTHY not in m.marks()[-1:], "already marked")
+        done.append(us.forked(m, [inject(*p) for p in places]))
+    return str(done)
 
 
 def double_packets_and_early_setup():
