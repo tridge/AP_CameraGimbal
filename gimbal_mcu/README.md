@@ -90,14 +90,27 @@ request and its address, never arming, ownership or limits.
 ```sh
 make -f tools/dev.mk gimbal-mcu-protocol-test                      # about a minute
 FUZZ_ROUNDS=2000 gimbal_mcu/tests/run_protocol_tests.sh            # quick
+make -f tools/dev.mk gimbal-mcu-links-review-test                  # cases of the independent review
 ```
 
 Expected bytes come from `sitl/gimbal_sim.py`, pymavlink, the SIYI manual and one A8
 capture. Regenerate them with `tests/make_protocol_vectors.py`.
 
 - A request lives 500 ms for rates and 5 s for angles, then expires. Rates must be repeated.
-- SDK `08` uses the native preset numbers. Modes cannot be selected, and replies state the one in use.
-- MAVLink stays silent until an autopilot heartbeat gives the system ID, unless one is configured.
+- Control: any vehicle request, a stop included, takes it at once. The camera link (camera, web,
+  tracking) may take it only 5 s after the vehicle's last request, and never from a diagnostic session.
+  An autopilot that streams targets, even zero rates, keeps it. Polls and replies only keep the motors
+  powered. A camera stop cannot end a vehicle's move, because the camera program sends stops by itself.
+  `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.
+- SDK `08` uses the native preset numbers. Lock and follow can be selected once stabilised. Joint
+  control always answers FPV. Replies state the mode in use.
+- MAVLink stays silent for 3 s after the first autopilot heartbeat, to hear other vehicles. An autopilot
+  that addresses this gimbal wins over one that does not. Only that autopilot (component 1) may steer.
+  Where several vehicles are in radio range, configure the system ID.
+- SDK `01` gives the camera's own version, or zero until it is known. ArduPilot is not healthy before
+  that, nor with a camera build that has no version number.
+- Like stock, SDK `41` and `80` and `6B/1F` get no answer. SDK `25` is refused, as nothing is streamed.
+  Stock answers `6B/14` with 0. Its meaning is unknown, so it is left unanswered here.
 - Roll, pitch or yaw lock makes a request earth-frame, which the controller may refuse.
 - No serial request can enter the loader, which listens on USB only.
 - The heartbeat's `custom_mode` carries the controller's fault bits.

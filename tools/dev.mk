@@ -723,6 +723,11 @@ gimbal-mcu-port-test:
 gimbal-mcu-usbdev-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
 
+# Findings of the independent link review, each a case. CASE=name runs one.
+.PHONY: gimbal-mcu-links-review-test
+gimbal-mcu-links-review-test:
+	gimbal_mcu/tests/run_review_links.sh $(CASE)
+
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
 	gimbal_mcu/tests/run_protocol_tests.sh
