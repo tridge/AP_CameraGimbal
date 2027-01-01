@@ -124,7 +124,8 @@ struct Adc_Frame {
     float supply_v;    // filtered
 };
 void adc_init();
-void adc_poll();
+void adc_poll();  // restarts converters that stop
+Link_Health adc_health();
 const Adc_Frame &adc_latest();
 
 // Calibration records. There is no write function.

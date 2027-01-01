@@ -153,14 +153,34 @@ GUARD_CODE Guard_Status record_start(bool crashed)
     bool recorded = false;
     recorded = (scan.own || append(next, identity_word())) && append(next, mark);
     if (!recorded && next >= PAGE_WORDS) {  // full, or not in use as a mark page yet
+        const bool proven = scan.own && boot_guard_usb_proven();
         erase_page(MARK_PAGE);
         next = 0;
-        recorded = append(next, identity_word()) && append(next, mark);
+        recorded = append(next, identity_word()) && (!proven || append(next, MARK_HEALTHY)) &&
+                   append(next, mark);
     }
     return recorded || status != Guard_Status::RECORDED ? status : Guard_Status::WRITE_FAILED;
 }
 
 }  // namespace
+
+// Kept out of scan_marks(), which runs before the start is recorded.
+bool boot_guard_usb_proven()
+{
+    bool proven = false;
+    const uint32_t identity = identity_word();
+    bool own = false;
+    for (uint32_t i = 0; i < PAGE_WORDS; i++) {
+        const uint32_t mark = word(MARK_PAGE, i);
+        if ((mark & IDENTITY_TAG_MASK) == IDENTITY_TAG) {
+            own = mark == identity;
+            proven = false;
+        } else if (own && mark == MARK_HEALTHY) {
+            proven = true;
+        }
+    }
+    return proven;
+}
 
 GUARD_CODE void enter_loader()
 {
@@ -215,6 +235,8 @@ bool boot_guard_mark_healthy(bool erase_allowed)
     const bool ok = scan.unfinished == 0 || append(next, MARK_HEALTHY);
     if (erase_allowed && PAGE_WORDS - scan.next < RECLAIM_BELOW) {
         erase_page(MARK_PAGE);
+        next = 0;  // a cut before both are written only forgets the proof
+        return append(next, identity_word()) && append(next, MARK_HEALTHY);
     }
     return ok;
 }

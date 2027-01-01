@@ -258,13 +258,23 @@ def usb_build_healthy():
     for _ in range(3 * UNFINISHED_LIMIT):
         need(guard_boot(m, True), "drifted into the loader")
         m.call("boot_guard_mark_healthy", 1)
-    for fault in (1, 2):  # not initialized, or no longer serviced
-        m = machine("usb")
-        m.boot(power_loss=True)
-        need(m.run(1) is None, "reset")
-        m.put("test_usb_fault", fault)
-        need(m.run(6) is None and m.marks()[1:] == [COLD], "marked healthy without a working USB path")
-        need(len(m.feeds) > 250, "a USB fault must not stop a flying unit")
+
+
+def usb_faults():
+    """A dead USB path blocks trust in an image that never proved it, and nothing else. Once
+    an image has proved its USB path, a later USB fault no longer counts against it."""
+    m = machine("usb")
+    m.boot(power_loss=True)
+    need(m.run(1) is None, "reset")
+    m.put("test_usb_fault", 1)
+    need(m.run(6) is None and m.marks()[1:] == [COLD], "marked healthy without a working USB path")
+    need(len(m.feeds) > 250, "a USB fault must not stop a flying unit")
+    m = machine("usb", marks=[identity("usb"), COLD, HEALTHY, COLD])
+    m.boot(power_loss=True)
+    need(m.run(1) is None, "reset")
+    m.put("test_usb_fault", 1)
+    need(m.run(6) is None and m.marks()[-1] == HEALTHY, "a USB fault counts against a proven image")
+    clean(m)
 
 
 def usb_capability():
@@ -415,6 +425,76 @@ def serial_faults(ports):
         "receive DMA cannot be enabled": (dma_dead, health((FAILED,)), 2.5),
         "receiver stuck in overrun": (receive_stuck, health((FAILED,)), 2.5),
         "transmitter stuck": (refill, health((FAILED,)), 2.5)}, 2.5)
+
+
+def service_faults():
+    """ADC, heater and USB faults do not reach the axes either. Supply and current readings
+    that stay away do stop the motors, without a reset, because nothing guards them then."""
+    def adc_pause(x):
+        """The converters hang until they are set up again."""
+        x.adc_hang = True
+        x.at("start_bank", lambda y: setattr(y, "adc_hang", False))
+
+    def readings(x):
+        need(x.get("frame") and x.call("adc_health") == WORKING, "converter not back")
+
+    def adc_dead(x):
+        x.adc_hang = True
+        began = x.time
+        need(x.run(1, until=lambda y: y.motors() == "off") is None and x.motors() == "off", "no inhibit")
+        need(0.15e6 < x.time - began < 0.25e6 and x.get("motor_trip_reasons") == 16, "inhibit timing")
+        need(x.run(2.5) is None and x.call("adc_health") == FAILED and WARM not in x.marks(), "reset")
+    each_forked(active("flight"), [("ADC dead", adc_dead)])
+    return same_flight({
+        "ADC hangs once": (adc_pause, readings, 1.3),
+        "heater over temperature": (lambda x: setattr(x, "temperature", 75.0),
+                                    lambda x: need(x.heater_on() == 0, "heater on"), 0.5),
+        "USB dead": (lambda x: x.put("test_usb_fault", 1), lambda x: None, 0.5)}, 1.3)
+
+
+def late_transfers():
+    """Single late sensor transfers, however often, are no reason for a reset."""
+    m = machine("path")
+    m.boot(power_loss=True)
+    need(m.run(1.0) is None and m.feeds, "not running")
+    m.at("tick_irq", lambda x: setattr(x, "spi_hang", x.get("ticks") % 60 == 0))
+    need(m.run(1.0) is None and m.get("timeouts") > 50, f"reset: {m.reset_cause}")
+    clean(m)
+
+
+def reset_in_flight():
+    """What the axes do through a reset, with the factory loader in the path."""
+    def reset(cause, fail):
+        def run(x):
+            fail(x)
+            began = x.time
+            x.run(1, until=lambda y: y.motors() == "off")
+            off = x.time - began
+            need(cause == "watchdog" or x.motors() == "off", "no braking before the reset")
+            need(x.run(1) == cause, f"reset cause {x.reset_cause}")
+            down = x.time
+            x.hooks_at.clear()
+            need(x.boot(loader=True) == "application" and x.motors() == "released", "axes not free")
+            started = []
+            x.at("control_irq", lambda y: started.append(y.time))
+            need(x.run(2, until=lambda _: started) is None and started, "control did not start")
+            ready = (started[0] - down) / 1000
+            need(ready < 800, f"control back after {ready:.0f} ms")
+            need(x.run(0.5) is None and x.motors() == "released", "motors on without a new request")
+            need(x.marks()[-1] == WARM, "not counted")
+            x.put("motor_bench_permits", 15)  # the bench gate also forgets everything
+            x.put("motor_bench_demand_v", 2.0)
+            request(x)
+            need(x.motors() == "driven", f"no restart, trips {x.get('motor_trip_reasons'):#x}")
+            print(f"reset in flight, {cause}: off after {off / 1000:.2f} ms, control runs again "
+                  f"{ready:.0f} ms after the reset", file=sys.stderr)
+        return run
+
+    def masked(x):
+        x.uc.reg_write(UC_ARM_REG_PRIMASK, 1)
+        hang(x)
+    return each_forked(active("flight", loader=True), [
+        ("stall", reset("software", lambda x: x.at("motor_tick", hang))), ("masked hang", reset("watchdog", masked))])
 
 
 def command_expiry():
@@ -596,6 +676,7 @@ def page_wear():
         need(m.r32(STATE) == READY, "ready word lost")
     clean(m)
     need("erase-ready" not in m.flash_log, "ready page erased in normal use")
+    need(m.marks()[:2] == [identity("path"), HEALTHY], "proof of the USB path lost with the old marks")
     need(m.flash_log.count("erase-marks") == 2, f"{m.flash_log.count('erase-marks')} erases")
 
 
@@ -662,10 +743,10 @@ def guard_minimal():
 
 # Faults, stalls and watchdog
 
-def active(variant="unlocked", demand=(2.0, -1.5, 1.0)):
+def active(variant="unlocked", demand=(2.0, -1.5, 1.0), loader=False):
     """A bench build with its gate opened and motors commanded."""
-    m = machine(variant)
-    m.boot(power_loss=True)
+    m = machine(variant, loader)
+    m.boot(loader=loader, power_loss=True)
     need(m.run(1.3) is None, f"reset while starting: {m.reset_cause}")
     need(m.motors() == "released", "motors connected before the gate opened")
     m.put("motor_bench_permits", 15)
@@ -1099,7 +1180,7 @@ def motor_trips():
         ("supply 9.99 V", trip(16, adc(2, 13, 1127), adc(2, 13, 1400), 0.9)),
         ("supply zero", trip(16, adc(2, 13, 0), adc(2, 13, 1400))),
         ("supply saturated", trip(16, adc(2, 13, 4095), adc(2, 13, 1400))),
-        ("supply readings stop", trip(16, lambda x: x.uc.mem_write(x.names["usable"], b"\0"))),
+        ("supply readings stop", trip(16, lambda x: setattr(x, "adc_hang", True))),
         ("current", trip(32, adc(1, 7, 2823), adc(1, 7, 2822), 0.3)),
         ("encoder line low", trip(8, encoders([0, 0, 0]), encoders(good))),
         ("encoder line high", trip(8, encoders(None), encoders(good))),
@@ -1155,7 +1236,7 @@ def host_logic():
 
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     loader_ignores_marks, stack_margin, good_image_after_failures, no_usb_fallback, command_expiry,
-    usb_build_healthy, usb_capability, update_request, brownouts, guard_minimal, masked_sections,
+    usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
     serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, with_controller, host_logic)}
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
@@ -1189,8 +1270,12 @@ MUTANTS = {
                               "if (!append(next, identity_word())) {  // ends this section", "if (next > PAGE_WORDS) {"),
     "loader-from-serial": ("update-request", "path", B + "integration.cpp", "link != Request_Link::USB", "link == static_cast<Request_Link>(99)"),
     "loader-while-driving": ("motor-trips", "unlocked", B + "integration.cpp", "    if (motor_active()) {", "    if (false) {"),
-    "usb-fault-ignored": ("usb-build-healthy", "usb", B + "main.cpp", "const bool recoverable = usb_entry_alive();",
-                          "const bool recoverable = usb_entry_alive() || true;"),
+    "usb-fault-ignored": ("usb-faults", "usb", B + "main.cpp", "const bool recoverable = usb_entry_alive() ||",
+                          "const bool recoverable = usb_entry_alive() || true ||"),
+    "usb-fault-counts": ("usb-faults", "usb", B + "boot_guard.cpp", "            proven = true;\n", ""),
+    "proof-lost": ("page-wear", "path", B + "boot_guard.cpp", "append(next, identity_word()) && append(next, MARK_HEALTHY);", "append(next, identity_word());"),
+    "late-transfer-resets": ("late-transfers", "path", B + "main.cpp", "seen.disturbed = true;", "seen.main_steps = 0;"),
+    "adc-not-restarted": ("service-faults", "flight", B + "adc.cpp", "usable = start_banks();  // again", "usable = false;"),
     "trusted-without-usb": ("usb-capability", "locked", B + "main.cpp", "#if SIYI_A8_USB_LOADER_ENTRY", "#if 1"),
     "link-fault-resets": ("serial-faults-camera", "flight", B + "main.cpp", "        steps |= STEP_UARTS;\n",
                           "        steps |= uart_health(PORT_CAMERA) == Link_Health::WORKING ? uint32_t{STEP_UARTS} : 0U;\n"),
