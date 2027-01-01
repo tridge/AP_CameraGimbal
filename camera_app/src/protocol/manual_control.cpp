@@ -7,6 +7,9 @@
 #include "camera_app/mavlink_server.h"
 #include "camera_app/log.h"
 #include "apcam/target.h"
+#if APCAM_HAVE_GIMBAL_MCU
+#include "camera_app/gimbal_mcu_link.h"
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -50,7 +53,7 @@ static int token_create(uint8_t token[16])
     close(fd);
     return 0;
 }
-static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
+static int run_command(struct ca_manual_control *c, struct apcam_manual_packet *p)
 {
     uint64_t now = now_ms();
     // Local status and media commands require neither a flight controller nor a gimbal lease.
@@ -72,6 +75,11 @@ static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
     if (p->action == APCAM_MANUAL_ACQUIRE) {
         if (c->active)
             return -EBUSY;
+#if APCAM_HAVE_GIMBAL_MCU
+        // Another controller keeps the gimbal until it lets go or expires.
+        if (ca_backend_gimbal_mcu(c->backend)->owned_elsewhere(now))
+            return -EPERM;
+#endif
         if (token_create(c->token) < 0)
             return -EIO;
         if (stop_motion(c) < 0)
@@ -107,9 +115,16 @@ static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
     if (pulse || p->action == APCAM_MANUAL_STOP || p->action == APCAM_MANUAL_CENTER) {
         // Independent HTTP connections may deliver a pulse after pointer-up.
         // A zero sequence preserves older clients for the duration of their lease.
-        if (c->motion_sequence && p->sequence <= c->motion_sequence) return 0;
+        if (c->motion_sequence && p->sequence <= c->motion_sequence)
+            return p->sequence == c->motion_sequence ? c->motion_result : 0;
         c->motion_sequence = p->sequence;
     }
+#if APCAM_HAVE_GIMBAL_MCU
+    if (pulse || p->action == APCAM_MANUAL_CENTER) {
+        const int error = ca_backend_gimbal_mcu(c->backend)->motion_error(now);
+        if (error) return error;
+    }
+#endif
     if (p->action == APCAM_MANUAL_STOP) return stop_motion(c) ? -EIO : 0;
     // Optical lens movement can block the control loop. Stop a preceding
     // bounded pan/tilt pulse before entering that operation.
@@ -139,6 +154,66 @@ static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
     c->executing = false;
     return result ? -EIO : 0;
 }
+static int command(struct ca_manual_control *c, struct apcam_manual_packet *p)
+{
+    const uint32_t previous = c->motion_sequence;
+    const int result = run_command(c, p);
+    if (c->motion_sequence != previous) c->motion_result = result;
+    return result;
+}
+
+#if APCAM_HAVE_GIMBAL_MCU
+static void send_gimbal_reply(void *opaque, const sockaddr_in &peer, const apcam_gmcu_ipc &reply)
+{
+    const ca_manual_control *c = static_cast<ca_manual_control *>(opaque);
+    (void)sendto(c->fd, &reply, sizeof(reply), 0, (const struct sockaddr *)&peer, sizeof(peer));
+}
+static uint32_t pose_age(ca_backend *backend, uint64_t now, ca_gimbal_attitude *attitude)
+{
+    if (!ca_backend_gimbal_attitude(backend, attitude)) return UINT32_MAX;
+    return now > attitude->timestamp_ms ? (uint32_t)(now - attitude->timestamp_ms) : 0;
+}
+static void gimbal_request(struct ca_manual_control *c, apcam_gmcu_ipc &packet, const sockaddr_in &peer)
+{
+    const uint64_t now = now_ms();
+    ca_gimbal_mcu_link *mcu = ca_backend_gimbal_mcu(c->backend);
+    if (packet.action == APCAM_GMCU_IPC_STATUS) {
+        ca_gimbal_attitude attitude {};
+        packet.pose_age_ms = pose_age(c->backend, now, &attitude);
+        packet.roll = attitude.roll_rad;
+        packet.pitch = attitude.pitch_rad;
+        packet.yaw = attitude.yaw_rad;
+        packet.status_age_ms = mcu->age(now);
+        packet.status = mcu->status();
+        packet.camera_control = c->active ? APCAM_CONTROL_WEB :
+            ca_mavlink_server_survey_owns_gimbal(c->mavlink) ? APCAM_CONTROL_SURVEY : APCAM_CONTROL_NONE;
+        packet.result = 0;
+    } else if (packet.action == APCAM_GMCU_IPC_READ || packet.action == APCAM_GMCU_IPC_WRITE) {
+        packet.result = mcu->submit(packet, peer, now);
+        if (!packet.result) return; // answered by send_gimbal_reply()
+    } else {
+        packet.result = -EINVAL;
+    }
+    send_gimbal_reply(c, peer, packet);
+}
+static void update_gimbal_mcu(struct ca_manual_control *c)
+{
+    const uint64_t now = now_ms();
+    ca_gimbal_mcu_link *mcu = ca_backend_gimbal_mcu(c->backend);
+    ca_gimbal_attitude attitude {};
+    mcu->update(now, pose_age(c->backend, now, &attitude) <= APCAM_GMCU_FRESH_MS,
+                ca_backend_send_gimbal_mcu, c->backend, send_gimbal_reply, c);
+    if (c->active && mcu->owned_elsewhere(now)) {
+        // The MCU has already replaced our motion. A stop now would be a
+        // command against the new owner.
+        c->stop_ms = 0;
+        c->active = false;
+        memset(c->token, 0, sizeof(c->token));
+        ca_log("web manual gimbal control ended: taken over by another controller");
+    }
+}
+#endif
+
 int ca_manual_control_open(struct ca_manual_control *c, struct ca_backend *backend,
                            struct ca_mavlink_server *mavlink)
 {
@@ -162,6 +237,9 @@ int ca_manual_control_open(struct ca_manual_control *c, struct ca_backend *backe
 }
 void ca_manual_control_update(struct ca_manual_control *c)
 {
+#if APCAM_HAVE_GIMBAL_MCU
+    update_gimbal_mcu(c);
+#endif
     uint64_t now = now_ms();
     if (c->active && now >= c->expires_ms) {
         (void)stop_motion(c);
@@ -172,12 +250,24 @@ void ca_manual_control_update(struct ca_manual_control *c)
     if (c->stop_ms && now >= c->stop_ms)
         (void)stop_motion(c);
     for (unsigned i = 0; c->fd >= 0 && i < 16; i++) {
+#if APCAM_HAVE_GIMBAL_MCU
+        uint8_t data[sizeof(apcam_gmcu_ipc) + 1];
+#else
         uint8_t data[sizeof(struct apcam_manual_packet) + 1];
+#endif
         struct sockaddr_in peer;
         socklen_t length = sizeof(peer);
         ssize_t n = recvfrom(c->fd, data, sizeof(data), 0, (struct sockaddr *)&peer, &length);
         if (n < 0)
             break;
+#if APCAM_HAVE_GIMBAL_MCU
+        if (n == sizeof(apcam_gmcu_ipc) && peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+            apcam_gmcu_ipc gimbal;
+            memcpy(&gimbal, data, sizeof(gimbal));
+            if (gimbal.magic == APCAM_GMCU_IPC_MAGIC) gimbal_request(c, gimbal, peer);
+            continue;
+        }
+#endif
         if (n != sizeof(struct apcam_manual_packet) ||
             peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
             continue;
