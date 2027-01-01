@@ -33,6 +33,7 @@ static uint32_t below(uint32_t limit) { return rnd() % limit; }
     do {                                                                                       \
         if (!(condition)) {                                                                    \
             printf("FAIL seed %lu iteration %lu: %s (line %d)\n", seed_used, iteration, #condition, __LINE__); \
+            fflush(stdout);                                                                    \
             abort();                                                                           \
         }                                                                                      \
     } while (0)
@@ -111,6 +112,34 @@ static bool ref_motion(const uint8_t *p, size_t n, bool camera)
     const size_t total = ref_mavlink_length(p, n);
     return total && p[0] == 0xfd && p[7] == (284 & 255) && p[8] == 1 && p[9] == 0 &&
            ref_crcx25(p + 1, 9U + p[1], 99) == le16(p + 10 + p[1]);
+}
+
+static unsigned long collisions;
+
+// Checksums of 16 bits sometimes match by chance. Damage and probe bytes together then
+// form a longer frame that is valid by every rule, and no decoder could tell. Report
+// whether such a frame starts in the damage and reaches into the probe.
+static bool ref_swallowed(const uint8_t *p, size_t damage, size_t n, bool camera)
+{
+    for (size_t at = 0; at < damage; at++) {
+        size_t total = camera ? ref_a8(p + at, n - at) : ref_siyi(p + at, n - at);
+        if (!total && !camera) {
+            total = ref_mavlink_length(p + at, n - at);
+            const bool v2 = p[at] == 0xfd;
+            const size_t header = v2 ? 10 : 6;
+            uint8_t extra = 0;
+            const uint8_t *f = p + at;
+            if (total && ((v2 && (f[2] & ~1)) ||
+                          !mavlink_crc_extra(v2 ? f[7] + 256U * f[8] + 65536U * f[9] : f[5], extra) ||
+                          ref_crcx25(f + 1, header - 1 + f[1], extra) != le16(f + header + f[1]))) {
+                total = 0;
+            }
+        }
+        if (at + total > damage) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // ---- Traffic ----
@@ -400,6 +429,7 @@ static void fuzz_link(World &world, uint16_t serial)
         world.tick(5000);
         world.pull(200);
     }
+    const size_t damage = in.size;
     in.add(probe, size);
     bool delivered = false;
     while (world.link.take_command(world.now_us, command)) {
@@ -408,7 +438,10 @@ static void fuzz_link(World &world, uint16_t serial)
                                   fabs(command.angle_rad[YAW_AXIS] + yaw * M_PI / 1800) < 1e-4 &&
                                   fabs(command.angle_rad[PITCH_AXIS] + 10 * M_PI / 180) < 1e-4);
     }
-    REQUIRE(delivered);
+    if (!delivered) {
+        REQUIRE(ref_swallowed(in.data, damage, in.size, camera));
+        collisions++;
+    }
 
     // Let both lines run dry, then judge all that was sent.
     for (int quiet = 0; quiet < 30;) {
@@ -446,6 +479,8 @@ int main(int argc, char **argv)
         fuzz_buffers();
     }
     delete world;
-    printf("PASS fuzz seed %lu: %lu rounds, %llu valid frames among the damage\n", seed_used, iterations, bytes);
-    return 0;
+    printf("PASS fuzz seed %lu: %lu rounds, %llu valid frames among the damage, %lu checksum collisions\n",
+           seed_used, iterations, bytes, collisions);
+    // Far more than chance allows would mean that valid frames are being lost.
+    return collisions > 5 + iterations / 2000;
 }

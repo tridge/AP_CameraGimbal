@@ -31,3 +31,25 @@ All gains and mechanical parameters are synthetic. The model omits axis coupling
 motor electronics, encoder noise and physical stops. The test target has no
 motor output or flashing path. The default SITL simulator and camera release
 packages are unchanged.
+
+## Protocol layer
+
+`protocols/link.h` is the whole interface: bytes in, normalised motion requests and
+paced bytes out, for the camera link and the external connector. `protocols/adapter.h`
+is the only file that knows the controller's records. The layer checks the form of a
+request and its address, never arming, ownership or limits.
+
+```sh
+make -f tools/dev.mk gimbal-mcu-protocol-test                      # about a minute
+FUZZ_ROUNDS=2000 gimbal_mcu/tests/run_protocol_tests.sh            # quick
+GIMBAL_CORE=/path/to/gimbal_mcu gimbal_mcu/tests/run_protocol_tests.sh  # adapter too
+```
+
+Expected bytes come from `sitl/gimbal_sim.py`, pymavlink, the SIYI manual and one A8
+capture. Regenerate them with `tests/make_protocol_vectors.py`.
+
+- A request lives 500 ms for rates and 5 s for angles, then expires. Rates must be repeated.
+- SDK `08` uses the native preset numbers. Modes cannot be selected, and replies state the one in use.
+- MAVLink stays silent until an autopilot heartbeat gives the system ID, unless one is configured.
+- Roll, pitch or yaw lock makes a request earth-frame, which the controller may refuse.
+- A 16-bit checksum accepts about one damaged frame in 65,536. Nothing above it can tell.

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 build=${BUILD:-build/gimbal_mcu/protocols}
 core=${GIMBAL_CORE:-gimbal_mcu}
 arm=${ARM_PREFIX:-/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-}
-rounds=${FUZZ_ROUNDS:-60000}
+rounds=${FUZZ_ROUNDS:-1000000}
 warnings="-std=gnu++17 -Wall -Wextra -Wshadow -Werror -fno-exceptions -fno-rtti -Iinclude"
 checked="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all"
 mkdir -p "$build" || exit 1
