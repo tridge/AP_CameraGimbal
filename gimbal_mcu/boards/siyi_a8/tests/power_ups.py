@@ -22,6 +22,7 @@ from machine import MARKS, READY, STATE, flash_image
 from usb_machine import UsbMachine
 
 PAGES = (MARKS, STATE)
+STARTED = 0xA5C3965A
 
 
 def load(folder, seed):
@@ -67,8 +68,18 @@ def part(folder, index, parts, count):
     done = count // parts
     for number in range(done):
         start(m)
-        # Until the healthy mark is set, and then a power cut at some later moment.
-        cause = m.run(8, until=lambda x: x.marks()[-1:] == [0x3C5A69C3] or x.flash_log[-1:] == ["erase-marks"])
+        # Until this start was recorded and then marked healthy, and a power cut at some later moment.
+        # The page still ends with the healthy mark of the start before, which must not count.
+        recorded = []
+
+        def healthy(x):
+            last = x.marks()[-1:]
+            if last == [STARTED]:
+                recorded.append(1)
+            return bool(recorded) and last != [STARTED]
+        cause = m.run(8, until=healthy)
+        if not recorded:
+            raise AssertionError(f"start {number}: not recorded")
         if cause or m.run(0.02 + rng.random() * 0.2):
             raise AssertionError(f"start {number}: reset by {cause or m.reset_cause}")
         if m.time / 1e6 > 8 * (number + 1) or m.r32(STATE) != READY or m.motors() != "released":

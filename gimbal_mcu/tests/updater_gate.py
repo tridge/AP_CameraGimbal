@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
-MODULE = "test_a8_update"
+MODULES = ("test_a8_update", "test_a8_review", "test_a8_guard")
 UPDATE, PROTOCOL = "a8_update.py", "a8_loader_protocol.py"
 
 # Each edit removes one safety rule. The named test must then fail.
@@ -54,13 +54,20 @@ MUTATIONS = (
     (UPDATE, "if loader != LOADER_VERSION:", "if False:", "Selection.test_unknown_loader_is_refused"),
     (UPDATE, "if base not in firmware.bases:", "if False:",
      "Selection.test_unsupported_starting_version_is_refused"),
-    (UPDATE, "            if not fresh:\n", "            if False:\n",
-     "StaleLoader.test_unit_found_in_loader_is_restarted_first"),
-    (UPDATE, "proto.finish_frame(0, 0), proto.CMD_FINISH) is None:",
-     "proto.finish_frame(0, 0), proto.CMD_FINISH) is None or True:",
-     "StaleLoader.test_owner_who_never_cuts_power_gets_no_write"),
-    (UPDATE, "                fresh = False\n", "",
-     "PowerCut.test_finish_taken_but_every_answer_lost"),
+    # Session.begin() and what it relies on
+    (UPDATE, "if self.started is None or self.started is not self.link:", "if False:",
+     "Guard.test_hidden_finished_image_is_not_overwritten"),
+    (UPDATE, "if self.started is None or self.started is not self.link:", "if self.started is None:",
+     "Guard.test_each_proof_is_needed"),
+    (UPDATE, "if self.link.session_open() is not False:", "if False:", "Guard.test_each_proof_is_needed"),
+    (UPDATE, "if self.link.session_open() is not False:", "if self.link.session_open():",
+     "Guard.test_each_proof_is_needed"),
+    (UPDATE, "if not self.proved:", "if False:", "Guard.test_blocks_need_the_begin_of_the_same_session"),
+    (UPDATE, "for replies in (answers[0], answers[2], answers[4]):", "for replies in ():",
+     "Guard.test_no_answer_is_no_proof"),
+    (UPDATE, 'if info.mode == "loader" and marked:', 'if info.mode == "loader":',
+     "Guard.test_lost_mark_proves_no_restart"),
+    (UPDATE, "    info = updater.recheck(info)\n", "", "Guard.test_changed_unit_after_the_question"),
     (UPDATE, "if transfers == self.TRANSFERS:", "if transfers == 9:",
      "PowerCut.test_connection_that_always_drops_ends"),
     (UPDATE, " and reply[1:1 + len(number)] == number", "",
@@ -77,6 +84,25 @@ MUTATIONS = (
      "Output.test_log_leaves_out_the_unit_id"),
 )
 
+# Edits around the guard. Whatever they break, no block may reach a ready image, because
+# Session.begin() stands between all of this code and the first block.
+AROUND = (
+    ("    info = updater.recheck(info)\n", ""),
+    ("            if self.link.session_open() is False:\n                self.started", "            if True:\n                self.started"),
+    ("            except (LinkLost, NoReply):\n                self.started = None\n", "            except (LinkLost, NoReply):\n"),
+    ("                restarts += 1\n                self.started = None\n", "                restarts += 1\n"),
+    ("        self.started, marked = None, False\n", "        marked = False\n"),
+    ("            if session.finish_sent:\n", "            if False:\n"),
+    ("if transfers == self.TRANSFERS:", "if transfers == 9:"),
+    ("if info and info.unit_id and self.unit_id and info.unit_id != self.unit_id:", "if False:"),
+    ("if self.location not in (None, port.location):", "if False:"),
+    (" and reply[1:1 + len(number)] == number", ""),
+)
+UNGUARDED = ((("if self.started is None or self.started is not self.link:", "if False:"),
+              ("if self.link.session_open() is not False:", "if False:")))
+FAULTS = "test_a8_guard.Faults.test_random_faults"
+HAZARD, CLEAN = "block sent while the ready word is set", "no block over a ready image"
+
 BLOCKED = (
     "a8_usb_serial.py: run on Linux pseudo-terminals only, by gimbal-mcu-bench-test. Never on USB or macOS",
     "USB on a real unit: port names, product text, restart, and reconnection after each reset",
@@ -89,7 +115,7 @@ def run(name, tools=TOOLS):
     result = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=tools,
                             capture_output=True, text=True, timeout=300)
     complete = "\nRan 0 tests" not in result.stderr and "skipped" not in result.stderr
-    return result.returncode == 0 and complete, result.stderr
+    return result.returncode == 0 and complete, result.stderr + result.stdout
 
 
 def mutated(mutation):
@@ -102,9 +128,25 @@ def mutated(mutation):
         if text.count(old) != 1:
             return False, f"mutation no longer applies: {old}"
         source.write_text(text.replace(old, new))
-        passed, output = run(f"{MODULE}.{test}", tools)
+        module = "test_a8_guard" if test.startswith("Guard.") else "test_a8_update"
+        passed, output = run(f"{module}.{test}", tools)
         caught = not passed and "FAILED (" in output
         return caught, output if not caught else ""
+
+
+def around(edits, hazard):
+    """Random faults on an edited tool. hazard: whether they must find a second transfer."""
+    with tempfile.TemporaryDirectory() as directory:
+        tools = Path(directory) / "tools"
+        shutil.copytree(TOOLS, tools, ignore=shutil.ignore_patterns("__pycache__"))
+        text = (tools / UPDATE).read_text()
+        for old, new in edits:
+            if text.count(old) != 1:
+                return False, f"mutation no longer applies: {old}"
+            text = text.replace(old, new)
+        (tools / UPDATE).write_text(text)
+        output = run(FAULTS, tools)[1]
+    return (HAZARD in output) == hazard and (CLEAN in output) != hazard, output
 
 
 def main():
@@ -123,12 +165,17 @@ def main():
     os.environ["A8_MCU_IMAGE"] = os.path.abspath(image)
     os.environ["A8_MCU_IMAGE_0412"] = os.path.abspath(vendor)
     sys.path.insert(0, str(TOOLS))
-    suite = unittest.defaultTestLoader.loadTestsFromName(MODULE)
-    names = [test.id() for group in suite for test in group]
+    suite = unittest.defaultTestLoader.loadTestsFromNames(MODULES)
+    names = [test.id() for module in suite for group in module for test in group]
+    names = list(dict.fromkeys(names))
     with ThreadPoolExecutor(int(os.environ.get("A8_JOBS", os.cpu_count() or 1))) as pool:
         jobs = [(name, pool.submit(run, name)) for name in names]
         jobs += [(f"rule removed, {m[3]} fails: {m[1].strip()[:60]}", pool.submit(mutated, m))
                  for m in MUTATIONS]
+        jobs += [(f"edited, no second transfer: {edit[0].strip()[:60]!r}", pool.submit(around, (edit,), False))
+                 for edit in AROUND]
+        jobs.append(("without the guard the same faults do reach a second transfer",
+                     pool.submit(around, UNGUARDED, True)))
         results = [(name, *job.result()) for name, job in jobs]
     failed = 0
     for name, passed, output in results:

@@ -100,8 +100,15 @@ class Guard(Case):
         self.hidden()
         owner = Owner(self.bus)
         owner.on_power_cycle = lambda: self.bus.unplug(self.unit_, power=False)
-        self.bus.on_write = lambda data: b"" if base.frame_command(data) == proto.CMD_BEGIN else data
-        self.install(owner=owner)
+        begins = []
+
+        def on_write(data):
+            if base.frame_command(data) == proto.CMD_BEGIN:
+                begins.append(data)
+                return b"" if len(begins) == 1 else data
+            return data
+        self.bus.on_write = on_write
+        self.assertEqual(self.install(owner=owner), up.IN_LOADER)
         self.assertEqual(self.hazards, [])
         self.assertNotIn(proto.CMD_DATA, self.sent)
 

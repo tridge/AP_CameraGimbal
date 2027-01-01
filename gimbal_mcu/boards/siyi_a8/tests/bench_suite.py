@@ -410,6 +410,17 @@ def power_ups():
     return f"{total} power-ups, {sum(r['erases'] for r in results)} erases of the guard's page, never in the loader"
 
 
+RUN_PARTS = """#!/bin/bash
+# Two parts of the chain of power-ups at once: bash run.sh N M. Everything goes to the job's log.
+set -e; exec 2>&1
+python3 -c 'import unicorn' || { python3 -m pip install --quiet --break-system-packages --target lib unicorn==2.1.4
+    export PYTHONPATH=$PWD/lib; }
+python3 -B power_ups.py part . "$1" PARTS STARTS & a=$!
+python3 -B power_ups.py part . "$2" PARTS STARTS & b=$!
+wait $a; wait $b
+"""
+
+
 def power_up_input():
     import power_ups as chain_
     folder = suite.BUILD / "power-ups"
@@ -422,6 +433,7 @@ def power_up_input():
     chain_.plan(folder, POWER_UPS, PARTS)
     for name in ("power_ups.py", "machine.py", "usb_machine.py", "usb_model.py"):
         shutil.copy(Path(__file__).with_name(name), folder)
+    (folder / "run.sh").write_text(RUN_PARTS.replace("PARTS", str(PARTS)).replace("STARTS", str(POWER_UPS)))
     return folder
 
 
