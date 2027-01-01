@@ -1,6 +1,7 @@
 // ArduPilot's messages through the links, the controller and the stabiliser to a camera.
 // Usage: test_pointing CASE               one JSON line per check
-//        test_pointing sweep FIRST COUNT  one JSON line per random plant
+//        test_pointing sweep FIRST COUNT     one JSON line per random plant
+//        test_pointing reversed FIRST COUNT  the same with a reversed motor
 // The plant is SYNTHETIC.
 //
 // The senders below follow ArduPilot 87b13f301d, AP_Mount_MAVLink.cpp and AP_Mount_Siyi.cpp:
@@ -589,6 +590,11 @@ void losses()
         f.run(0.15, [&] { moved = std::max({moved, fabs(f.joint_deg(PITCH) - joint[0]), fabs(f.joint_deg(YAW) - joint[1])}); });
         below("joints held where they were, deg", moved, 2.0);
         result("target refused", f.last, Command_Result::NO_ATTITUDE);
+        // Short knocks keep it from converging again, without ever being a sensor fault.
+        f.tamper = [](Flight &x) { if (x.tick % 400 < 30) x.input.imu.gyro[1] = static_cast<int16_t>(32700 + (x.tick & 31)); };
+        f.run(1.5, [&] { moved = std::max({moved, fabs(f.joint_deg(PITCH) - joint[0]), fabs(f.joint_deg(YAW) - joint[1])}); });
+        yes("still not aligned", !f.pointing.status().aligned);
+        below("and still held there, deg", moved, 3.0);
         f.tamper = nullptr;
         f.run(8.0);
         result("accepted after realigning", f.last, Command_Result::ACCEPTED);
@@ -707,6 +713,9 @@ void lease()
         c.takeover = true;
         result("takeover with a refused target", f.send(c), Command_Result::NO_HEADING);
         yes("takes nothing", f.output.lease_source == V);
+        result("the owner is refused once", f.send(f.message(V, Mode::ANGLE, HEADING, -0.2, 0)), Command_Result::NO_HEADING);
+        f.run(1.0);
+        result("and still owns the lease", f.send(f.message(C, Mode::ANGLE, LEVEL, -0.2, 0)), Command_Result::LEASE_HELD);
         c = f.message(C, Mode::HOLD, 0);
         c.takeover = true;
         result("takeover with a stop", f.send(c), Command_Result::ACCEPTED);
@@ -731,6 +740,19 @@ void lease()
             f.send(old);
         }
         yes("does not renew the lease", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
+    }
+    test = "a refused message that arrives late";
+    {
+        Flight f(Driver::MAVLINK, false);
+        f.attitude_hz = 0;
+        f.start();
+        f.quiet = true;
+        f.send(f.message(V, Mode::KEEP_ALIVE, 0));
+        const Command late = f.message(V, Mode::ANGLE, HEADING, -0.5, 0.5, 5000000);
+        f.run(3.0);
+        result("refused", f.send(late), Command_Result::NO_HEADING);
+        f.run(2.2);
+        yes("lease counted from its receipt", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
     }
     test = "refusals during a move";
     {
@@ -789,6 +811,14 @@ void speeds()
         between("joint speed, deg/s", peak(f, 4), 50, LIMIT);
         f.send(f.message(V, Mode::RATE, 7, 9, -9));
         between("rate above the limit, deg/s", peak(f, 0.9), 50, LIMIT);
+        f.send(f.message(V, Mode::HOLD, 0));
+        peak(f, 1.0);
+        for (float roll : {-9.0f, 9.0f}) {
+            Command c = f.message(V, Mode::RATE, 7);
+            c.rate_rads[ROLL] = roll;
+            f.send(c);
+            between("roll rate above the limit, deg/s", peak(f, 0.9), 50, LIMIT);
+        }
         test = std::string("joint and earth targets in turn") + side(inverted);
         double fastest = 0;
         for (int i = 0; i < 16; i++) {
@@ -817,8 +847,18 @@ void speeds()
         between("yaw, deg right", -(inverted ? -1 : 1) * f.joint_deg(YAW), 1.5 / DEG - 1, 1.5 / DEG + 1);
         f.healthy();
 
-        test = std::string("at the joint limits") + side(inverted);
+        test = std::string("attitude lost after a single target") + side(inverted);
         f.autopilot = nullptr;
+        f.send(f.message(V, Mode::ANGLE, 3, 0, -1.5, 5000000));
+        peak(f, 1.0);
+        f.tamper = [](Flight &x) { x.input.imu.gyro[1] = static_cast<int16_t>(32700 + (x.tick & 31)); };
+        peak(f, 0.05);
+        f.tamper = nullptr;
+        peak(f, 7.0);
+        below("the target is forgotten, yaw deg", fabs(f.joint_deg(YAW)), 1.0);
+        f.healthy();
+
+        test = std::string("at the joint limits") + side(inverted);
         fastest = 0;
         for (double yaw : {4.0, -4.0, 4.0}) {
             for (int i = 0; i < 10; i++) {
@@ -836,6 +876,28 @@ void speeds()
 // Something else moves or holds a joint while the stabiliser wants it elsewhere.
 void forces()
 {
+    test = "first motion after arming";
+    {
+        Flight f(Driver::MAVLINK, false);
+        f.plant.set_joint({0, -0.6, 0.6});
+        const auto hand = [&] {
+            const auto torque = [&](size_t a, double to) { return 3 * (to - f.plant.joint_rad()[a]) - 0.01 * f.plant.joint_rads()[a]; };
+            f.plant.disturb({0, torque(1, -0.6), torque(2, 0.6)});
+        };
+        hand();
+        f.run(0.01, hand);
+        f.pointing.arm(Source::VEHICLE);
+        double strongest = 0;
+        long limited = 0;
+        f.run(1.0, [&] {
+            hand();
+            for (uint8_t i = 1; i < 3; i++) {
+                if (f.output.unproven_axes & axis_bit(i)) limited++, strongest = std::max(strongest, fabs(static_cast<double>(f.output.axis[i].voltage_v)));
+            }
+        });
+        yes("still unproven", limited > 1000);
+        between("30% of 5 V until proven", strongest, 1.4, 1.5001);
+    }
     for (int axis = 0; axis < 3; axis++) {
         static const char *const names[] = {"roll", "pitch", "yaw"};
         for (int kind = 0; kind < 3; kind++) {
@@ -1002,8 +1064,10 @@ void inhibits()
         f.send(f.message(Source::VEHICLE, Mode::ANGLE, 3, -0.2));
         f.run(0.1);
         between("no attitude", f.status.refusal, 13, 13);
+        f.quiet = true;  // or the next accepted message clears it
         f.run(4.0);
         between("forgotten", f.status.refusal, 0, 0);
+        f.quiet = false;
         f.send(f.message(Source::VEHICLE, Mode::ANGLE, 7, -0.2));
         f.run(0.1);
         between("no heading", f.status.refusal, 14, 14);
@@ -1065,12 +1129,42 @@ int sweep(uint32_t first, uint32_t count)
     return failed ? 1 : 0;
 }
 
+// The same plants with one motor reversed, from the start or in flight.
+int reversed(uint32_t first, uint32_t count)
+{
+    int failed = 0;
+    for (uint32_t seed = first; seed < first + count; seed++) {
+        for (uint8_t axis = 0; axis < 3; axis++) {
+            for (bool late : {false, true}) {
+                Flight f(Driver::MAVLINK, seed & 1, [](double t) { return swing(3, t); }, Test::random_plant(seed));
+                f.run(0.01);
+                f.pointing.arm(Source::VEHICLE);
+                f.autopilot = [](Flight &x) { x.mavlink_angles(0, -0.3, 0.1, true); };
+                f.run(late ? 8.0 : 0.002);
+                const bool healthy = f.output.state == State::ACTIVE && !f.output.fault_bits;
+                f.plant.config().motor_sign[axis] = -1;
+                const double from = f.plant.joint_rad()[axis];
+                double travel = 0;
+                f.run(5.0, [&] { if (f.driven()) travel = std::max(travel, fabs(f.plant.joint_rad()[axis] - from) / DEG); });
+                const bool pass = healthy && f.output.state == State::FAULT && !f.driven();
+                failed += !pass;
+                printf("{\"key\":%u,\"axis\":%u,\"late\":%d,\"pass\":%s,\"faults\":%u,\"sensor\":%u,\"travel\":%.2f}\n", seed, axis, late,
+                       pass ? "true" : "false", f.output.fault_bits, f.pointing.status().sensor_faults, travel);
+            }
+        }
+    }
+    return failed ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "sweep")) {
         return sweep(static_cast<uint32_t>(atoi(argv[2])), static_cast<uint32_t>(atoi(argv[3])));
+    }
+    if (argc == 4 && !strcmp(argv[1], "reversed")) {
+        return reversed(static_cast<uint32_t>(atoi(argv[2])), static_cast<uint32_t>(atoi(argv[3])));
     }
     bool found = false;
     for (const auto &c : CASES) {

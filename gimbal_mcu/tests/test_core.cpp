@@ -1478,6 +1478,63 @@ void test_held_and_released()
     }
 }
 
+void test_rearm_after_hold()
+{
+    Plant_Rig rig;
+    rig.activate();
+    rig.held[YAW] = true;
+    rig.sample.angle_rad[YAW] = 0.1f;
+    rig.run(1000);
+    equal<int>("held", rig.output.degraded_axes, axis_bit(YAW));
+    rig.controller.disarm();
+    rig.held[YAW] = false;
+    rig.run(1);
+    yes("armed again", rig.controller.arm(Source::CAMERA));
+    rig.run(2);
+    equal("active", rig.output.state, State::ACTIVE);
+    equal<int>("the old hold is forgotten", rig.output.degraded_axes, 0);
+
+    Plant_Rig pushed;
+    pushed.activate();
+    pushed.push_nm[YAW] = 0.05f;
+    for (int i = 0; i < 500 && !pushed.output.probing; i++) {
+        pushed.run(1);
+    }
+    yes("testing the motor", pushed.output.probing);
+    pushed.controller.disarm();
+    pushed.push_nm[YAW] = 0.0f;
+    pushed.run(1);
+    pushed.sample.rate_rads[YAW] = 0.0f;
+    yes("armed again", pushed.controller.arm(Source::CAMERA));
+    pushed.run(2);
+    equal("active", pushed.output.state, State::ACTIVE);
+    yes("the old test is forgotten", !pushed.output.probing);
+}
+
+// An axis that is being tested already goes on with its own test.
+void test_join_while_probing()
+{
+    Axis_Monitor monitor;
+    monitor.configure(Plant_Rig::plant_profile().axis[YAW]);
+    monitor.start(0, 0, 0.0f);
+    Axis_Output demand{};
+    float angle = 0.0f;
+    uint64_t now_us = 0;
+    for (int i = 0; i < 200 && !monitor.probing(); i++) {
+        now_us += 1000;
+        angle -= 0.001f;
+        monitor.check(now_us, now_us, angle, -1.0f, -angle);
+        demand.kind = Drive_Kind::TORQUE;
+        demand.torque_nm = 0.5f * monitor.demand_limit();
+        monitor.shape(demand);
+    }
+    yes("probing", monitor.probing());
+    yes("turned around", demand.torque_nm < 0.0f);
+    monitor.join_probe(now_us, angle, 1.0f);
+    monitor.shape(demand);
+    yes("still turned around", demand.torque_nm < 0.0f);
+}
+
 void test_motor_heat()
 {
     Plant_Rig held;
@@ -1999,6 +2056,8 @@ const Case CASES[] = {
     {"CORE-PROTECTION", "reversed_on_a_stop", test_reversed_on_a_stop},
     {"CORE-PROTECTION", "held_and_released", test_held_and_released},
     {"CORE-PROTECTION", "hold_limits", test_hold_limits},
+    {"CORE-PROTECTION", "rearm_after_hold", test_rearm_after_hold},
+    {"CORE-PROTECTION", "join_while_probing", test_join_while_probing},
     {"CORE-PROTECTION", "motor_heat", test_motor_heat},
     {"CORE-PROTECTION", "sensor_mismatch", test_sensor_mismatch},
     {"CORE-PROTECTION", "startup", test_startup},

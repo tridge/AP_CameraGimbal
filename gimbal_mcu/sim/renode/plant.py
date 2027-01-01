@@ -149,7 +149,7 @@ quit
         now_us = tick * PERIOD_US
         time_us, angles, rates = self.sensors.read(now_us, self.joints)
         sample = core.Sample(time_us=max(time_us, 0), angle_rad=core.Vector(*angles), rate_rads=core.Vector(*rates),
-                             valid_axes=core.ALL_AXES)
+                             valid_axes=core.ALL_AXES, calibrated_axes=core.ALL_AXES)
         for field, value in (change or {}).items():
             if isinstance(value, tuple):
                 getattr(sample, field)[value[0]] = value[1]
