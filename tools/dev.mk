@@ -712,3 +712,11 @@ gimbal-mcu-profiles-test:
 
 gimbal-mcu-closed-loop-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m gimbal_mcu.tests.run_task closed-loop
+
+# One case per defect the review found, random sequences against a model of the specification,
+# and random profiles and drive failures against invariants. All three algorithms.
+.PHONY: gimbal-mcu-review-test
+gimbal-mcu-review-test:
+	python3 -B -m gimbal_mcu.tests.review.run findings
+	python3 -B -m gimbal_mcu.tests.review.differential 0 1500
+	python3 -B -m gimbal_mcu.tests.review.run fuzz 0 3000

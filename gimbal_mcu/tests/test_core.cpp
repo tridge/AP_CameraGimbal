@@ -123,6 +123,7 @@ void test_arming()
     equal<int>("all axes enabled together", rig.output.enabled_axes, ALL_AXES);
     near("pose latched", rig.output.setpoint_rad[YAW], 0.25, 0);
     near("no torque at latched pose", rig.output.axis[YAW].torque_nm, 0, 0);
+    no("arm refused while active", rig.controller.arm(Source::CAMERA));
     yes("torque kind", rig.output.axis[YAW].kind == Drive_Kind::TORQUE);
     equal("armer owns lease", rig.output.lease_source, Source::WEB);
 
@@ -134,6 +135,100 @@ void test_arming()
     rig.controller.disarm();
     rig.tick();
     yes("disarm outranks a pending arm", inhibited(rig.output));
+    yes("arm before a disarm tick", rig.controller.arm(Source::WEB));
+    rig.tick();
+    rig.controller.disarm();
+    no("arm refused until drives saw the disarm", rig.controller.arm(Source::WEB));
+    rig.tick();
+    yes("disarm reaches the drives", inhibited(rig.output));
+    yes("then arm is accepted", rig.controller.arm(Source::WEB));
+
+    // An arm request that meets a fault is dropped, not kept for after the clear.
+    rig.sample.angle_rad[YAW] = NAN;
+    rig.tick();
+    rig.sample.angle_rad[YAW] = 0.0f;
+    rig.controller.clear_fault();
+    for (int i = 0; i < 5; i++) {
+        rig.tick();
+    }
+    yes("a request never outlives a fault", inhibited(rig.output) && rig.output.state == State::READY);
+
+    Rig raw(bench_profile(), bench_gains());
+    raw.sample.calibrated_axes = ALL_AXES & ~axis_bit(PITCH);
+    for (int i = 0; i < 10; i++) {
+        raw.tick();
+    }
+    equal("uncalibrated stays in CHECKS", raw.output.state, State::CHECKS);
+    equal<int>("and names the axis", raw.output.uncalibrated_axes, axis_bit(PITCH));
+    equal("without a fault", raw.output.fault_bits, 0U);
+    no("uncalibrated cannot arm", raw.controller.arm(Source::CAMERA));
+    raw.sample.calibrated_axes = ALL_AXES;
+    raw.tick();
+    equal("calibration completes the checks", raw.output.state, State::READY);
+    raw.sample.calibrated_axes = 0;
+    raw.controller.arm(Source::CAMERA);
+    raw.tick();
+    yes("calibration lost with an arm pending", inhibited(raw.output) && raw.output.state == State::FAULT);
+
+    // Too large a gain makes the control law fail. No axis may keep its demand.
+    Gain_Set gains = bench_gains();
+    gains.axis[YAW].kp = 3.0e38f;
+    Rig broken(bench_profile(), gains);
+    broken.activate();
+    broken.sample.angle_rad[PITCH] = broken.sample.angle_rad[YAW] = -0.5f;
+    Command far = broken.command(Mode::ANGLE, 1000000);
+    far.angle_rad[YAW] = 1.0f;
+    for (int i = 0; i < 300; i++) {
+        broken.tick(i ? nullptr : &far);
+    }
+    yes("control failure inhibits every axis", inhibited(broken.output));
+    equal("control failure latches", broken.output.fault_bits, fault_bit(Fault::CONTROL));
+    equal("control failure state", broken.output.state, State::FAULT);
+}
+
+// Driver failures, including drives the profile does not use.
+void test_drive_faults()
+{
+    Rig rig(bench_profile(), bench_gains());
+    rig.sample.drive_fault_axes = axis_bit(PITCH);
+    rig.tick();
+    equal("a failure in the first tick latches", rig.output.fault_bits, fault_bit(Fault::DRIVE));
+    rig.sample.drive_fault_axes = 0;
+    rig.controller.clear_fault();
+    rig.ready();
+    rig.controller.arm(Source::CAMERA);
+    rig.tick();
+    rig.sample.drive_fault_axes = axis_bit(YAW);
+    rig.sample.drive_fault_time_us = rig.now_us + 400;
+    const uint64_t failed_us = rig.sample.drive_fault_time_us;
+    rig.tick();
+    equal("the driver's own time is kept", rig.output.drive_fault_time_us, failed_us);
+    rig.sample.drive_fault_time_us = failed_us + 1000;
+    rig.tick();
+    equal("the first failure is kept", rig.output.drive_fault_time_us, failed_us);
+    rig.sample.drive_fault_axes = 0;
+    rig.controller.clear_fault();
+    rig.tick();
+    equal<uint64_t>("clear forgets the time", rig.output.drive_fault_time_us, 0);
+    for (const uint64_t time_us : {uint64_t{0}, UINT64_MAX}) {
+        Rig vague(bench_profile(), bench_gains());
+        vague.activate();
+        vague.sample.drive_fault_axes = axis_bit(ROLL);
+        vague.sample.drive_fault_time_us = time_us;
+        vague.tick();
+        equal("an unknown or impossible time becomes the tick", vague.output.drive_fault_time_us, vague.now_us);
+    }
+
+    Profile profile = bench_profile();
+    Gain_Set gains = bench_gains();
+    profile.axis[ROLL] = {};
+    gains.axis[ROLL] = {};
+    Rig spare(profile, gains);
+    spare.activate();
+    spare.sample.drive_fault_axes = axis_bit(ROLL);
+    spare.tick();
+    yes("an unused drive inhibits all", inhibited(spare.output));
+    equal("an unused drive latches", spare.output.fault_bits, fault_bit(Fault::DRIVE));
 }
 
 struct Bad_Input {
@@ -152,7 +247,12 @@ const Bad_Input BAD_INPUTS[] = {
     {"NaN angle", Fault::NON_FINITE, [](Rig &rig, uint8_t axis) { rig.sample.angle_rad[axis] = NAN; }},
     {"infinite rate", Fault::NON_FINITE, [](Rig &rig, uint8_t axis) { rig.sample.rate_rads[axis] = -INFINITY; }},
     {"out of travel", Fault::OUT_OF_TRAVEL, [](Rig &rig, uint8_t axis) { rig.sample.angle_rad[axis] = -1.2f; }},
+    {"infinite angle", Fault::NON_FINITE, [](Rig &rig, uint8_t axis) { rig.sample.angle_rad[axis] = INFINITY; }},
+    {"out of travel upward", Fault::OUT_OF_TRAVEL, [](Rig &rig, uint8_t axis) { rig.sample.angle_rad[axis] = 1.2f; }},
     {"overspeed", Fault::OVERSPEED, [](Rig &rig, uint8_t axis) { rig.sample.rate_rads[axis] = 101.0f; }},
+    {"overspeed backward", Fault::OVERSPEED, [](Rig &rig, uint8_t axis) { rig.sample.rate_rads[axis] = -101.0f; }},
+    {"calibration lost", Fault::UNCALIBRATED, [](Rig &rig, uint8_t axis) {
+         rig.sample.calibrated_axes = static_cast<uint8_t>(rig.sample.calibrated_axes & ~axis_bit(axis)); }},
     {"drive fault", Fault::DRIVE, [](Rig &rig, uint8_t axis) { rig.sample.drive_fault_axes = axis_bit(axis); }},
 };
 
@@ -172,7 +272,9 @@ void test_bad_samples()
             bad.apply(rig, axis);
             rig.step();
             yes(bad.name, inhibited(rig.output) && rig.output.state == State::FAULT);
-            yes("cause recorded", (rig.output.fault_bits & fault_bit(bad.fault)) != 0);
+            const bool repeated = bad.fault == Fault::SAMPLE_STALE;  // that case also steps back in time
+            equal("exact cause recorded", rig.output.fault_bits,
+                  fault_bit(bad.fault) | (repeated ? fault_bit(Fault::SAMPLE_REVERSED) : 0U));
             equal("fault time", rig.output.fault_time_us, rig.now_us);
 
             rig.sample = good;
@@ -183,6 +285,7 @@ void test_bad_samples()
             rig.controller.disarm();
             equal("disarm does not clear a fault", rig.controller.state(), State::FAULT);
             yes("explicit clear", rig.controller.clear_fault());
+            equal("clear repeats the checks", rig.controller.state(), State::CHECKS);
             rig.tick();
             yes("clear returns to READY only", inhibited(rig.output) && rig.output.state == State::READY);
             rig.tick();
@@ -224,6 +327,16 @@ void test_sample_boundaries()
     future.sample.time_us = UINT64_MAX;
     future.step();
     equal("far future fault", future.output.fault_bits, fault_bit(Fault::SAMPLE_FUTURE));
+
+    // 0.1 rad beyond travel is tolerated, and a speed equal to the limit.
+    Rig margin(bench_profile(), bench_gains());
+    margin.activate();
+    for (const float sign : {1.0f, -1.0f}) {
+        margin.sample.angle_rad[YAW] = sign * 1.09f;
+        margin.sample.rate_rads[PITCH] = sign * 100.0f;
+        margin.tick();
+        equal("within the travel margin", margin.output.fault_bits, 0U);
+    }
 
     Rig checks(bench_profile(), bench_gains());
     checks.tick();
@@ -377,6 +490,36 @@ void test_lease_expiry()
     }
     equal<int>("keep-alive extends the lease", kept.output.enabled_axes, ALL_AXES);
     near("keep-alive does not extend motion", kept.output.setpoint_rads[YAW], 0, 0);
+
+    // The lease counts from receipt, not from the tick that took the command.
+    Rig late_lease(profile, bench_gains());
+    late_lease.activate();
+    late_lease.tick();
+    late_lease.tick();
+    Command old = late_lease.command(Mode::KEEP_ALIVE, 5000);
+    old.receipt_us -= 2000;
+    late_lease.tick(&old);
+    int ticks = 0;
+    while (late_lease.output.enabled_axes && ticks < 50) {
+        late_lease.tick();
+        ticks++;
+    }
+    equal("lease ends 10 ms after receipt", ticks, 8);
+
+    // A stop leaves no motion deadline or lifetime behind for the next arm.
+    Rig again(profile, bench_gains());
+    again.activate();
+    Command move = again.command(Mode::RATE, 10000);
+    move.rate_rads[YAW] = 1.0f;
+    again.tick(&move);
+    again.controller.disarm();
+    again.tick();
+    again.controller.arm(Source::CAMERA);
+    again.tick();
+    again.tick();
+    near("nothing moves after a new arm", again.output.setpoint_rads[YAW], 0, 0);
+    again.tick(&move);
+    equal("a command from before the arm is refused", again.output.command_result, Command_Result::REPLAYED);
 }
 
 void test_ownership()
@@ -407,10 +550,54 @@ void test_ownership()
     equal("new owner", rig.output.lease_source, Source::WEB);
     near("takeover continues from the setpoint", rig.output.setpoint_rad[PITCH], 0.002, 1e-7);
     near("previous owner's other axis stops", rig.output.setpoint_rads[YAW], 0, 0);
+    web = rig.command(Mode::KEEP_ALIVE);
+    web.source = Source::CAMERA;
+    web.takeover = true;
+    rig.tick(&web);
+    equal("keep-alive never takes over", rig.output.command_result, Command_Result::LEASE_HELD);
     camera.takeover = true;
     rig.tick(&camera);
     equal("replayed takeover refused", rig.output.command_result, Command_Result::REPLAYED);
-    equal("rejections counted", rig.controller.counters().rejected_commands, 3U);
+    equal("rejections counted", rig.controller.counters().rejected_commands, 4U);
+
+    // A stop wins over everything else received in the same microsecond, however late.
+    Rig stop(bench_profile(), bench_gains());
+    stop.activate();
+    Command rate = stop.command(Mode::RATE);
+    rate.rate_rads[PITCH] = 1.0f;
+    stop.tick(&rate);
+    Command hold = rate;
+    hold.mode = Mode::HOLD;
+    stop.tick(&hold);
+    equal("stop with an equal receipt time", stop.output.command_result, Command_Result::ACCEPTED);
+    for (const Mode mode : {Mode::RATE, Mode::ANGLE, Mode::RECENTER}) {
+        Command again = rate;
+        again.mode = mode;
+        stop.tick(&again);
+        equal("motion cannot undo it", stop.output.command_result, Command_Result::REPLAYED);
+    }
+    near("and nothing moves", stop.output.setpoint_rads[PITCH], 0, 0);
+    stop.tick(&hold);
+    equal("a repeated stop is fine", stop.output.command_result, Command_Result::ACCEPTED);
+    Command alive = rate;
+    alive.mode = Mode::KEEP_ALIVE;
+    stop.tick(&alive);
+    equal("so is a keep-alive", stop.output.command_result, Command_Result::ACCEPTED);
+    Command later = stop.command(Mode::KEEP_ALIVE);
+    stop.tick(&later);
+    later.mode = Mode::RATE;
+    stop.tick(&later);
+    equal("newer motion is accepted", stop.output.command_result, Command_Result::ACCEPTED);
+
+    // An arm starts afresh: motion received in its own microsecond is new.
+    hold = stop.command(Mode::HOLD);
+    stop.tick(&hold);
+    stop.controller.disarm();
+    stop.tick();
+    stop.controller.arm(Source::CAMERA);
+    Command first = stop.command(Mode::RATE);
+    stop.tick(&first);
+    equal("motion in the arming tick", stop.output.command_result, Command_Result::ACCEPTED);
 }
 
 void test_bad_commands()
@@ -450,6 +637,57 @@ void test_bad_commands()
     angle.angle_rad[YAW] = 1.0e30f;
     rig.tick(&angle);
     equal("absurd angle refused", rig.output.command_result, Command_Result::BAD_TARGET);
+}
+
+void test_command_boundaries()
+{
+    Rig rig(bench_profile(), bench_gains());
+    rig.activate();
+    Command longest = rig.command(Mode::HOLD, 1000000);
+    rig.tick(&longest);
+    equal("longest lifetime", rig.output.command_result, Command_Result::ACCEPTED);
+    Command last = rig.command(Mode::HOLD, 1000);
+    last.receipt_us -= 1000;
+    last.expiry_us -= 1000;  // the next tick
+    rig.tick(&last);
+    equal("expiry equal to now", rig.output.command_result, Command_Result::EXPIRED);
+
+    Profile profile = bench_profile();
+    Gain_Set gains = bench_gains();
+    profile.axis[ROLL] = {};
+    gains.axis[ROLL] = {};
+    Rig two(profile, gains);
+    two.activate();
+    Command all = two.command(Mode::RATE);
+    two.tick(&all);
+    equal("an absent axis is refused", two.output.command_result, Command_Result::BAD_AXES);
+
+    // Selecting one axis stops the others.
+    Rig one(bench_profile(), bench_gains());
+    one.activate();
+    Command both = one.command(Mode::RATE);
+    both.rate_rads[PITCH] = both.rate_rads[YAW] = 1.0f;
+    one.tick(&both);
+    Command pitch = one.command(Mode::RATE, 100000, axis_bit(PITCH));
+    pitch.rate_rads[PITCH] = 1.0f;
+    one.tick(&pitch);
+    near("selected axis moves", one.output.setpoint_rads[PITCH], 1.0, 1e-6);
+    near("unselected axis stops", one.output.setpoint_rads[YAW], 0, 0);
+
+    // The integration step is the measured interval: 1 rad/s for 1400 us.
+    const float from = one.output.setpoint_rad[PITCH];
+    one.tick(nullptr, 1400);
+    near("uses the measured interval", one.output.setpoint_rad[PITCH] - from, 0.0014, 1e-7);
+
+    profile = bench_profile();
+    profile.axis[YAW].centre_rad = 0.3f;
+    Rig centred(profile, bench_gains());
+    centred.activate();
+    Command centre = centred.command(Mode::RECENTER, 1000000);
+    for (int i = 0; i < 200; i++) {
+        centred.tick(i ? nullptr : &centre);
+    }
+    near("recenter goes to the profile's centre", centred.output.setpoint_rad[YAW], 0.3, 1e-6);
 }
 
 void test_saturation()
@@ -561,6 +799,114 @@ void test_trajectory_limits()
     }
     near("stops at the travel limit", rig.output.setpoint_rad[PITCH], -1.0, 1e-4);
     near("at rest on the limit", rig.output.setpoint_rads[PITCH], 0, 1e-3);
+
+    // Running into travel brakes at 10 rad/s2 as well, on both sides.
+    for (const float sign : {1.0f, -1.0f}) {
+        Rig run(profile, bench_gains());
+        run.activate();
+        Command rate = run.command(Mode::RATE, 1000000);
+        rate.rate_rads[PITCH] = sign;
+        float last = 0.0f, hardest = 0.0f;
+        for (int i = 0; i < 1500; i++) {
+            rate.receipt_us = run.now_us + 1000;
+            rate.expiry_us = rate.receipt_us + 1000000;
+            run.tick(&rate);
+            hardest = fmaxf(hardest, fabsf(run.output.setpoint_rads[PITCH] - last));
+            last = run.output.setpoint_rads[PITCH];
+        }
+        // Rounding may merge the last two 10 mrad/s steps. Unbraked arrival would drop 1 rad/s.
+        yes("brakes before travel ends", hardest < 0.0202f);
+        near("reaches the end of travel", run.output.setpoint_rad[PITCH], sign, 1e-4);
+    }
+
+    // Arming within the margin but outside travel starts at the limit.
+    Rig outside(profile, bench_gains());
+    outside.sample.angle_rad[YAW] = 1.05f;
+    outside.activate();
+    near("setpoint starts inside travel", outside.output.setpoint_rad[YAW], 1.0, 0);
+    near("at rest", outside.output.setpoint_rads[YAW], 0, 0);
+
+    // 0.1 deg/s near 2 rad moves 15 float steps per tick. 10 s must still give 1 degree.
+    profile.axis[YAW].min_rad = -3.0f;
+    profile.axis[YAW].max_rad = 3.0f;
+    Rig slow(profile, bench_gains());
+    slow.sample.angle_rad[YAW] = -2.05f;
+    slow.activate();
+    for (int i = 0; i < 10000; i++) {
+        Command rate = slow.command(Mode::RATE, 1000000);
+        rate.rate_rads[YAW] = 0.00174532925f;
+        slow.tick(i % 100 ? nullptr : &rate);
+    }
+    near("slow rate is exact", slow.output.setpoint_rad[YAW], -2.05 + 0.0174532925, 2e-5);
+}
+
+// Yielding to a hand and returning, with the joint placed directly.
+void test_yield()
+{
+    Profile profile = bench_profile();
+    for (Axis_Profile &axis : profile.axis) {
+        axis.rate_max_rads = 1.0f;
+        axis.accel_max_radss = 20.0f;
+        // Held beyond 20 mrad for 50 ms, 50 mrad of leash, recovers after 20 ms.
+        axis.protection = UNUSED_PROTECTION;
+        axis.protection.stall_error_rad = 0.02f;
+        axis.protection.stall_travel_rad = 0.005f;
+        axis.protection.stall_us = 50000;
+        axis.protection.yield_error_rad = 0.05f;
+        axis.protection.recover_us = 20000;
+        axis.protection.degraded_demand = 0.4f;
+    }
+    // command: 0 none, 1 RATE zero repeated, 2 HOLD repeated, 3 a new RATE zero once held.
+    for (int script = 0; script < 4; script++) {
+        Rig rig(profile, bench_gains());
+        rig.activate();
+        float fastest = 0.0f;
+        const auto run = [&](int ticks, float angle_rad, bool follow) {
+            for (int i = 0; i < ticks; i++) {
+                rig.sample.angle_rad[YAW] = follow ? rig.output.setpoint_rad[YAW] : angle_rad;
+                const float before = rig.output.setpoint_rad[YAW];
+                Command command = rig.command(script == 2 ? Mode::HOLD : Mode::RATE);
+                const bool send = (script == 1 || script == 2) ? i % 50 == 0 : script == 3 && !follow && i == 700;
+                rig.tick(send ? &command : nullptr);
+                fastest = fmaxf(fastest, fabsf(rig.output.setpoint_rad[YAW] - before));
+            }
+        };
+        run(1, 0.0f, false);
+        run(800, 0.5f, false);
+        near("setpoint waits 50 mrad from the joint", rig.output.setpoint_rad[YAW], 0.45, 1e-4);
+        near("at rest while waiting", rig.output.setpoint_rads[YAW], 0.0, 0.0);
+        run(1500, 0.0f, true);
+        near(script == 3 ? "a new motion starts from here" : "returns to the held pose",
+             rig.output.setpoint_rad[YAW], script == 3 ? 0.45 : 0.0, 2e-3);
+        yes("never faster than 1 rad/s", fastest <= 0.001001f);
+        equal("no fault", rig.output.fault_bits, 0U);
+    }
+
+    // Beyond travel but inside the margin the setpoint stays inside travel.
+    Rig edge(profile, bench_gains());
+    edge.sample.angle_rad[PITCH] = 0.9f;
+    edge.activate();
+    edge.sample.angle_rad[PITCH] = 1.09f;
+    float highest = 0.0f;
+    for (int i = 0; i < 1000; i++) {
+        edge.tick();
+        highest = fmaxf(highest, edge.output.setpoint_rad[PITCH]);
+    }
+    near("yields up to the end of travel", highest, 1.0, 1e-6);
+
+    // Motion that expires while the joint is held still returns afterwards.
+    Rig expired(profile, bench_gains());
+    expired.activate();
+    Command rate = expired.command(Mode::RATE, 300000);
+    expired.tick(&rate);
+    expired.sample.angle_rad[YAW] = 0.3f;
+    for (int i = 0; i < 1500; i++) {
+        if (i >= 500) {
+            expired.sample.angle_rad[YAW] = expired.output.setpoint_rad[YAW];
+        }
+        expired.tick();
+    }
+    near("an expired rate keeps the pose to return to", expired.output.setpoint_rad[YAW], 0.0, 2e-3);
 }
 
 void test_mode_change()
@@ -630,6 +976,21 @@ void test_continuous_yaw()
     for (int i = 0; i < 300; i++) {
         rig.tick(i ? nullptr : &limited);
     }
+    // A joint just across the wrap is close, and the published setpoint stays wrapped.
+    Rig seam(profile, bench_gains());
+    seam.sample.angle_rad[YAW] = 3.14f;
+    seam.activate();
+    Command over = seam.command(Mode::ANGLE, 1000000);
+    over.angle_rad[YAW] = -3.10f;
+    float widest = 0.0f;
+    for (int i = 0; i < 300; i++) {
+        seam.tick(i ? nullptr : &over);
+        widest = fmaxf(widest, fabsf(seam.output.setpoint_rad[YAW]));
+    }
+    yes("setpoint stays within +/- pi", widest <= 3.1415928f);
+    near("arrives across the seam", seam.output.setpoint_rad[YAW], -3.10, 1e-5);
+    near("with the short error", seam.output.axis[YAW].torque_nm, 2 * PI_D - 6.24, 1e-4);
+
     near("limited axis clamps instead", rig.output.setpoint_rad[PITCH], 1.0, 1e-5);
 }
 
@@ -658,6 +1019,50 @@ void test_update()
     equal("diagnostics preserved", rig.output.fault_bits, fault_bit(Fault::NON_FINITE));
     rig.controller.leave_update();
     equal("failed entry returns to FAULT", rig.controller.state(), State::FAULT);
+    rig.tick();
+    equal("and names the fault as the reason", rig.output.stop_reason, Stop_Reason::FAULT);
+
+    Rig failing(bench_profile(), bench_gains());
+    failing.ready();
+    yes("update entered", failing.controller.enter_update());
+    failing.sample.drive_fault_axes = axis_bit(ROLL);
+    failing.tick();
+    equal("still updating", failing.output.state, State::UPDATE_PENDING);
+    equal("reason is still the update", failing.output.stop_reason, Stop_Reason::UPDATE);
+    equal("a failure during the update is recorded", failing.output.fault_bits, fault_bit(Fault::DRIVE));
+    failing.sample.drive_fault_axes = 0;
+    failing.controller.leave_update();
+    failing.tick();
+    equal("and needs a clear", failing.output.state, State::FAULT);
+
+    // The sensor clock may restart during an update or before a clear.
+    Rig clock(bench_profile(), bench_gains(), 1000000);
+    clock.ready();
+    clock.controller.enter_update();
+    clock.controller.leave_update();
+    clock.now_us += 1000;
+    clock.sample.time_us = clock.now_us - 2500;
+    clock.step();
+    equal("older sample time after an update", clock.output.state, State::READY);
+    clock.sample.angle_rad[YAW] = NAN;
+    clock.tick();
+    clock.sample.angle_rad[YAW] = 0.0f;
+    clock.controller.clear_fault();
+    clock.now_us += 1000;
+    clock.sample.time_us = clock.now_us - 2500;
+    clock.step();
+    equal("older sample time after a clear", clock.output.state, State::READY);
+
+    Gain_Set bad = bench_gains();
+    bad.schema++;
+    Controller rejected;
+    rejected.init(bench_profile(), bad);
+    Output output;
+    rejected.step(1000, Sample{}, nullptr, output);
+    no("no update without an accepted profile", rejected.enter_update());
+    no("no clear either", rejected.clear_fault());
+    rejected.step(2000, Sample{}, nullptr, output);
+    equal("stays in FAULT", output.state, State::FAULT);
 }
 
 // One scripted run with varied commands and a fault near the end.
@@ -715,24 +1120,45 @@ void test_replay_and_instances()
 
 struct Fake_Drive {
     bool enabled{};
-    bool broken{};
+    bool broken{};       // apply and fault fail
+    bool failing{};      // only the fault query fails
+    bool stuck{};        // inhibit reports a failure, although the drive is off
+    bool stale_start{};  // was enabled before any demand arrived
+    bool loaded{};
     unsigned applied{};
+    unsigned inhibits{};
     float torque_nm{};
+    uint64_t failed_us{};
 };
 
 Fake_Drive &drive(void *context) { return *static_cast<Fake_Drive *>(context); }
 
 const Actuator_Ops FAKE_OPS = {
     [](void *) { return Actuator_Limits{Drive_Kind::TORQUE, -0.5f, 0.5f}; },
-    [](void *context) { drive(context).enabled = false; return Status::OK; },
-    [](void *context) { drive(context).enabled = true; return Status::OK; },
+    [](void *context) {
+        Fake_Drive &self = drive(context);
+        self.enabled = self.loaded = false;
+        self.inhibits++;
+        return self.stuck ? Status::FAILED : Status::OK;
+    },
+    [](void *context) {
+        Fake_Drive &self = drive(context);
+        self.stale_start = self.stale_start || !self.loaded;
+        self.enabled = true;
+        return Status::OK;
+    },
     [](void *context, const Axis_Output &demand) {
         Fake_Drive &self = drive(context);
         self.applied++;
+        self.loaded = true;
         self.torque_nm = demand.torque_nm;
         return self.broken ? Status::FAILED : Status::OK;
     },
-    [](void *context, uint64_t &time_us) { time_us = 0; return drive(context).broken ? Status::FAILED : Status::OK; },
+    [](void *context, uint64_t &time_us) {
+        const Fake_Drive &self = drive(context);
+        time_us = self.failed_us;
+        return self.broken || self.failing ? Status::FAILED : Status::OK;
+    },
 };
 
 void test_actuator_group()
@@ -782,6 +1208,50 @@ void test_actuator_group()
     incomplete.inhibit = nullptr;
     no("incomplete table refused", group.init({{&drives[0], &incomplete}, {}, {}}));
     equal<int>("a refused group drives nothing", group.apply(output), ALL_AXES);
+
+    // Every drive that can be inhibited is, whatever its neighbours lack.
+    Fake_Drive mixed[AXIS_COUNT];
+    for (Fake_Drive &item : mixed) {
+        item.enabled = true;
+    }
+    incomplete = FAKE_OPS;
+    incomplete.fault = nullptr;
+    no("missing fault query refused", group.init({{&mixed[0], &incomplete}, {&mixed[1], &FAKE_OPS}, {&mixed[2], &FAKE_OPS}}));
+    no("all of them are off", mixed[0].enabled || mixed[1].enabled || mixed[2].enabled);
+    mixed[0].stuck = true;
+    mixed[1].enabled = mixed[2].enabled = true;
+    no("a failed inhibit refuses the group", group.init({{&mixed[0], &FAKE_OPS}, {&mixed[1], &FAKE_OPS}, {&mixed[2], &FAKE_OPS}}));
+    no("after trying the others", mixed[1].enabled || mixed[2].enabled);
+
+    Fake_Drive set[AXIS_COUNT];
+    yes("fresh group", group.init({{&set[0], &FAKE_OPS}, {&set[1], &FAKE_OPS}, {&set[2], &FAKE_OPS}}));
+    group.apply(output);
+    no("no drive starts before its demand", set[0].stale_start || set[1].stale_start || set[2].stale_start);
+    set[PITCH].failing = true;
+    set[PITCH].failed_us = 700;
+    set[YAW].failing = true;
+    set[YAW].failed_us = 500;
+    set[ROLL].failed_us = 100;  // healthy, so its time means nothing
+    equal<int>("a reported failure alone counts", group.apply(output), axis_bit(PITCH) | axis_bit(YAW));
+    no("and inhibits every drive", set[0].enabled || set[1].enabled || set[2].enabled);
+    equal<uint64_t>("earliest failure time", group.fault_time_us(), 500);
+    set[PITCH].failing = set[YAW].failing = false;
+    equal<int>("healthy again", group.apply(output), 0);
+    equal<uint64_t>("no failure, no time", group.fault_time_us(), 0);
+    yes("drives are enabled again after an inhibit", set[0].enabled && set[1].enabled && set[2].enabled);
+
+    for (Fake_Drive &item : set) {
+        item.stuck = true;
+        item.inhibits = 0;
+    }
+    equal<int>("every failed inhibit is reported", group.inhibit_all(), ALL_AXES);
+    yes("every drive was tried", set[0].inhibits == 1 && set[1].inhibits == 1 && set[2].inhibits == 1);
+    for (Fake_Drive &item : set) {
+        item.stuck = false;
+    }
+    Output low = output;
+    low.axis[ROLL].torque_nm = -0.6f;
+    equal<int>("demand below the drive limit", group.apply(low), axis_bit(ROLL));
 }
 
 // Protection in isolation. One joint is scripted, so each expected tick is countable.
@@ -1139,6 +1609,7 @@ const Case CASES[] = {
     {"CORE-UNITS", "rate_integration", test_rate_integration},
     {"CORE-ARM", "arming", test_arming},
     {"CORE-SAMPLE", "bad_samples", test_bad_samples},
+    {"CORE-DRIVE", "drive_faults", test_drive_faults},
     {"CORE-SAMPLE", "sample_boundaries", test_sample_boundaries},
     {"CORE-TIME", "time", test_time},
     {"CORE-FAULT", "fault_priority", test_fault_priority},
@@ -1146,9 +1617,11 @@ const Case CASES[] = {
     {"CORE-LEASE", "lease_expiry", test_lease_expiry},
     {"CORE-LEASE", "ownership", test_ownership},
     {"CORE-COMMAND", "bad_commands", test_bad_commands},
+    {"CORE-COMMAND", "command_boundaries", test_command_boundaries},
     {"CORE-PID", "saturation", test_saturation},
     {"CORE-PID", "reference_pid", test_reference_pid},
     {"CORE-TRAJECTORY", "trajectory_limits", test_trajectory_limits},
+    {"CORE-TRAJECTORY", "yield", test_yield},
     {"CORE-TRAJECTORY", "mode_change", test_mode_change},
     {"CORE-TRAJECTORY", "continuous_yaw", test_continuous_yaw},
     {"CORE-PROTECTION", "reversed_or_pushed", test_reversed_or_pushed},

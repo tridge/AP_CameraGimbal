@@ -32,24 +32,24 @@ void Axis_Monitor::configure(const Axis_Profile &axis)
 
 void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
 {
-    demand_ = 0.0f;
-    probing_ = false;
-    pushes_ = 0;
-    degraded_ = Degraded::NONE;
-    limit_test_us_ = 0;
-    held_us_ = 0;
-    sustained_us_ = 0;
+    Axis_Monitor fresh;
+    fresh.limits_ = limits_;
+    fresh.full_limit_ = full_limit_;
+    fresh.rate_max_rads_ = rate_max_rads_;
+    fresh.low_rad_ = low_rad_;
+    fresh.high_rad_ = high_rad_;
+    fresh.has_rate_ = has_rate_;
+    fresh.continuous_ = continuous_;
+    *this = fresh;
     checked_us_ = now_us;
-    opposed_direction_ = 0;
-    prove_direction_ = 0;
-    stall_from_rad_ = angle_rad;
-    previous_rad_ = angle_rad;
-    mismatch_rad_ = 0.0f;
     stall_since_us_ = now_us;
     tracking_since_us_ = now_us;
+    recover_since_us_ = now_us;
     hold_since_us_ = now_us;
     mismatch_since_us_ = sample_us;
     previous_us_ = sample_us;
+    stall_from_rad_ = angle_rad;
+    previous_rad_ = angle_rad;
     proven_ = limits_.startup_demand == 0.0f;
 }
 

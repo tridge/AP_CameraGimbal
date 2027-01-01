@@ -147,7 +147,6 @@ void test_outputs()
         // Data for an axis or input that does not exist must not matter.
         rig.sample.angle_rad[ROLL] = NAN;
         rig.sample.rate_rads[PITCH] = INFINITY;
-        rig.sample.drive_fault_axes = axis_bit(ROLL);
     }
     rig.sample.angle_rad[YAW] = 0.1f;
     rig.activate();
