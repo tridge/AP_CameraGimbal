@@ -17,9 +17,10 @@ public:
 
     void configure(const Axis_Profile &axis, const Axis_Gains &gains);
     void reset();
+    // demand_limit is in this drive's unit and never exceeds the profile limit.
     // Returns false without a usable demand if the inputs cannot be controlled.
     bool step(float setpoint_rad, float error_rad, float rate_rads, float dt_s,
-              Axis_Output &output, bool &saturated);
+              float demand_limit, Axis_Output &output, bool &saturated);
 
 private:
     axis_pid pid_{};

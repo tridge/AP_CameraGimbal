@@ -29,6 +29,16 @@ class Joint:
                 self.rate = 0.0  # inelastic stop
 
 
+# Invented voltage-driven motor: 0.02 N m at 5 V when still, no torque at 25 rad/s.
+MOTOR_NM_PER_V = 0.004
+MOTOR_NM_PER_RADS = 0.0008
+
+
+def motor_torque(voltage_v, rate_rads):
+    """Resistance and back EMF only. Inductance is ignored at this time scale."""
+    return MOTOR_NM_PER_V * voltage_v - MOTOR_NM_PER_RADS * rate_rads
+
+
 @dataclass
 class Sensors:
     """Turns true joint states into timestamped samples. The defaults are ideal."""
@@ -38,6 +48,9 @@ class Sensors:
     delay_ticks: int = 0
     jitter_us: int = 0      # random extra age
     dropout: float = 0.0    # chance that a tick repeats the previous sample
+    angle_sign: tuple = (1, 1, 1)  # -1 models an encoder that counts backwards
+    rate_sign: tuple = (1, 1, 1)
+    rate_filter_s: float = 0.0  # derive speed from the quantized angle with this low-pass
     frozen: bool = False    # no new samples at all
     rng: random.Random = field(init=False)
     history: deque = field(init=False)
@@ -58,8 +71,17 @@ class Sensors:
         angles = [angle + self.bias_rad for angle in angles]
         if self.quantum_rad:
             angles = [round(angle / self.quantum_rad) * self.quantum_rad for angle in angles]
+        angles = [angle * sign for angle, sign in zip(angles, self.angle_sign)]
+        rates = [rate * sign for rate, sign in zip(rates, self.rate_sign)]
         # Sample times never reverse: a late reading keeps the newer timestamp.
         if self.last:
             time_us = max(time_us, self.last[0])
+        if self.rate_filter_s:
+            rates = [0.0] * 3
+            if self.last:
+                elapsed = (time_us - self.last[0]) * 1e-6
+                blend = elapsed / (elapsed + self.rate_filter_s)
+                rates = [old + blend * ((new - before) / elapsed - old) if elapsed else old
+                         for old, new, before in zip(self.last[2], angles, self.last[1])]
         self.last = (time_us, angles, rates)
         return self.last

@@ -5,12 +5,42 @@
 
 namespace Gimbal {
 
-enum class Algorithm_Id : uint8_t { NONE, PID_MIN, SERVO_MIN };
+enum class Algorithm_Id : uint8_t { NONE, PID_MIN, SERVO_MIN, PID_VOLTAGE };
 enum class Numeric_Format : uint8_t { NONE, FLOAT32 };
 
 // Joint measurements supplied by a profile or required by an algorithm.
 constexpr uint8_t INPUT_ANGLE = 1U << 0;
 constexpr uint8_t INPUT_RATE = 1U << 1;
+
+// Detection of a drive that does not do what it is told. Fractions are of the drive's
+// full demand limit, or of the start-up limit while that applies. Torque and voltage
+// drives must set every field above the start-up group. A position servo may set the
+// stall and tracking groups and must leave the others zero.
+struct Axis_Protection {
+    // Joint travels this far against at least this demand without losing this fraction
+    // of its speed. Braking loses speed, so it does not count. Full demand must be able to
+    // shed that fraction within the travel, or a fast but healthy stop trips. With drive
+    // acceleration a and slowing s that holds up to v = sqrt(2 a travel / (1 - (1 - s)^2)).
+    float opposed_demand;
+    float opposed_travel_rad;
+    float opposed_slowing;
+    // Error above stall_error_rad while the joint stays within stall_travel_rad.
+    float stall_error_rad;
+    float stall_travel_rad;
+    uint32_t stall_us;
+    float tracking_error_rad;
+    uint32_t tracking_us;
+    // Integrated speed and angle change disagree by this much within one window.
+    float mismatch_rad;
+    uint32_t mismatch_us;
+    // Optional start-up check, off when startup_demand is zero. After arming, demand is
+    // limited to this fraction until the joint follows a demand for startup_travel_rad or
+    // stays within startup_hold_rad of its setpoint for startup_hold_us.
+    float startup_demand;
+    float startup_travel_rad;
+    float startup_hold_rad;
+    uint32_t startup_hold_us;
+};
 
 struct Axis_Profile {
     bool present;      // present axes are all required; absent axes must be zeroed
@@ -25,6 +55,8 @@ struct Axis_Profile {
     float accel_max_radss;     // commanded trajectory limit
     float overspeed_rads;      // measured speed that faults, where speed is supplied
     float torque_max_nm;       // torque drives only
+    float voltage_max_v;       // voltage drives only
+    Axis_Protection protection;
 };
 
 struct Profile {
@@ -82,10 +114,14 @@ enum class Config_Error : uint8_t {
     AXIS_LIMITS,
     GAIN_IDENTITY,    // tuned for another algorithm, version, schema, format or period
     GAIN_VALUE,
+    PROTECTION,       // missing or contradictory Axis_Protection
 };
 
 Config_Error validate_config(const Profile &profile, const Gain_Set &gains,
                              const Algorithm_Descriptor &algorithm);
+// Full demand in the drive's own unit. Zero for drives without an effort limit.
+float demand_limit(const Axis_Profile &axis);
+
 const char *config_error_name(Config_Error error);
 
 }  // namespace Gimbal

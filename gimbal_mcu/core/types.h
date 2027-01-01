@@ -31,7 +31,7 @@ enum class Mode : uint8_t {
 // Joint coordinates only. Earth frame needs aircraft attitude, see Controller::step.
 enum class Frame : uint8_t { JOINT, EARTH };
 
-enum class Drive_Kind : uint8_t { NONE, TORQUE, ANGULAR_RATE, POSITION };
+enum class Drive_Kind : uint8_t { NONE, TORQUE, ANGULAR_RATE, POSITION, VOLTAGE };
 
 // Bits latched in Output::fault_bits. The lowest set bit has the highest priority.
 enum class Fault : uint8_t {
@@ -48,6 +48,11 @@ enum class Fault : uint8_t {
     OVERSPEED,
     DRIVE,            // actuator driver reported a failure
     CONTROL,          // control algorithm rejected its inputs
+    OPPOSED,          // joint runs away from the demand, e.g. a reversed motor
+    STALLED,          // joint does not move although its error persists
+    TRACKING,         // error stays large
+    SENSOR_MISMATCH,  // measured speed contradicts the change in measured angle
+    LAST = SENSOR_MISMATCH,
     NONE = 255,
 };
 
@@ -107,6 +112,7 @@ struct Axis_Output {
     float torque_nm;
     float rate_rads;
     float position_rad;
+    float voltage_v;  // signed, e.g. the q axis of a voltage-mode motor drive
 };
 
 struct Output {
@@ -123,6 +129,7 @@ struct Output {
     uint8_t saturated_axes;
     float setpoint_rad[AXIS_COUNT];
     float setpoint_rads[AXIS_COUNT];
+    uint8_t unproven_axes;  // still limited by the start-up check
 };
 
 // Counters stop at their maximum instead of wrapping.

@@ -15,6 +15,9 @@ const char *Test::test_case = "";
 namespace {
 
 constexpr float HUGE_LIMIT = 1.0e6f;
+// Valid but out of reach, for tests that hold a joint still or move it at will.
+constexpr Axis_Protection UNUSED_PROTECTION = {1.0f, 100.0f, 1.0f, 100.0f, 100.0f, 100000000, 200.0f,
+                                               100000000, 100.0f, 100000000, 0.0f, 0.0f, 0.0f, 0};
 constexpr double PI_D = 3.14159265358979323846;
 
 // Limits chosen so each test sees only the limit it sets.
@@ -31,7 +34,7 @@ Profile bench_profile()
     profile.lease_us = 2000000;
     for (Axis_Profile &axis : profile.axis) {
         axis = {true, false, Drive_Kind::TORQUE, INPUT_ANGLE | INPUT_RATE, -1.0f, 1.0f, 0.0f,
-                0.1f, 10.0f, HUGE_LIMIT, 100.0f, 0.5f};
+                0.1f, 10.0f, HUGE_LIMIT, 100.0f, 0.5f, 0.0f, UNUSED_PROTECTION};
     }
     return profile;
 }
@@ -743,7 +746,7 @@ void test_actuator_group()
     Output output{};
     output.enabled_axes = ALL_AXES;
     for (Axis_Output &axis : output.axis) {
-        axis = {Drive_Kind::TORQUE, 0.25f, 0.0f, 0.0f};
+        axis = {Drive_Kind::TORQUE, 0.25f, 0.0f, 0.0f, 0.0f};
     }
     equal<int>("healthy apply", group.apply(output), 0);
     yes("all enabled", drives[0].enabled && drives[1].enabled && drives[2].enabled);
@@ -764,6 +767,8 @@ void test_actuator_group()
     Output wrong = output;
     wrong.axis[PITCH].kind = Drive_Kind::POSITION;
     equal<int>("torque never reinterpreted", group.apply(wrong), axis_bit(PITCH));
+    wrong.axis[PITCH].kind = Drive_Kind::VOLTAGE;
+    equal<int>("torque never used as voltage", group.apply(wrong), axis_bit(PITCH));
     wrong = output;
     wrong.axis[YAW].torque_nm = 0.6f;
     equal<int>("demand beyond the drive limit", group.apply(wrong), axis_bit(YAW));
@@ -775,6 +780,198 @@ void test_actuator_group()
     incomplete.inhibit = nullptr;
     no("incomplete table refused", group.init({{&drives[0], &incomplete}, {}, {}}));
     equal<int>("a refused group drives nothing", group.apply(output), ALL_AXES);
+}
+
+// Protection in isolation. One joint is scripted, so each expected tick is countable.
+Profile guarded_profile()
+{
+    Profile profile = bench_profile();
+    for (Axis_Profile &axis : profile.axis) {
+        // 10% demand, 50 mrad of travel, half the speed; stall 20 mrad within 5 mrad for 50 ms;
+        // tracking 400 mrad for 100 ms; 30 mrad of speed error within 50 ms.
+        axis.protection = {0.1f, 0.05f, 0.5f, 0.02f, 0.005f, 50000, 0.4f, 100000, 0.03f, 50000, 0.0f, 0.0f, 0.0f, 0};
+    }
+    return profile;
+}
+
+// Move one joint at a fixed speed until something trips. Returns the tick, or 0.
+int ticks_to_fault(Rig &rig, uint8_t axis, float rate_rads, int limit)
+{
+    for (int i = 1; i <= limit; i++) {
+        rig.sample.rate_rads[axis] = rate_rads;
+        rig.sample.angle_rad[axis] += rate_rads * 0.001f;
+        rig.tick();
+        if (rig.output.state == State::FAULT) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+void test_opposed_motion()
+{
+    for (uint8_t axis = 0; axis < AXIS_COUNT; axis++) {
+        for (const float sign : {1.0f, -1.0f}) {
+            Rig rig(guarded_profile(), bench_gains());
+            rig.activate();
+            // kp 1 and limit 0.5: 10% demand needs 50 mrad. At 1 rad/s that is tick 50, and
+            // 50 mrad more is tick 100. Allow two ticks for the demand to take effect.
+            near("trip tick", ticks_to_fault(rig, axis, sign, 300), 101, 2);
+            equal("cause", rig.output.fault_bits, fault_bit(Fault::OPPOSED));
+            yes("all axes inhibited", inhibited(rig.output));
+            rig.sample.rate_rads[axis] = 0.0f;
+            rig.controller.clear_fault();
+            rig.tick();
+            rig.controller.arm(Source::CAMERA);
+            rig.tick();
+            equal<int>("a new arm starts clean", rig.output.enabled_axes, ALL_AXES);
+        }
+    }
+    // Braking: the same travel against the demand, but losing speed, is healthy.
+    Rig braking(guarded_profile(), bench_gains());
+    braking.activate();
+    float rate = 4.0f;
+    for (int i = 0; i < 200; i++) {
+        rate *= 0.97f;  // travels 4/0.03 = 133 mrad in all, halving every 23 ticks
+        braking.sample.rate_rads[YAW] = rate;
+        braking.sample.angle_rad[YAW] += rate * 0.001f;
+        braking.tick();
+    }
+    equal("braking is not opposed motion", braking.output.fault_bits & fault_bit(Fault::OPPOSED), 0U);
+}
+
+void test_stall_and_tracking()
+{
+    Rig rig(guarded_profile(), bench_gains());
+    rig.activate();
+    Command command = rig.command(Mode::ANGLE, 1000000);
+    command.angle_rad[PITCH] = 0.021f;  // just above the stall error, reached within 3 ticks
+    rig.tick(&command);
+    int ticks = 0;
+    while (rig.output.state == State::ACTIVE && ticks < 300) {
+        rig.tick();
+        ticks++;
+    }
+    near("stall tick", ticks, 52, 2);
+    equal("stall cause", rig.output.fault_bits, fault_bit(Fault::STALLED));
+    yes("stall inhibits all", inhibited(rig.output));
+
+    Rig small(guarded_profile(), bench_gains());
+    small.activate();
+    command = small.command(Mode::ANGLE, 1000000);
+    command.angle_rad[PITCH] = 0.019f;
+    for (int i = 0; i < 500; i++) {
+        small.tick(i ? nullptr : &command);
+    }
+    equal("error below the stall limit is allowed", small.output.fault_bits, 0U);
+
+    // The joint creeps, so it is not stalled, but it stays 0.5 rad behind.
+    Rig behind(guarded_profile(), bench_gains());
+    behind.activate();
+    command = behind.command(Mode::ANGLE, 1000000);
+    command.angle_rad[YAW] = 0.9f;  // 10 rad/s, so the error passes 0.4 rad on tick 42
+    behind.tick(&command);
+    near("tracking tick", 1 + ticks_to_fault(behind, YAW, 0.15f, 400), 142, 3);
+    equal("tracking cause", behind.output.fault_bits, fault_bit(Fault::TRACKING));
+}
+
+void test_sensor_mismatch()
+{
+    Rig rig(guarded_profile(), bench_gains());
+    rig.activate();
+    int tick = 0;
+    for (int i = 1; i <= 200 && !tick; i++) {
+        rig.sample.rate_rads[ROLL] = -0.5f;  // angle grows 0.5 rad/s, speed says the opposite
+        rig.sample.angle_rad[ROLL] += 0.0005f;
+        rig.tick();
+        tick = rig.output.state == State::FAULT ? i : 0;
+    }
+    near("1 rad/s of disagreement passes 30 mrad", tick, 31, 2);
+    equal("mismatch cause", rig.output.fault_bits, fault_bit(Fault::SENSOR_MISMATCH));
+
+    Rig agree(guarded_profile(), bench_gains());
+    agree.activate();
+    Command command = agree.command(Mode::RATE, 1000000);
+    command.rate_rads[ROLL] = 0.5f;
+    agree.tick(&command);
+    equal("agreeing sensors pass", ticks_to_fault(agree, ROLL, 0.5f, 900), 0);
+}
+
+void test_startup()
+{
+    Profile profile = guarded_profile();
+    for (Axis_Profile &axis : profile.axis) {
+        axis.protection.startup_demand = 0.2f;
+        axis.protection.startup_travel_rad = 0.01f;
+        axis.protection.startup_hold_rad = 0.005f;
+        axis.protection.startup_hold_us = 20000;
+    }
+    Rig rig(profile, bench_gains(10.0f));
+    rig.activate();
+    equal<int>("unproven after arming", rig.output.unproven_axes, ALL_AXES);
+    Command command = rig.command(Mode::ANGLE, 1000000);
+    command.angle_rad[PITCH] = 0.5f;
+    for (int i = 0; i < 5; i++) {
+        rig.tick(i ? nullptr : &command);
+    }
+    near("demand limited to 20%", rig.output.axis[PITCH].torque_nm, 0.1, 1e-7);
+    for (int i = 0; i < 12; i++) {  // 12 mrad along the demand
+        rig.sample.rate_rads[PITCH] = 1.0f;
+        rig.sample.angle_rad[PITCH] += 0.001f;
+        rig.tick();
+    }
+    equal<int>("right motion proves pitch only", rig.output.unproven_axes, axis_bit(ROLL) | axis_bit(YAW));
+    near("full demand returns", rig.output.axis[PITCH].torque_nm, 0.5, 0);
+
+    Rig held(profile, bench_gains(10.0f));
+    held.activate();
+    for (int i = 0; i < 19; i++) {
+        held.tick();
+    }
+    equal<int>("not proven before the hold time", held.output.unproven_axes, ALL_AXES);
+    held.tick();
+    held.tick();
+    equal<int>("holding proves every axis", held.output.unproven_axes, 0);
+    held.controller.disarm();
+    held.tick();
+    held.controller.arm(Source::CAMERA);
+    held.tick();
+    equal<int>("each arm is checked again", held.output.unproven_axes, ALL_AXES);
+
+    Rig wrong(profile, bench_gains(10.0f));
+    wrong.activate();
+    int tick = ticks_to_fault(wrong, YAW, -1.0f, 200);
+    yes("wrong motion never proves the axis", tick > 0 && (wrong.output.fault_bits & fault_bit(Fault::OPPOSED)) != 0);
+}
+
+// A joint with 100 rad/s2 of authority cannot follow a 1000 rad/s2 trajectory. It saturates
+// both ways and must still not trip.
+void test_saturated_steps()
+{
+    for (const float inertia_scale : {0.9f, 1.0f, 1.25f}) {
+        Profile profile = bench_profile();
+        for (Axis_Profile &axis : profile.axis) {
+            axis.accel_max_radss = 1000.0f;
+            axis.rate_max_rads = 2.0f;
+            axis.torque_max_nm = 0.02f;
+            axis.protection = {0.25f, 0.052f, 0.5f, 0.026f, 0.0087f, 500000, 0.26f, 200000, 0.052f, 100000,
+                               0.0f, 0.0f, 0.0f, 0};
+        }
+        Rig rig(profile, bench_gains(3.2f, 0.005f, 0.04f));
+        rig.activate();
+        const float inertia = 0.0002f * inertia_scale;
+        for (int i = 0; i < 4000; i++) {
+            Command command = rig.command(Mode::ANGLE, 1000000);
+            command.angle_rad[PITCH] = (i / 1000) % 2 ? -0.9f : 0.9f;
+            rig.tick(i % 1000 ? nullptr : &command);
+            float &rate = rig.sample.rate_rads[PITCH];
+            rate += (rig.output.axis[PITCH].torque_nm - 0.0004f * rate) / inertia * 0.001f;
+            rig.sample.angle_rad[PITCH] += rate * 0.001f;
+        }
+        equal("no trip", rig.output.fault_bits, 0U);
+        yes("every step saturated", rig.controller.counters().saturated_ticks >= 4);
+        near("the last step settled", rig.sample.angle_rad[PITCH], -0.9, 0.01);
+    }
 }
 
 const Case CASES[] = {
@@ -794,6 +991,11 @@ const Case CASES[] = {
     {"CORE-TRAJECTORY", "trajectory_limits", test_trajectory_limits},
     {"CORE-TRAJECTORY", "mode_change", test_mode_change},
     {"CORE-TRAJECTORY", "continuous_yaw", test_continuous_yaw},
+    {"CORE-PROTECTION", "opposed_motion", test_opposed_motion},
+    {"CORE-PROTECTION", "stall_and_tracking", test_stall_and_tracking},
+    {"CORE-PROTECTION", "sensor_mismatch", test_sensor_mismatch},
+    {"CORE-PROTECTION", "startup", test_startup},
+    {"CORE-PROTECTION", "saturated_steps", test_saturated_steps},
     {"CORE-UPDATE", "update", test_update},
     {"CORE-REPLAY", "replay_and_instances", test_replay_and_instances},
     {"CORE-DRIVE", "actuator_group", test_actuator_group},

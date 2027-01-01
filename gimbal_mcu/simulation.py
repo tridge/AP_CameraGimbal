@@ -9,7 +9,7 @@ from sitl.gimbal_sim import Gimbal
 from sitl.target_properties import transform
 from .sim import controller
 from .sim.controller import AXES
-from .sim.plant import Joint, Sensors
+from .sim.plant import Joint, Sensors, motor_torque
 from .sim.trace import Recorder
 
 DT = 0.001
@@ -91,13 +91,17 @@ class MechanicalA8(Gimbal):
     RATE_LIFETIME_US = 600_000
     ANGLE_LIFETIME_US = 5_000_000
 
-    def __init__(self, mounting_direction, gains, sensors=None, substeps=1, auto_arm=True, polarity=(1, 1, 1)):
+    def __init__(self, mounting_direction, gains, sensors=None, substeps=1, auto_arm=True, polarity=(1, 1, 1),
+                 drive_map=(0, 1, 2), load=1.0, start=None):
         super().__init__(mounting_direction, "a8")
         self.roll_rate = 0.0
         self.now_us = 0
         self.substeps = substeps
         self.sensors = sensors or Sensors()
         self.polarity = polarity  # -1 models a motor wired backwards
+        self.drive_map = drive_map  # which axis output reaches each joint
+        for name, angle in (start or {}).items():
+            setattr(self, name, angle)  # degrees
         ordered = [gains[name] for name in AXES]
         self.controller = controller.Controller(ordered)
         self.recorder = Recorder(ordered, self.sensors.seed)
@@ -106,7 +110,7 @@ class MechanicalA8(Gimbal):
         self.axes = {}
         for index, name in enumerate(AXES):
             low, high, _, _ = controller.limits(index)
-            self.axes[name] = Joint(INERTIA[name], radians(getattr(self, name)), low=low, high=high)
+            self.axes[name] = Joint(INERTIA[name] * load, radians(getattr(self, name)), low=low, high=high)
         self._motion = None
         self._alive = False
         self._events = []
@@ -185,8 +189,14 @@ class MechanicalA8(Gimbal):
             self.recorder.add(self.now_us, self._events, sample, command, disturbance, self.output, dict(self.expected))
             self._events = []
             for index, joint in enumerate(joints):
-                enabled = self.output.enabled_axes >> index & 1
-                torque = self.output.axis[index].torque_nm * self.polarity[index] if enabled else 0.0
+                source = self.drive_map[index]
+                torque = 0.0
+                if self.output.enabled_axes >> source & 1:
+                    demand = self.output.axis[source]
+                    if demand.kind == controller.VOLTAGE:
+                        torque = motor_torque(demand.voltage_v * self.polarity[index], joint.rate)
+                    else:
+                        torque = demand.torque_nm * self.polarity[index]
                 joint.step(torque + disturbance[index], self.TICK_US * 1e-6, self.substeps)
             # Report what the sensors saw, never the plant's true state.
             for index, name in enumerate(AXES):
