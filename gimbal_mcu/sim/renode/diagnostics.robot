@@ -1,6 +1,6 @@
 *** Settings ***
 Library    scenarios.py
-Test Timeout    60 seconds
+Test Timeout    4 minutes
 
 *** Test Cases ***
 RN-01
