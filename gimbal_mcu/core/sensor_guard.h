@@ -60,6 +60,8 @@ public:
     // A hard knock can exceed 500 deg/s. The gyro loops must stop, but that is no fault yet.
     bool gyro_railed() const { return gyro_saturated_ >= ticks_from_ms(GYRO_RAIL_MS); }
 
+    bool gyro_on_rail() const { return gyro_saturated_ != 0 && !gyro_railed(); }
+
     struct Motion {
         float camera_rad[AXIS_COUNT];   // unwrapped camera attitude per axis
         float joint_rads[AXIS_COUNT];   // joint rates implied by the gyro
@@ -71,6 +73,7 @@ public:
         bool yaw_held;     // yaw joint is held to a position, so a still count proves nothing
         uint8_t held_axes; // an outside force is known to hold the joint still
         bool following;    // yaw reference may turn with the vehicle
+        float yaw_target_rad;
         bool roll_guarded;
         bool aided;
         Vector3 aid_gravity;
@@ -84,6 +87,7 @@ private:
     struct Frozen {
         uint16_t count, still_ms, driven_ms;
         float camera_rad, last_camera_rad, driven_rad;
+        float yaw_target_rad;
     };
 
     uint16_t ticks_per_ms_{4};

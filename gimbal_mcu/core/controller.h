@@ -82,6 +82,7 @@ private:
     State state_{State::BOOT};
     Fault primary_fault_{Fault::NONE};
     Stop_Reason stop_reason_{Stop_Reason::NONE};
+    uint8_t inside_axes_{};  // have been within their travel since arming
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};
     const Pointing_Demand *pointing_{};  // only during step()
