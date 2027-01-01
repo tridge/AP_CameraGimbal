@@ -69,7 +69,7 @@ MUTATIONS = (
     ("follow excuses a stuck count in a move", "sensor_guard.cpp", "fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f", "true", None, "regressions stuck-encoder"),
     ("stop lost behind another command", "pointing.cpp", "if (command.mode == Mode::HOLD && command.source", "if (false && command.source", None, "regressions stop-queue"),
     ("refused takeover renews the lease", "controller.cpp", "pointing_->frame_result && command.source == lease_source_", "pointing_->frame_result", None, "defects lease"),
-    ("small opposed demand ignored before proof", "monitor.cpp", "proven_ ? limits_.opposed_demand : STARTUP_OPPOSED_DEMAND", "limits_.opposed_demand", None, "reversed"),
+    ("small opposed demand ignored before proof", "monitor.cpp", "load < STARTUP_OPPOSED_DEMAND || (small && proven_)", "small", None, "reversed"),
     ("refused clear disturbs flight", "pointing.cpp", "    if (!controller_.clear_fault()) {", "    stabiliser_.clear_faults();\n    if (!controller_.clear_fault()) {", None, "defects clear"),
     ("heading lost in a knock", "stabiliser.cpp", "returning_ = !config_.stock_heading;", "returning_ = false;", None, "regressions knock-heading"),
     ("heading counts turns", "stabiliser.cpp", "goal_heading_ = wrap_turns(goal.yaw_rad)", "goal_heading_ = goal.yaw_rad + 20.0f", None, "defects turns"),
