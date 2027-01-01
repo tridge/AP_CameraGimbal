@@ -1,5 +1,7 @@
 // Review findings for the links. Each case states the wanted behaviour and FAILS while the
 // defect is present. Run: gimbal_mcu/tests/run_review_links.sh [case]
+#include <initializer_list>
+
 #include <stdlib.h>
 
 #include "../../camera_app/include/camera_app/gimbal_mcu_link.h"
@@ -44,7 +46,7 @@ struct Mcu {
         out.firmware_version = 0x00010203;
         return out;
     }
-    explicit Mcu(const Stored_Settings *stored = nullptr) : link(config(), &settings)
+    explicit Mcu(const Stored_Settings *stored = nullptr, const Config &chosen = config()) : link(chosen, &settings)
     {
         settings.begin(stored);
         sample.valid_axes = Gimbal::ALL_AXES;
@@ -57,6 +59,7 @@ struct Mcu {
         move_joints(Motor::WORKING, output, sample);
         Motion_Command request;
         Gimbal::Command command{};
+        if (link.take_disarm()) controller.disarm();
         const bool any = link.take_command(now_us, request);
         if (any) command = controller_command(request);
         controller.step(now_us, sample, any ? &command : nullptr, output);
@@ -110,6 +113,23 @@ struct Mcu {
         strncpy(reinterpret_cast<char *>(p) + 4, name, 16);
         put_float(p + 20, value);
         a8(0x09, APCAM_GMCU_PARAM_WRITE, p, sizeof(p));
+    }
+    // Last private frame with this command.
+    bool camera_reply(uint8_t command, uint8_t *out, size_t &size)
+    {
+        static uint8_t all[16384];
+        size_t n = 0;
+        bool found = false;
+        for (int i = 0; i < 60; i++) { tick(); n += link.pull_camera(all + n, sizeof(all) - n, now_us); }
+        for (size_t at = 0; at < n; at++) {
+            const Scan s = scan_a8(all + at, n - at);
+            if (s.result == Scan::Result::COMPLETE && all[at + 10] == command) {
+                size = s.size - A8_OVERHEAD;
+                memcpy(out, all + at + 11, size < 64 ? size : 64);
+                found = true;
+            }
+        }
+        return found;
     }
     bool write_reply(uint8_t *out)
     {
@@ -191,22 +211,38 @@ static void ardupilot_version()
 {
     Mcu m;
     uint8_t v[64]; size_t n = 0;
+    CHECK(Config{}.siyi_hardware_id && !memcmp(Config{}.siyi_hardware_id, "73", 2));  // ArduPilot's "A8"
+    // Nobody knows the camera's version yet, and no number may be made up. ArduPilot asks again.
     m.sdk(0x01, nullptr, 0);
-    const bool got = m.reply(0x01, v, n);
-    CHECK(got && (n == 8 || n == 12));
-    CHECK(got && (v[0] || v[1] || v[2]));
+    CHECK(m.reply(0x01, v, n) && n == 8 && !v[0] && !v[1] && !v[2] && v[4] == 3 && v[5] == 2 && v[6] == 1);
+    // The camera was asked. Its answer, as the real backend gives it in test_linux_pair.cpp.
+    const uint8_t version[8] = {7, 4, 1};
+    uint8_t packet[32];
+    const size_t size = build_siyi(packet, sizeof(packet), 2, 1, 0x01, version, sizeof(version));
+    m.a8(0x0A, 0x35, packet, size);
+    CHECK(!m.reply(0x01, v, n));  // the camera's half is not an answer
+    m.sdk(0x01, nullptr, 0, 1, 2);
+    CHECK(m.reply(0x01, v, n) && n == 8 && v[0] == 7 && v[1] == 4 && v[2] == 1 && v[4] == 3);
 }
 
 // AP_Mount_Siyi::set_motion_mode: the answer must become the requested mode, or ArduPilot
-// repeats 0C and 0A for each 50 Hz target.
+// repeats 0C and 0A for each 50 Hz target. Joint control does not level the camera, so it
+// must go on saying FPV.
 static void ardupilot_mode()
 {
-    Mcu m;
-    const uint8_t follow = 4;
-    m.sdk(0x0C, &follow, 1);
-    uint8_t v[64]; size_t n = 0;
-    CHECK(m.reply(0x19, v, n) && n == 1);
-    CHECK(n == 1 && v[0] == 1);
+    Config config = Mcu::config();
+    for (const bool stabilised : {true, false}) {
+        config.stabilised = stabilised;
+        Mcu m(nullptr, config);
+        for (const uint8_t function : {4, 3, 4}) {
+            m.sdk(0x0C, &function, 1);
+            uint8_t v[64]; size_t n = 0;
+            const uint8_t mode = stabilised ? function - 3 : 2;
+            CHECK(m.camera_reply(0x15, v, n) && n == 1 && v[0] == mode);  // the camera answers 0A
+            m.sdk(0x0C, &function, 1);
+            CHECK(m.reply(0x19, v, n) && n == 1 && v[0] == mode);
+        }
+    }
 }
 
 // The loop of AP_Mount_Siyi::send_target_angles through the real decoder and motor model.
@@ -311,9 +347,16 @@ static void sdk_inside_unknown_mavlink()
     uint8_t f[64] = {0xFD, 20, 0, 0, 1, 1, 1, 0x39, 0x30, 0};  // message 12345
     const uint8_t centre = 1;
     build_siyi(f + 10, 40, 1, 9, 0x08, &centre, 1);
+    const uint8_t extra = 0x5A;  // the message's own checksum byte, which the gimbal cannot know
+    put_u16(f + 30, crc16_mavlink(&extra, 1, crc16_mavlink(f + 1, 29)));
     for (int i = 0; i < 32; i++) m.link.receive_external(f[i], m.now_us);
     m.run(100);
     CHECK(m.accepted == 0);
+    // The same bytes without a valid checksum are noise, and the packet in them is real.
+    f[30] ^= 1;
+    for (int i = 0; i < 32; i++) m.link.receive_external(f[i], m.now_us);
+    m.run(100);
+    CHECK(m.accepted == 1);
 }
 
 // Roll is the middle joint (yaw, roll, pitch: AP_Mount_Siyi uses from_vector312).
@@ -380,6 +423,8 @@ static void write_number_reuse()
     m.write(1, "pitch_rate_max", 30);
     CHECK(m.write_reply(r) && memcmp(r + 4, "pitch_rate_max", 15) == 0);
     CHECK(m.store.saves == 2);
+    m.write(1, "yaw_rate_max", 30);  // only the name differs
+    CHECK(m.write_reply(r) && memcmp(r + 4, "yaw_rate_max", 13) == 0 && m.store.saves == 3);
 }
 
 // The same through the real Linux queue: a restarted camera app has lost its history, and a
@@ -428,8 +473,12 @@ static void write_retry_refused()
     m.arm(Gimbal::Source::CAMERA);
     m.write(7, "yaw_rate_max", 20);
     CHECK(m.write_reply(r) && r[20] == APCAM_GMCU_BUSY);
+    m.write(8, "roll_rate_max", 60);  // the value in use, so only the refusal could be repeated
+    CHECK(m.write_reply(r) && r[20] == APCAM_GMCU_BUSY);
     m.controller.disarm();
     m.run(5);
+    m.write(8, "roll_rate_max", 60);
+    CHECK(m.write_reply(r) && r[20] == APCAM_GMCU_STORED);
     m.write(7, "yaw_rate_max", 20);
     CHECK(m.write_reply(r) && r[20] == APCAM_GMCU_STORED);
 }
@@ -480,6 +529,178 @@ static void stop_from_other_source()
     CHECK(m.held == 0);
 }
 
+// Who may take control from whom, Link::submit().
+static void takeover_rules()
+{
+    Mcu m;
+    m.arm(Gimbal::Source::CAMERA);
+    const uint8_t right[2] = {50, 0}, stop[2] = {0, 0};
+    m.a8(0x08, 0x06, right, 2);
+    m.tick();
+    CHECK(m.accepted == 1 && m.output.lease_source == Gimbal::Source::CAMERA);
+    // The vehicle takes over at once, in the middle of the camera's motion.
+    m.rate(-50, 0);
+    m.tick();
+    CHECK(m.accepted == 2 && m.output.lease_source == Gimbal::Source::VEHICLE);
+    // The camera and web cannot take it back, whatever they send, for as long as the
+    // vehicle keeps asking. Zero rates, as from a centred stick, count as asking.
+    for (int i = 0; i < 400; i++) {
+        m.rate(i < 200 ? -50 : 0, 0);
+        m.run(10);
+        m.a8(0x08, 0x06, i % 2 ? right : stop, 2);
+        const uint8_t centre = 1;
+        m.a8(0x08, 0x07, &centre, 1);
+        m.run(40);
+        CHECK(m.output.lease_source == Gimbal::Source::VEHICLE);
+        if (i < 200) CHECK(m.output.setpoint_rads[2] <= 0);
+    }
+    CHECK(m.accepted == 402 && m.held == 400);
+    // 5 s after its last request, and not before, although it still polls.
+    for (int i = 0; i < 99; i++) { m.sdk(0x0D, nullptr, 0); m.run(49); }
+    m.a8(0x08, 0x06, right, 2);
+    m.tick();
+    CHECK(m.output.lease_source == Gimbal::Source::VEHICLE);
+    m.sdk(0x0D, nullptr, 0);
+    m.run(200);
+    m.a8(0x08, 0x06, right, 2);
+    m.tick();
+    CHECK(m.output.lease_source == Gimbal::Source::CAMERA && m.output.state == Gimbal::State::ACTIVE);
+    m.rate(50, 0);
+    m.tick();
+    CHECK(m.output.lease_source == Gimbal::Source::VEHICLE);
+    // A diagnostic session gives way to the vehicle only.
+    Mcu d;
+    d.arm(Gimbal::Source::DIAGNOSTIC);
+    d.a8(0x08, 0x06, right, 2);
+    d.tick();
+    CHECK(d.accepted == 0 && d.output.lease_source == Gimbal::Source::DIAGNOSTIC);
+    d.rate(50, 0);
+    d.tick();
+    CHECK(d.accepted == 1 && d.output.lease_source == Gimbal::Source::VEHICLE);
+}
+
+// The camera program stops by itself when it starts, after a web pulse and when tracking
+// ends. In flight that must not end a move of the vehicle. Its deliberate stop is 6B/63.
+static void camera_stop_in_flight()
+{
+    Mcu m;
+    m.arm(Gimbal::Source::VEHICLE);
+    const uint8_t angle[4] = {0x2C, 0x01, 0, 0}, stop[2] = {0, 0};  // one request for yaw 30
+    m.sdk(0x0E, angle, 4);
+    m.run(50);
+    m.a8(0x08, 0x06, stop, 2);
+    m.run(2000);
+    CHECK(fabs(fabs(m.sample.angle_rad[2]) * 180 / M_PI - 30) < 1);
+    CHECK(m.held == 1);
+    // The camera's own motion it can always stop.
+    Mcu c;
+    c.arm(Gimbal::Source::CAMERA);
+    const uint8_t right[2] = {80, 0};
+    c.a8(0x08, 0x06, right, 2);
+    c.run(100);
+    CHECK(fabsf(c.output.setpoint_rads[2]) > 0.1f);
+    c.a8(0x08, 0x06, stop, 2);
+    c.run(300);
+    CHECK(c.output.setpoint_rads[2] == 0 && c.held == 0);
+}
+
+static void disarm_everyone()
+{
+    Mcu m;
+    for (const Gimbal::Source owner : {Gimbal::Source::VEHICLE, Gimbal::Source::CAMERA, Gimbal::Source::DIAGNOSTIC}) {
+        m.arm(owner);
+        m.rate(50, 0);
+        m.run(50);
+        uint8_t p[8]{}, r[64];
+        size_t n = 0;
+        put_u32(p, 77);
+        put_u32(p + 4, 1);  // some other boot
+        m.a8(0x09, APCAM_GMCU_DISARM, p, 8);
+        CHECK(m.camera_reply(APCAM_GMCU_DISARM, r, n) && n == 9 && r[0] == 77 && r[8] == 1);
+        CHECK(m.output.state == Gimbal::State::ACTIVE);
+        put_u32(p + 4, 0);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            m.rate(50, 0);  // must not survive the disarm
+            m.a8(0x09, APCAM_GMCU_DISARM, p, 8);
+            m.tick();
+            CHECK(m.output.state == Gimbal::State::READY && m.output.enabled_axes == 0);
+            CHECK(m.camera_reply(APCAM_GMCU_DISARM, r, n) && n == 9 && r[0] == 77 && r[8] == 0);
+        }
+        bool seen = false;
+        for (int i = 0; i < 5 && !seen; i++) seen = m.camera_reply(APCAM_GMCU_STATUS, r, n);
+        CHECK(seen);
+        CHECK(n == APCAM_GMCU_STATUS_SIZE && r[1] == APCAM_GMCU_READY && r[6] == 1 && (r[7] & APCAM_GMCU_HAS_DISARM));
+    }
+    // A controller that did not stop is not reported as stopped.
+    Link link(Mcu::config());
+    Status status{};
+    status.state = APCAM_GMCU_ACTIVE;
+    uint8_t f[A8_FRAME_MAX], p[8]{}, out[512];
+    const size_t size = build_a8(f, sizeof(f), 0x09, 1, APCAM_GMCU_DISARM, p, 8);
+    f[7] = 0x2C; f[8] = 0x2E;
+    put_u16(f + size - 2, crc16_xmodem(f, size - 2));
+    for (size_t i = 0; i < size; i++) link.receive_camera(f[i], 1000);
+    CHECK(link.take_disarm() && !link.take_disarm());
+    size_t got = 0;
+    for (uint64_t t = 2000; t < 400000; t += 1000) { link.update(t, status); got += link.pull_camera(out + got, sizeof(out) - got, t); }
+    for (size_t at = 0; at + 13 < got; at++) CHECK(!(scan_a8(out + at, got - at).result == Scan::Result::COMPLETE && out[at + 10] == APCAM_GMCU_DISARM));
+}
+
+// The gimbal keeps an address the vehicle already uses for it, and an unrelated vehicle that
+// only sends heartbeats cannot win it back.
+static void adoption_rules()
+{
+    Config config;
+    config.system_id = 0;
+    Link link(config);
+    Status status{};
+    uint64_t now_us = 1000000;
+    const uint8_t beat[9] = {0, 0, 0, 0, 2, 3, 81, 4, 3};
+    const auto send = [&](uint8_t system, uint32_t id, const uint8_t *p, size_t n) {
+        uint8_t f[300];
+        const size_t size = build_mavlink2(f, sizeof(f), 0, system, 1, id, p, n);
+        for (size_t i = 0; i < size; i++) link.receive_external(f[i], now_us);
+    };
+    const auto steer = [&](uint8_t from, uint8_t to) {
+        uint8_t set[32]{};
+        for (int i = 0; i < 4; i++) put_float(set + 4 * i, NAN);
+        put_float(set + 20, 0.1f);
+        set[30] = to; set[31] = 154;
+        send(from, 284, set, 32);
+        Motion_Command c;
+        bool moved = false;
+        while (link.take_command(now_us, c)) moved = moved || c.motion == Motion::RATE;
+        return moved;
+    };
+    uint8_t out[600];
+    const auto announced = [&] {  // system ID of the next heartbeat, 0 if silent
+        uint8_t id = 0;
+        for (int i = 0; i < 1100; i++) {
+            now_us += 1000;
+            link.update(now_us, status);
+            const size_t n = link.pull_external(out, sizeof(out), now_us);
+            if (n && out[0] == 0xFD) id = out[5];
+        }
+        return id;
+    };
+    send(2, 0, beat, 9);
+    CHECK(announced() == 0);  // listening
+    CHECK(!steer(9, 9));      // never heard as an autopilot
+    announced(); announced();
+    CHECK(announced() == 2);
+    send(1, 0, beat, 9);
+    CHECK(steer(1, 2) && announced() == 2);  // our vehicle found us under the other's number
+    for (int i = 0; i < 20; i++) {
+        send(2, 0, beat, 9);
+        send(1, 0, beat, 9);
+        CHECK(steer(1, 2) && !steer(2, 2) && !steer(255, 2));
+        announced();
+    }
+    for (int i = 0; i < 6; i++) { send(2, 0, beat, 9); announced(); }  // ours has gone
+    send(2, 0, beat, 9);
+    CHECK(steer(2, 2));
+}
+
 int main(int argc, char **argv)
 {
     const struct { const char *name; void (*run)(); } cases[] = {
@@ -489,6 +710,7 @@ int main(int argc, char **argv)
         C(other_vehicle_first), C(sdk_inside_unknown_mavlink),
         C(replay_after_eight), C(reorder_after_stop), C(write_number_reuse), C(write_number_reuse_linux), C(write_retry_refused),
         C(write_after_corruption), C(write_after_failure), C(stop_from_other_source),
+        C(takeover_rules), C(camera_stop_in_flight), C(disarm_everyone), C(adoption_rules),
     };
     unsigned bad = 0;
     for (const auto &item : cases) {
