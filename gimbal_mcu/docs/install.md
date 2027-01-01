@@ -68,6 +68,12 @@ leaves out the unit's identifier.
 7. **Wait for `SUCCESS`** *(untried)*. The gimbal has then reported the right version and build three
    times in a row, and no faults. Any other ending is not a success. Follow the `NEXT` line.
 
+**Diagnostic packages.** A package whose motors are locked is refused without `--allow-diagnostic`. The
+gimbal stays limp with it until you restore stock. Use [first-bench-test.md](first-bench-test.md) for it.
+
+**Running motors.** The replacement firmware does not refuse an update while its motors run. It turns them
+off and restarts. The tool therefore asks first, and you must type `turn the motors off`.
+
 Success does not show that the motors are safe. Follow the separate bench test before powered movement.
 
 ## Go back to stock

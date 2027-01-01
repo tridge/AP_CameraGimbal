@@ -730,7 +730,9 @@ command to read flash, so the installer cannot copy the old image off a stock un
   application version, loader version and a unit number. The loader reports version 0
   and the same unit number on every unit, so it cannot show which unit it is.
 
-`gimbal_mcu/tools/a8_update.py` is the updater. Its serial code has never been run.
+`gimbal_mcu/tools/a8_update.py` is the updater. Its serial code has run on pseudo-terminals only.
+`make -f tools/dev.mk gimbal-mcu-bench-package` builds a first package with locked motors, and
+[first-bench-test.md](../gimbal_mcu/docs/first-bench-test.md) says how to use it.
 Owner steps are in [install.md](../gimbal_mcu/docs/install.md). To test it, run:
 
 ```sh

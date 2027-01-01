@@ -7,6 +7,8 @@ It has only run offline, in an emulator. **Do not flash it yet**: see the open p
 make -f tools/dev.mk gimbal-mcu-port        # build/siyi_a8/locked/app.bin
 make -f tools/dev.mk gimbal-mcu-port-test   # all offline tests, in parallel; a blocked test is not a pass
 make -f tools/dev.mk gimbal-mcu-usbdev-test # USB, against the original loader and stock applications
+make -f tools/dev.mk gimbal-mcu-bench-package # the motors-locked package, in build/a8-mcu-bench
+make -f tools/dev.mk gimbal-mcu-bench-test  # that package, with the owner's tools
 ```
 
 Register values cite fact IDs such as `[heater.output]` from the evidence files
@@ -16,7 +18,7 @@ Register values cite fact IDs such as `[heater.output]` from the evidence files
 
 | Build | Motors | Loader marker |
 | --- | --- | --- |
-| Default | Locked. No motor code is linked and the motor pins stay released | Valid |
+| Default | Locked. No motor code is linked, no timer is touched and the motor pins stay released | Valid |
 | `SIYI_A8_MOTOR_UNLOCK=1` | Bench only, behind a runtime gate that a debugger must open | Invalid, so the loader refuses it |
 | `SIYI_A8_HEATER=1` | No change. Turns on the IMU heater, whose gains are unmeasured. Off by default | Valid |
 | `SIYI_A8_USB_LOADER_ENTRY=0` | No change. Leaves the USB driver out. It is in by default | Valid |
@@ -77,7 +79,9 @@ frames. `usb.cpp` is the driver, `usb_requests.cpp` the requests.
 | --- | --- |
 | `0x0A` identify | Application version, loader version read from flash (0 if not recognised), hardware ID |
 | `0x20` update, size `0x204` to `0x7A000` | Motors and heater off, ready word cleared, reset into the loader. As in stock there is **no reply**. A bad size gets `F3 00`, a failed flash write `E1 00` |
-| `0x70` status, read only | Build, boot counts, reset cause, health, faults: `gimbal_mcu/tools/a8_status.py` decodes it |
+| `0x70` status, read only | Build, boot counts, reset cause, health of each link, faults: `gimbal_mcu/tools/a8_status.py` decodes it |
+| `0x71` measurements, read only | Encoders, IMU, supply, currents, PA9 level, tick timing |
+| `0x72` encoder registers, read only | All 32 of each encoder, as read twice at the start. The image cannot write one |
 | `0xB0` build and health | What `a8_update.py` needs to confirm an installation |
 | Anything else | `EE 00` |
 
@@ -143,7 +147,12 @@ These never reset, never withhold a feed and never count as a crash:
 
 The red LED blinks while the board is degraded. `board_health_latest()` gives the overall, serial, ADC
 and USB health on the scale of the STATUS message `6B/60`. That message carries the overall byte only;
-reporting single links needs a new layout.
+the USB status `0x70` names the single links. In `6B/60` failed means a fault of this unit, such as a dead
+encoder or a recorded crash. State and fault bits always show the configuration fault, because the
+controller refuses its incomplete profile.
+
+**Serial links.** The protocol layer runs on both and answers questions. It refuses motion and does not
+know an update request. No attitude goes to the camera, because the mounting direction is not known.
 
 **Bench rules, not flight rules.** Stopping the motors after one late sensor transfer, and after 0.2 s
 without ADC readings, protects an unproven drive on a bench. A flight build must ride through a single
