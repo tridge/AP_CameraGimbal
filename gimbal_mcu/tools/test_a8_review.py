@@ -69,6 +69,34 @@ class SecondTransfer(Case):
         self.install(owner=owner)
         self.assert_no_brick(self.unit_)
 
+    def test_power_cut_after_that_leaves_a_unit_usb_can_reach(self):
+        """The same as above, with the power cut at the first page erase."""
+        self.unit()
+        owner, ask = Owner(self.bus), None
+        ask = owner.read
+
+        def answer(prompt):
+            self.bus.unplug(self.unit_, power=False)
+            self.unit_.cpu.exchange(proto.begin_frame(len(self.image)))
+            self.unit_.boot()
+            proto.Transfer(self.image, self.unit_.cpu.exchange).run()
+            self.unit_.cpu.cut_after_erase = APP
+            return ask(prompt)
+        owner.read = answer
+        flash = []
+
+        def on_write(data):
+            cpu = self.unit_.cpu
+            if getattr(cpu, "power_lost", False):
+                flash.append(cpu.flash())
+                raise KeyboardInterrupt         # the computer went away with the power
+            return data
+        self.bus.on_write = on_write
+        self.install(owner=owner)
+        if flash:
+            again = SimLoader(flash[0])
+            self.assertEqual(again.start(10), "loader", f"USB never comes back: {again.faults[:1]}")
+
     def test_unit_exchanged_after_an_interrupted_transfer(self):
         self.unit()
         other = self.finished_unit()
