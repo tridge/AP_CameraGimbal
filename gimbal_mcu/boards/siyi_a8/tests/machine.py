@@ -46,6 +46,8 @@ def symbols(elf):
     for line in out.splitlines():
         address, _, name = line.split(" ", 2)
         name = name.replace("(anonymous namespace)::", "").split("(")[0].split("::")[-1]
+        if not address:
+            continue  # asked for by the build but not written yet
         found[name] = int(address, 16) & ~1 if int(address, 16) < 0x20000000 else int(address, 16)
     return found
 
@@ -87,7 +89,10 @@ class Machine:
         self.cut = None          # (operation index, "before" | "torn" | "after")
         self.flash_refuses = False
         self.flash_busy = False
-        self.transmit_hang = False
+        self.transmit_hang = set()  # ports 3 and 5
+        self.receive_dead = set()   # ports whose receive DMA cannot be enabled
+        self.serial_error = {}      # port: status flags that return at every read
+        self.adc_hang = False
         self.flags = 0
         self.crystal = True
         self.spi_hang = False
@@ -289,6 +294,8 @@ class Machine:
             self.time += 1.2 if self.flash_busy else 0  # ten cycles a poll at 8 MHz
         elif a == 0x40003808:
             self.w32(a, 3)
+        elif a in (0x40004800, 0x40005000):
+            self.w32(a, self.serial_error.get(3 if a == 0x40004800 else 5, 0))
         elif a == 0x4000380C:
             self.w32(a, self.spi_rx)
         elif a in (0x40020858, 0x40020C58):
@@ -336,12 +343,14 @@ class Machine:
             self.events = [e for e in self.events if e[2] != "spi"]
         elif a in (0x4002001C, 0x40020008) and value & 1:
             port = 3 if a == 0x4002001C else 5
-            if self.transmit_hang:
+            if port in self.transmit_hang:
                 return
             count = self.r32(a + 4)
             self.transmitted[port] += bytes(u.mem_read(self.r32(a + 12), count))
             self.w32(a + 4, 0)
-        elif a in (0x40020808, 0x40020C08) and value & 0x500000:
+        elif a in (0x40020030, 0x40020094) and value & 1 and (3 if a == 0x40020030 else 5) in self.receive_dead:
+            self.events.append((self.time, lambda: self.w32(a, self.r32(a) & ~1), "dma"))
+        elif a in (0x40020808, 0x40020C08) and value & 0x500000 and not self.adc_hang:
             bank = 1 if a < 0x40020C00 else 2
             self.w32(a - 8 + 0x4C, self.adc[bank, self.r32(a - 8 + 0x34) & 31])
             self.w32(a - 8, 2)
