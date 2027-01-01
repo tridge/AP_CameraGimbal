@@ -694,7 +694,7 @@ build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
 
-GIMBAL_SIM_SOURCES := $(addprefix gimbal_mcu/,core/controller.cpp core/profile.cpp core/trajectory.cpp \
+GIMBAL_SIM_SOURCES := $(addprefix gimbal_mcu/,core/controller.cpp core/profile.cpp core/trajectory.cpp core/monitor.cpp \
 	core/pid_min.cpp boards/sim_a8/profile.cpp sim/controller_abi.cpp)
 build/gimbal_mcu/controller_sim_a8.so: $(GIMBAL_SIM_SOURCES) gimbal_mcu/axis_pid.c $(wildcard gimbal_mcu/*.h gimbal_mcu/core/*.h gimbal_mcu/boards/sim_a8/*.h)
 	@mkdir -p $(@D)

@@ -235,14 +235,11 @@ class LoopTest(unittest.TestCase):
         self.check("LOOP-DISARM", "unarmed joints do not move", [sim.yaw, sim.pitch], [-38.0, -20.0])
 
     def test_failing_tick_is_kept(self):
-        """Deliberate failure: a pitch motor wired backwards runs away to its stop.
-
-        No controller fault covers this yet. The observer's tracking bound catches it.
-        """
+        """Deliberate failure: a pitch motor wired backwards cannot stay enabled."""
         runs = {}
         for name, polarity in (("correct", (1, 1, 1)), ("reversed-pitch", (1, -1, 1))):
             sim = MechanicalA8(UPRIGHT, GAINS, polarity=polarity)
-            sim.expected = {"enabled_axes": 7, "tracking_axes": 7}
+            sim.expected = {"enabled_axes": 7}
             sim.handle_private(tunnel(0x0E, struct.pack("<hh", 0, 0)))
             sim.advance(1000)
             runs[name] = sim
@@ -253,10 +250,10 @@ class LoopTest(unittest.TestCase):
         self.check("LOOP-NEGATIVE", "reversed wiring is caught", failure is not None, True)
         if not failure:
             return
-        runaway = next(tick["tick"] for tick in sim.recorder.ticks if tick["observed"]["enabled_axes"] == 7 and abs(
-            tick["observed"]["setpoint_rad"][1] - tick["sample"]["angle_rad"][1]) > math.radians(10))
-        self.check("LOOP-NEGATIVE", "failing tick is the first beyond 10 degrees", failure["tick"], runaway)
-        self.check("LOOP-NEGATIVE", "only pitch has failed", failure["observed"], 0b101)
+        fault = next(tick for tick in sim.recorder.ticks if tick["observed"]["fault_bits"])
+        self.check("LOOP-NEGATIVE", "failing tick is the fault tick", failure["tick"], fault["tick"])
+        self.check("LOOP-NEGATIVE", "cause", core.fault_names(fault["observed"]["fault_bits"]), ["OPPOSED"])
+        self.check("LOOP-NEGATIVE", "every axis inhibited", fault["observed"]["enabled_axes"], 0)
         path = ARTIFACTS / "negative-reversed-pitch.ndjson"
         sim.recorder.save(path)
         argv = [sys.executable, "-B", "-m", "gimbal_mcu.sim.trace", str(path)]

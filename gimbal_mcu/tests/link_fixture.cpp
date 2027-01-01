@@ -6,6 +6,10 @@
 #include "../boards/sim_a8/profile.h"
 #define BOARD_PROFILE sim_a8_profile
 #define BOARD_GAINS sim_a8_gains
+#elif defined(GIMBAL_ALGORITHM_PID_VOLTAGE)
+#include "../boards/sim_a8_voltage/profile.h"
+#define BOARD_PROFILE sim_a8_voltage_profile
+#define BOARD_GAINS sim_a8_voltage_gains
 #else
 #include "../boards/sim_two_axis/profile.h"
 #define BOARD_PROFILE sim_two_axis_profile

@@ -28,7 +28,7 @@ bool target_valid(float value)
 
 Fault highest_priority(uint32_t faults)
 {
-    for (uint8_t bit = 0; bit <= static_cast<uint8_t>(Fault::CONTROL); bit++) {
+    for (uint8_t bit = 0; bit <= static_cast<uint8_t>(Fault::LAST); bit++) {
         if (faults & (uint32_t{1} << bit)) {
             return static_cast<Fault>(bit);
         }
@@ -51,6 +51,7 @@ Config_Error Controller::init(const Profile &profile, const Gain_Set &gains)
             present_axes_ |= axis_bit(i);
             axis_[i].trajectory.configure(profile.axis[i]);
             axis_[i].algorithm.configure(profile.axis[i], gains.axis[i]);
+            axis_[i].monitor.configure(profile.axis[i]);
         }
     }
     configured_ = true;
@@ -197,6 +198,19 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
     return faults;
 }
 
+uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
+{
+    uint32_t faults = 0;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (present_axes_ & axis_bit(i)) {
+            const float angle = sample.angle_rad[i];
+            faults |= axis_[i].monitor.check(now_us, sample.time_us, angle, sample.rate_rads[i],
+                                             axis_[i].trajectory.error_rad(angle));
+        }
+    }
+    return faults;
+}
+
 void Controller::seed(uint8_t axis, const Sample &sample)
 {
     const bool has_rate = (profile_.axis[axis].inputs & INPUT_RATE) != 0;
@@ -210,6 +224,7 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         if (present_axes_ & axis_bit(i)) {
             axis_[i].trajectory.seed(sample.angle_rad[i], 0.0f);
+            axis_[i].monitor.start(now_us, sample.time_us, sample.angle_rad[i]);
         }
     }
     lease_source_ = source;
@@ -316,9 +331,10 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
         bool saturated = false;
         if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
                                  axis.trajectory.error_rad(sample.angle_rad[i]), sample.rate_rads[i],
-                                 dt_s, demand[i], saturated)) {
+                                 dt_s, axis.monitor.demand_limit(), demand[i], saturated)) {
             return false;
         }
+        axis.monitor.applied(demand[i]);
         if (saturated) {
             saturated_axes |= axis_bit(i);
         }
@@ -345,6 +361,9 @@ void Controller::publish(Output &output) const
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         output.setpoint_rad[i] = axis_[i].trajectory.setpoint_rad();
         output.setpoint_rads[i] = axis_[i].trajectory.setpoint_rads();
+        if (state_ == State::ACTIVE && (present_axes_ & axis_bit(i)) && !axis_[i].monitor.proven()) {
+            output.unproven_axes |= axis_bit(i);
+        }
     }
 }
 
@@ -366,7 +385,10 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     } else if (state_ == State::BOOT) {
         state_ = State::CHECKS;  // the first tick only establishes time
     } else if (state_ != State::UPDATE_PENDING) {
-        const uint32_t faults = time_faults | check_sample(now_us, sample);
+        uint32_t faults = time_faults | check_sample(now_us, sample);
+        if (!faults && state_ == State::ACTIVE) {
+            faults = check_motion(now_us, sample);  // needs inputs already known good
+        }
         if (faults) {
             latch(faults, now_us);
         } else if (state_ == State::CHECKS) {

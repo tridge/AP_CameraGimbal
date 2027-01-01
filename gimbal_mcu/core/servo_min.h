@@ -14,7 +14,7 @@ public:
     void configure(const Axis_Profile &axis, const Axis_Gains &gains);
     void reset() {}
     bool step(float setpoint_rad, float error_rad, float rate_rads, float dt_s,
-              Axis_Output &output, bool &saturated);
+              float demand_limit, Axis_Output &output, bool &saturated);
 
 private:
     float min_rad_{};

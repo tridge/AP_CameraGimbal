@@ -14,14 +14,14 @@ HOST_MODES = {
 }
 ARM_FLAGS = ["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard", "-Os", "-g",
              "-ffreestanding", "-ffunction-sections", "-fdata-sections", "-fcallgraph-info=su"]
-BOARD = {"pid_min": "sim_a8", "servo_min": "sim_two_axis"}
+BOARD = {"pid_min": "sim_a8", "servo_min": "sim_two_axis", "pid_voltage": "sim_a8_voltage"}
 
 
 def core_sources(algorithm, mcu=MCU):
     """Only the selected algorithm is ever given to the compiler."""
-    sources = [mcu / "core" / name for name in ("controller.cpp", "profile.cpp", "trajectory.cpp", f"{algorithm}.cpp")]
+    sources = [mcu / "core" / name for name in ("controller.cpp", "profile.cpp", "trajectory.cpp", "monitor.cpp", f"{algorithm}.cpp")]
     sources.append(mcu / "boards" / BOARD[algorithm] / "profile.cpp")
-    if algorithm == "pid_min":
+    if algorithm != "servo_min":
         sources.append(mcu / "axis_pid.c")
     return sources
 
