@@ -5596,7 +5596,8 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
     page.append("</p></section>");
 #if APCAM_HAVE_GIMBAL_MCU
     webroot.render(page, "gimbal-status.html", {T(S_GIMBAL_HEADING), T(S_GIMBAL_VERSION), T(S_GIMBAL_MODE),
-        T(S_GIMBAL_OWNER), T(S_GIMBAL_POSE), T(S_GIMBAL_HEALTH), T(S_GIMBAL_FAULTS), T(S_GIMBAL_FRESHNESS)});
+        T(S_GIMBAL_OWNER), T(S_GIMBAL_POSE), T(S_GIMBAL_HEALTH), T(S_GIMBAL_FAULTS), T(S_GIMBAL_FRESHNESS),
+        T(S_GIMBAL_OFF), T(S_GIMBAL_OFF_HELP)});
 #endif
     page.append("</div></body></html>");
     *page_len = page.size();
@@ -7003,7 +7004,9 @@ static void send_gimbal_script(int fd)
         {"owner", T(S_GIMBAL_OWNER)}, {"mode", T(S_GIMBAL_MODE)}, {"save", T(S_GIMBAL_SAVE)},
         {"saving", T(S_GIMBAL_SAVING)}, {"saved", T(S_GIMBAL_SAVED)}, {"default", T(S_GIMBAL_DEFAULT)},
         {"readOnly", T(S_GIMBAL_READ_ONLY)}, {"invalid", T(S_GIMBAL_INVALID)},
-        {"noAnswer", T(S_GIMBAL_E_NO_ANSWER)},
+        {"noAnswer", T(S_GIMBAL_E_NO_ANSWER)}, {"offSending", T(S_GIMBAL_OFF_SENDING)},
+        {"offDone", T(S_GIMBAL_OFF_DONE)}, {"offOld", T(S_GIMBAL_OFF_OLD)},
+        {"offLost", T(S_GIMBAL_OFF_LOST)}, {"offNoAnswer", T(S_GIMBAL_OFF_NO_ANSWER)},
     };
     // live.js and parameters.js already own the name L on their pages
     send_script(fd, items, sizeof(items) / sizeof(items[0]), "gimbal.js", "GimbalText");
@@ -8716,7 +8719,7 @@ static void handle_request(int fd, const char *peer)
         if (!valid_csrf(&request)) {
             log_message("CSRF check failed from %s for %s", peer, request.path);
 #if APCAM_HAVE_GIMBAL_MCU
-            if (strcmp(request.path, "/gimbal/parameters") == 0) {
+            if (strcmp(request.path, "/gimbal/parameters") == 0 || strcmp(request.path, "/gimbal/motors-off") == 0) {
                 send_gimbal_failure(fd, -EPERM);
             } else
 #endif
@@ -8785,6 +8788,8 @@ static void handle_request(int fd, const char *peer)
 #if APCAM_HAVE_GIMBAL_MCU
         } else if (strcmp(request.path, "/gimbal/parameters") == 0) {
             save_gimbal_parameter(fd, &request, peer);
+        } else if (strcmp(request.path, "/gimbal/motors-off") == 0) {
+            switch_gimbal_motors_off(fd, peer);
 #endif
         } else if (strcmp(request.path, "/live/control") == 0) {
             char acquired[33], accept[64];

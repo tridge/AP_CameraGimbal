@@ -13,6 +13,45 @@
   const seconds = age => (age / 1000).toFixed(1) + ' s';
   const describe = group => group.freshness === 'unavailable' ? L.unavailable :
     (group.freshness === 'stale' ? L.stale : L.fresh) + ', ' + seconds(group.age_ms);
+  const offButton = byId('gimbal-off');
+  let switching = false, confirmed = 0;
+  const offResult = text => {
+    const line = byId('gimbal-off-result');
+    if (line.textContent !== text) line.textContent = text;
+  };
+  const renderOff = data => {
+    if (switching) return;
+    const lost = data.freshness === 'stale' || data.motors_off_supported === null;
+    const problem = lost ? L.offLost : data.motors_off_supported ? '' : L.offOld;
+    offButton.disabled = problem !== '';
+    // A confirmation ends when the gimbal is switched on again. Its next status may still be older.
+    const on = data.state === 'active' && performance.now() - confirmed > 1500;
+    if (problem || offResult.problem || (confirmed && on)) { confirmed = 0; offResult(problem); }
+    offResult.problem = problem !== '';
+  };
+  const motorsOff = async () => {
+    if (switching) return;
+    switching = offButton.disabled = true;
+    confirmed = 0;
+    offResult(L.offSending);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 7000);
+    try {
+      // The newest token, so that a page outlives a restart of the web server.
+      const response = await fetch('/gimbal/motors-off', {method: 'POST', signal: controller.signal,
+        body: new URLSearchParams({csrf: last.csrf})});
+      const reply = await response.json();
+      if (reply.ok && reply.confirmed) confirmed = performance.now();
+      offResult(confirmed ? L.offDone + ' ' + new Date().toLocaleTimeString() : reply.message);
+    } catch (_) {
+      offResult(L.offNoAnswer); // never sent again by itself
+    } finally {
+      window.clearTimeout(timeout);
+      offResult.problem = switching = offButton.disabled = false;
+    }
+  };
+  offButton?.addEventListener('click', motorsOff);
+
   const render = data => {
     const stale = data.freshness === 'stale';
     const state = data.state === null ? null : data.state + (data.mode === null ? '' : ' / ' + data.mode);
@@ -26,12 +65,13 @@
       show('gimbal-health', data.health, stale);
       show('gimbal-faults', data.faults === null ? null : data.faults.join(', ') || L.none, stale);
       byId('gimbal-freshness').textContent = describe(data);
+      renderOff(data);
     }
     if (controlLine) controlLine.textContent = L.owner + ': ' + (data.control_owner ?? L.unavailable) +
       ' · ' + L.mode + ': ' + (state ?? L.unavailable) + (stale ? ' (' + L.stale + ')' : '');
   };
   const unreachable = {freshness: 'unavailable', gimbal_version: null, state: null, mode: null, control_owner: null,
-    health: null, faults: null, pose: {roll_deg: null, freshness: 'unavailable'}};
+    health: null, faults: null, motors_off_supported: null, pose: {roll_deg: null, freshness: 'unavailable'}};
   let last = null, received = 0, pending = false;
   const refresh = async () => {
     if (pending) return;
