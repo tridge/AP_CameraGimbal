@@ -1,6 +1,6 @@
 // Gimbal MCU status and settings. The pages and scripts use these same routes.
 // Messages are defined in apcam/gimbal_mcu_link.h; fields in README.md.
-#include "apcam/gimbal_mcu_link.h"
+#include "../include/apcam/gimbal_mcu_link.h"
 
 struct gimbal_error {
     int result, status;
