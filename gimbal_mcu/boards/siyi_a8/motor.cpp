@@ -105,6 +105,7 @@ namespace {
 enum class Stage : uint8_t { RELEASED, ACTIVE, TRIPPED };
 volatile Stage stage;
 volatile uint32_t off_calls;
+uint32_t off_seen;  // off_calls as the last update found it. motor_tick() only
 uint32_t current_ticks;
 Motor_Demand latest;  // written by control under mask_shared()
 
@@ -142,6 +143,21 @@ __attribute__((noinline)) void motor_write_compares(const Compares &compares)
         reg16(FIRST[i] + 4) = compares.axis[i].b;
         reg16(FIRST[i] + 8) = compares.axis[i].c;
     }
+}
+
+// Drives the motors, unless they were switched off since off_before was read. Nothing can come
+// between the look and the writes. A stop that arrives in them waits for the last one, less than
+// a microsecond, and then has the last word.
+__attribute__((noinline)) bool motor_commit(const Compares &compares, uint32_t off_before)
+{
+    const uint32_t mask = mask_tick();
+    const bool wanted = off_calls == off_before;
+    if (wanted) {
+        stage = Stage::ACTIVE;
+        motor_write_compares(compares);
+    }
+    unmask_tick(mask);
+    return wanted;
 }
 
 void timer_setup(uint32_t timer, uint32_t slave, uint32_t ccmod1, uint32_t enable)
@@ -227,13 +243,15 @@ void connect_pins()
 
 // The stock off state: 50 percent on all nine phases, so no voltage across a winding
 // [shutdown_original]. The drivers stay awake and the motors brake.
-void motor_off()
+__attribute__((noinline)) void motor_off()
 {
+    const uint32_t mask = mask_tick();  // no motor update between these
     off_calls = off_calls + 1;
     motor_write_compares(ALL_OFF);
     if (stage == Stage::ACTIVE) {
         stage = Stage::TRIPPED;
     }
+    unmask_tick(mask);
 #if SIYI_A8_OFF_DRIVES_PA9_LOW
     reg32(GPIOA + GPIO_SET) = 1U << (9 + 16);
 #endif
@@ -281,7 +299,7 @@ void motor_stop()
     unmask_shared(mask);
 }
 
-// A start that this cuts into sees off_calls change and ends off, as UNHEALTHY.
+// A start that this cuts into sees off_calls change and is not made. It ends as UNHEALTHY.
 void motor_frame_lost()
 {
     if (stage == Stage::ACTIVE) {
@@ -312,7 +330,9 @@ bool motor_tripped()
 
 void motor_tick(const Sensor_Frame &frame, bool healthy)
 {
-    const uint32_t off_before = off_calls;  // first, so that no switch-off goes unseen
+    const uint32_t off_before = off_calls;
+    const bool stopped = off_before != off_seen;  // since the last update
+    off_seen = off_before;
     const uint32_t wanted = request();
     if (wanted != FIXED && wanted != CONTROLLER) {
         if (stage != Stage::RELEASED) {
@@ -321,6 +341,9 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
         }
         motor_trip_reasons = 0;
         return;
+    }
+    if (stopped && stage == Stage::RELEASED) {
+        return;  // too late to tell whether the stop was meant for this update
     }
     const bool follow = wanted == CONTROLLER;
     if (stage == Stage::TRIPPED) {
@@ -358,15 +381,8 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     if (stage == Stage::RELEASED) {
         connect_pins();
     }
-    // The tick can switch off at any point, even between these writes, and is never masked.
-    // So look afterwards and repeat its decision: the outputs stay off.
-    if (off_calls == off_before) {
-        stage = Stage::ACTIVE;
-        motor_write_compares(compares);
-    }
-    if (off_calls != off_before) {
-        motor_off();
-        stage = Stage::TRIPPED;
+    if (!motor_commit(compares, off_before)) {
+        stage = Stage::TRIPPED;  // and off since then
     }
 }
 

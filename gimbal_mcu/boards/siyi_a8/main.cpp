@@ -68,7 +68,7 @@ void request_control()
     reg32(SCB_ICSR) = ICSR_PENDSV;
 }
 
-Sensor_Frame copy_frame()
+__attribute__((noinline)) Sensor_Frame copy_frame()  // the tests stop at it
 {
     const uint32_t mask = mask_shared();
     const Sensor_Frame frame = sensors_latest();

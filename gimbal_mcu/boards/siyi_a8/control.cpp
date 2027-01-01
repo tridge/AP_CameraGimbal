@@ -22,7 +22,7 @@ Protocol::Reporter &reporter = *reinterpret_cast<Protocol::Reporter *>(reporter_
 
 float gyro_table[GYRO_TABLE_SIZE][3];
 uint8_t calibrated_axes;
-bool accepted;  // the core took the profile and calibration
+bool profile_accepted;  // the core took the profile and calibration
 
 constexpr Encoder ENCODER_OF[AXIS_COUNT] = {ENCODER_ROLL, ENCODER_PITCH, ENCODER_YAW};
 
@@ -188,7 +188,7 @@ void control_init(const Calibration &calibration, const Profile &profile)
         setup.imu.gyro_alignment = gyro_alignment(imu.gyro_about_z_rad, imu.gyro_about_x_rad);
     }
     steps = 0;
-    accepted = pointing.init(profile, board_gains, setup);
+    profile_accepted = pointing.init(profile, board_gains, setup);
 }
 
 // Without the crystal the core runs at 8 MHz. One step would take longer than a tick and
@@ -233,7 +233,7 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
 Controller_Status integration_status()
 {
     const Hold hold;
-    return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(accepted ? 0 : 1), output.fault_bits};
+    return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(profile_accepted ? 0 : 1), output.fault_bits};
 }
 
 bool control_command(const Command &next)
@@ -285,7 +285,7 @@ void control_apply(const Profile *changed)
     const Hold hold;
     if (changed != nullptr) {
         steps = 0;
-        accepted = pointing.init(*changed, board_gains, setup);
+        profile_accepted = pointing.init(*changed, board_gains, setup);
         in_flight = answered = false;
         has_command = false;
     }

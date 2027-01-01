@@ -5,13 +5,14 @@ import re
 import struct
 import subprocess
 
-from unicorn import UC_HOOK_BLOCK
-from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
+from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
+from unicorn.arm_const import UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
 
-from machine import ARM, SPI
+from machine import ARM, COMPARES, SPI, TICK
 
 S = None  # the running suite, set by it
 LATE_OR_DAMAGED = 1024  # motor trip
+PHASE_OFF = 600  # compare for no voltage
 
 
 def need(condition, message):
@@ -189,35 +190,80 @@ def tick_preempts():
 
 
 def off_wins():
-    """Motors switched off by the tick stay off, wherever that cuts into a motor update."""
-    places = code_of(("motor_tick",)) + code_of(("motor_write_compares",))
+    """Wherever a stop by the tick cuts into a motor update, that update drives no phase any more."""
+    places = code_of(("motor_tick", "motor_commit", "motor_write_compares"))
+    longest = [0]
 
-    def sweep(first):
+    def sweep(starting):
         m = S.active()
+        state = {"asked": None, "stopped": False, "drives": 0, "wait": 0}
+
+        def code(u, *_):
+            if state["asked"] is None:
+                return
+            state["wait"] += not state["stopped"]
+            # The tick comes in as soon as it is not masked.
+            if TICK in m.pending and not u.reg_read(UC_ARM_REG_PRIMASK) & 1:
+                u.emu_stop()
+
+        def stop(u, access, address, size, value, _):
+            if m.stack and m.stack[-1][0] == TICK:
+                state["stopped"] = True
+
+        def write(u, access, address, size, value, _):
+            if state["asked"] is None or not state["stopped"] or address not in COMPARES:
+                return
+            if m.stack and m.stack[-1][0] == TICK:
+                longest[0] = max(longest[0], state["wait"])
+            if value != PHASE_OFF and len(m.stack) <= state["asked"]:
+                state["drives"] += 1
+
+        def leave():
+            """The update ends with its interrupt. A later one may start released motors."""
+            if state["asked"] is not None and len(m.stack) < state["asked"]:
+                state["asked"] = None
+        m.uc.hook_add(UC_HOOK_CODE, code)
+        m.uc.hook_add(UC_HOOK_MEM_WRITE, stop, begin=m.names["off_calls"], end=m.names["off_calls"] + 3)
+        m.uc.hook_add(UC_HOOK_MEM_WRITE, write, begin=min(COMPARES), end=max(COMPARES) + 3)
+        m.uc.ctl_flush_tb()
+        plain_leave = m._leave
+
+        def left():
+            plain_leave()
+            leave()
+        m._leave = left
 
         def lost(x):
             x.put("seen_frames", x.get("accepted"))  # as if no frame had come
+            state.update(asked=len(x.stack), stopped=False, wait=0)
             x.next_tick = x.time
-            x.uc.emu_stop()
+            x.pending.add(TICK)
+            x.next_tick += x._tick_us()
+            if not x.uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
+                x.uc.emu_stop()
 
         def after(place):
-            need(m.motors() != "driven", f"still driven after {place:#x}")
+            need(state["stopped"], f"no stop at {place:#x}")
+            need(not state["drives"], f"driven after the stop at {place:#x}")
+            state.update(asked=None, stopped=False)
+            need(starting or m.motors() != "driven", f"still driven after {place:#x}")
             S.request(m)
-            if first:
-                m.put("motor_bench_request", 0)
-                m.run(0.001)
-                m.put("motor_bench_request", 1)
+            if starting:
+                release()
             else:
                 need(m.motors() == "driven", f"no restart after {place:#x}")
-        if first:
+
+        def release():
             m.put("motor_bench_request", 0)
             m.run(0.001)
             m.put("motor_bench_request", 1)
-        # Released motors may start if the tick came before the first look at off_calls.
-        return strike_everywhere(m, places[4 if first else 0:], lambda x: x.stack and x.stack[-1][0] == SPI, lost, after)
+        if starting:
+            release()
+        return strike_everywhere(m, places, lambda x: x.stack and x.stack[-1][0] == SPI, lost, after)
     counts = sweep(False), sweep(True)
     need(min(counts) > 60, f"only {counts} instants")
-    return f"{counts} instants"
+    need(longest[0] < 250, f"{longest[0]} instructions from the tick to the first phase off")
+    return f"{counts} instants, off begins at most {longest[0]} instructions after the tick is due"
 
 
 def heater_sample():

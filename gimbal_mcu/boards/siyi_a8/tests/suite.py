@@ -1051,26 +1051,31 @@ def stalls():
 
 
 def masked_sections():
-    """Running code never masks the tick, so the tick can always stop the motors."""
+    """Running code masks the tick only for the writes of a motor update or stop, and briefly."""
     listing = subprocess.run([ARM + "objdump", "-dC", BUILD / (PREFIX + "unlocked") / "app.elf"], capture_output=True,
                              text=True, check=True).stdout
     found, function = set(), ""
     for line in listing.splitlines():
         if line.endswith(">:"):
-            function = line.split("<")[1].split("(")[0].split("::")[-1].rstrip(">:")
+            function = line.split("<")[1].replace("(anonymous namespace)::", "").split("(")[0].split("::")[-1].rstrip(">:")
         elif re.search(r"cpsid|msr\s+(PRIMASK|FAULTMASK)", line):
             found.add(function)
-    need(found <= {"reset_handler", "fault_entry", "fault_raise", "fault_common", "enter_loader"}, f"masked in {found}")
+    need(found <= {"reset_handler", "fault_entry", "fault_raise", "fault_common", "enter_loader",
+                   "motor_commit", "motor_off"}, f"masked in {found}")
     m = active()
     section = {"now": 0, "longest": 0}
+    tick_held = {"now": 0, "longest": 0}
 
     def code(u, pc, size, _):
         section["now"] = section["now"] + 1 if u.reg_read(UC_ARM_REG_BASEPRI) else 0
         section["longest"] = max(section.values())
+        tick_held["now"] = tick_held["now"] + 1 if u.reg_read(UC_ARM_REG_PRIMASK) & 1 else 0
+        tick_held["longest"] = max(tick_held.values())
     m.uc.hook_add(UC_HOOK_CODE, code)
     need(m.run(0.05) is None, "reset")
     need(0 < section["longest"] < 400, f"{section['longest']} instructions")
-    return f"longest section {section['longest']} instructions, tick never masked"
+    need(0 < tick_held["longest"] < 60, f"tick held back for {tick_held['longest']} instructions")
+    return f"longest section {section['longest']} instructions, {tick_held['longest']} with the tick held back"
 
 
 def watchdog_alone():
@@ -1570,7 +1575,7 @@ MUTANTS = {
     "frame-torn": ("path-shared-data", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();", "const uint32_t mask = hold_control();"),
     "save-while-driving": ("path-settings", "unlocked", B + "control.cpp", "    reserved = idle;\n    return idle;", "    reserved = idle;\n    return true;"),
     "save-not-verified": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "!= checksum(number, data)", "== 0xFFFFFFFF"),
-    "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (SLOTS", "    next_slot = newest;\n    if (SLOTS"),
+    "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (SLOTS", "    next_slot = newest_number;\n    if (SLOTS"),
     "link-health-lost": ("path-reports", "path", B + "integration.cpp", "link_health(board.external_link)", "link_health(board.usb)"),
     "boot-id-constant": ("path-reports", "path", B + "integration.cpp", "    config.boot_id = boot_id();", "    config.boot_id = boot_id() & 0;"),
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
@@ -1579,7 +1584,7 @@ MUTANTS = {
     "axes-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "calibrated_axes &= static_cast<uint8_t>(~axis_bit(i));", "(void)joint;"),
     "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
     "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),
-    "idle-fault-sticks": ("path-locked", "locked", B + "control.cpp", "++idle_fault_ticks >= 4000", "false"),
+    "idle-fault-sticks": ("path-locked", "locked", B + "control.cpp", "++idle_fault_ms >= 1000", "false"),
     "fault-clears-itself": ("path-rules", "flightrules", B + "control.cpp", "worked = worked || output.state == State::ACTIVE;", "worked = false;"),
     "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
     "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "!intact"),
@@ -1594,7 +1599,9 @@ MUTANTS = {
     # Not here: dropping the look before the writes. The look after them switches off again, and the tick
     # can come between two writes anyway, so the first look only makes the brief pulse rarer.
     # Dropping the rollover check in time_us() changes nothing either: no code masks the tick.
-    "no-look-after": ("off-wins", "unlocked", B + "motor.cpp", "if (off_calls != off_before) {", "if (false) {"),
+    "no-look-after": ("off-wins", "unlocked", B + "motor.cpp", "const bool wanted = off_calls == off_before;", "const bool wanted = off_calls == off_before || true;"),
+    "look-not-masked": ("off-wins", "unlocked", B + "motor.cpp", "    const uint32_t mask = mask_tick();\n    const bool wanted", "    const uint32_t mask = 0;\n    const bool wanted"),
+    "early-stop-lost": ("off-wins", "unlocked", B + "motor.cpp", "if (stopped && stage == Stage::RELEASED) {", "if (stopped && false) {"),
     "late-first-look": ("off-wins", "unlocked", B + "motor.cpp", "    Compares compares;\n", "    const_cast<uint32_t &>(off_before) = off_calls;\n    Compares compares;\n"),
     "heater-sample-newer": ("heater-sample", "heater", B + "main.cpp", "void heater_step()\n{\n    const Sensor_Frame frame = copy_frame();\n    const uint64_t now = time_us();", "void heater_step()\n{\n    const uint64_t now = time_us();\n    const Sensor_Frame frame = copy_frame();"),
     "time-no-retry": ("clock-reading", "unlocked", B + "clock.cpp", "while (seen != ticks);", "while (seen != seen + 0 * ticks);"),

@@ -41,14 +41,28 @@ class PowerCut(Exception):
     pass
 
 
+class Names(dict):
+    """Addresses by short name. A name that exists twice has no address, so no test takes the wrong one."""
+    def __init__(self):
+        super().__init__()
+        self.twice = set()
+
+    def __getitem__(self, name):
+        if name in self.twice:
+            raise KeyError(f"{name} exists more than once in this image")
+        return super().__getitem__(name)
+
+
 def symbols(elf):
     out = subprocess.run([ARM + "nm", "-C", str(elf)], capture_output=True, text=True, check=True).stdout
-    found = {}
+    found = Names()
     for line in out.splitlines():
         address, _, name = line.split(" ", 2)
         name = name.replace("(anonymous namespace)::", "").split("(")[0].split("::")[-1]
         if not address:
             continue  # asked for by the build but not written yet
+        if name in found:
+            found.twice.add(name)
         found[name] = int(address, 16) & ~1 if int(address, 16) < 0x20000000 else int(address, 16)
     return found
 

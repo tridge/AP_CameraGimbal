@@ -15,7 +15,7 @@ constexpr uint32_t BLANK = 0xFFFFFFFF;
 constexpr uint32_t PAGES = 2;
 static_assert(SETTINGS_PAGE + PAGES * 4 * PAGE_WORDS == MARK_PAGE, "settings end where the guard's page starts");
 
-uint32_t page, next_slot = SLOTS, newest;  // unusable until loaded
+uint32_t page, next_slot = SLOTS, newest_number;  // unusable until loaded
 
 volatile uint32_t &word(uint32_t in_page, uint32_t slot, uint32_t index)
 {
@@ -34,7 +34,7 @@ uint32_t checksum(uint32_t number, const uint32_t (&data)[SETTINGS_WORDS])
     return ~crc;
 }
 
-bool flash_idle()
+bool settings_idle()
 {
     for (uint32_t i = 0; i < 0x100000; i++) {  // longer than a page erase, as in the guard
         if ((reg32(FLASH_STS) & FLASH_BUSY) == 0) {
@@ -46,23 +46,23 @@ bool flash_idle()
 
 // The guard has unlocked flash in this start. If it did not, nothing changes and the check
 // after each write fails.
-bool program(volatile uint32_t &target, uint32_t value)
+bool settings_program(volatile uint32_t &target, uint32_t value)
 {
-    if (!flash_idle()) {
+    if (!settings_idle()) {
         return false;
     }
     reg32(FLASH_STS) = FLASH_FLAGS;
     reg32(FLASH_CTRL) = FLASH_PROGRAM;
     target = value;
     __asm volatile("dsb");
-    const bool finished = flash_idle();
+    const bool finished = settings_idle();
     reg32(FLASH_CTRL) = 0;
     return finished && target == value;
 }
 
 void erase(uint32_t which)
 {
-    if (which >= PAGES || !flash_idle()) {
+    if (which >= PAGES || !settings_idle()) {
         return;
     }
     reg32(FLASH_STS) = FLASH_FLAGS;
@@ -70,7 +70,7 @@ void erase(uint32_t which)
     reg32(FLASH_ADD) = SETTINGS_PAGE + which * 4 * PAGE_WORDS;
     reg32(FLASH_CTRL) = FLASH_PAGE_ERASE | FLASH_START;
     __asm volatile("dsb");
-    flash_idle();
+    settings_idle();
     reg32(FLASH_CTRL) = 0;
 }
 
@@ -94,18 +94,18 @@ uint32_t first_free(uint32_t in_page)
     return slot;
 }
 
-bool append(const uint32_t (&record)[SETTINGS_WORDS])
+bool settings_append(const uint32_t (&record)[SETTINGS_WORDS])
 {
     while (next_slot < SLOTS) {
         const uint32_t slot = next_slot++;
         bool good = true;
         for (uint32_t i = 0; i < SETTINGS_WORDS && good; i++) {
-            good = program(word(page, slot, i + 1), record[i]);
+            good = settings_program(word(page, slot, i + 1), record[i]);
         }
-        good = good && program(word(page, slot, SLOT_WORDS - 1), checksum(newest + 1, record)) &&
-               program(word(page, slot, 0), newest + 1);
+        good = good && settings_program(word(page, slot, SLOT_WORDS - 1), checksum(newest_number + 1, record)) &&
+               settings_program(word(page, slot, 0), newest_number + 1);
         if (good) {
-            newest++;
+            newest_number++;
             return true;
         }
         if (blank(page, slot)) {  // flash takes nothing at all
@@ -121,12 +121,12 @@ bool append(const uint32_t (&record)[SETTINGS_WORDS])
 bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
 {
     bool found = false;
-    newest = 0;
+    newest_number = 0;
     page = 0;
     for (uint32_t p = 0; p < PAGES; p++) {
         for (uint32_t slot = 0; slot < SLOTS; slot++) {
             const uint32_t number = word(p, slot, 0);
-            if (number == BLANK || (found && number <= newest)) {
+            if (number == BLANK || (found && number <= newest_number)) {
                 continue;
             }
             uint32_t data[SETTINGS_WORDS];
@@ -137,7 +137,7 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
                 continue;
             }
             found = true;
-            newest = number;
+            newest_number = number;
             page = p;
             for (uint32_t i = 0; i < SETTINGS_WORDS; i++) {
                 record[i] = data[i];
@@ -152,7 +152,7 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
         }
         next_slot = first_free(page);
         if (found) {
-            append(record);  // if this fails, the old page still holds it
+            settings_append(record);  // if this fails, the old page still holds it
         }
     }
     return found;
@@ -160,7 +160,7 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
 
 bool settings_flash_save(const uint32_t (&record)[SETTINGS_WORDS])
 {
-    return !motor_active() && append(record);
+    return !motor_active() && settings_append(record);
 }
 
 }  // namespace Siyi_A8

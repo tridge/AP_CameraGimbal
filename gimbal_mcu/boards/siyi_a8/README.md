@@ -36,7 +36,7 @@ which is the same zero vector with another duty. Ours is deliberate: one off val
 
 | Priority | Runs | Does |
 | --- | --- | --- |
-| `0x00` | Tick, 4 kHz | Asks for a sensor round, counts lost frames, watches for stalls. Never masked |
+| `0x00` | Tick, 4 kHz | Asks for a sensor round, counts lost frames, watches for stalls. Held back only for the nine writes of a motor update or stop |
 | `0x40` | Sensor interrupt | Reads IMU and encoders. Then `motor_tick()` turns the newest complete demand into nine compares |
 | `0x80` | Control, every frame | `control.cpp`: disarm, arming, the core's `Pointing`, new demand, status |
 | `0xC0` | USB | |
