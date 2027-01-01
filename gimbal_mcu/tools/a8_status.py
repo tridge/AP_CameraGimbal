@@ -162,6 +162,10 @@ def write_private(path, result):
         handle.write("\n")
 
 
+RETRY = ("Unplug USB and power. Wait 5 seconds. Connect power, then USB. Run: a8_update.py identify\n"
+         "Then run the same command again.")
+
+
 def run(args, bus, ui):
     import a8_update as up          # imports this module, so not at the top
     updater = up.Updater(bus, ui)
@@ -206,9 +210,11 @@ def run(args, bus, ui):
         return up.NOT_CONFIRMED if found else up.OK
     except (up.Stop, up.LinkLost, up.PortUnavailable) as error:
         ui.say(f"STOPPED: {str(error).rstrip('.') or 'the USB connection was lost'}. Nothing was changed.")
+        ui.say("NEXT: " + up.runnable(getattr(error, "step", None) or RETRY))
         return up.REFUSED
     except OSError as error:
         ui.say(f"STOPPED: cannot write {args.out}: {error.strerror}. Nothing was changed.")
+        ui.say("NEXT: Give --out a new file name in a folder that you can write to, and run the command again.")
         return up.REFUSED
     finally:
         updater.close()
@@ -228,14 +234,15 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.command == "measure" and os.path.lexists(args.out):
-        print(f"STOPPED: {args.out} exists. Choose a new name. No gimbal was contacted.")
+        print(f"STOPPED: {args.out} exists. No gimbal was contacted.\n"
+              "NEXT: Give --out a new file name and run the command again.")
         return 2
     import a8_update
     from a8_usb_serial import SystemBus     # the only use of the real serial code
     try:
         bus = SystemBus()
     except a8_update.PortUnavailable as error:
-        print(f"STOPPED: {error} No gimbal was contacted.")
+        print(f"STOPPED: {error} No gimbal was contacted.\nNEXT: Put that right, then run the same command again.")
         return 2
     return run(args, bus, a8_update.Console())
 

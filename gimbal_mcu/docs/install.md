@@ -1,128 +1,120 @@
-# Install the gimbal firmware over USB, or go back to stock
+# Install this project's firmware on an A8 mini, or go back to stock
 
-**Nobody has tried this on a real gimbal.** Every step marked *(untried)* has only run in
-simulation or has not run at all. Do not use it on a gimbal you cannot afford to lose.
+**Nobody has tried this on a real camera or gimbal.** The camera package was built once as a trial, but it has
+not run on a camera. The gimbal steps have only run in simulation. Do not use a gimbal you cannot afford to lose.
 
-This changes the gimbal firmware only. The camera has its own firmware, installed from microSD.
+**There is no release package for the gimbal yet.** The only one has `motors-locked` in its name and is for
+a bench test. Step 1 works with it, and then sends you to the bench test.
 
-## Order
+The A8 mini has two firmwares. The camera's comes from a microSD card, the gimbal's over USB. The card cannot
+install the gimbal's.
 
-1. **Camera first**, from microSD. The new camera firmware works with stock gimbal firmware.
-2. **Then the gimbal**, over USB, as below.
+## Have ready
 
-Returning to stock goes the other way: the gimbal first, then the camera.
+* An A8 mini with **camera v0.3.7 and gimbal 0.4.9**. Only this stock pair has been studied with both of our
+  firmwares. SIYI ships gimbal 0.4.12 with camera v0.3.8: put camera v0.3.7 on first, with SIYI's own card
+  file. The gimbal tool also accepts 0.4.12, as a start and as the way back.
+* SIYI's card file for camera v0.3.7, and SIYI's gimbal firmware. Unpack SIYI's pack and use the file named
+  `A8 mini Gimbal Firmware ... .bin`. Below it is called `STOCK_FILE`.
+* **A full 512 KiB flash backup of this unit's gimbal board, read by SWD, and the probe that made it.** Until
+  someone has tried USB recovery on a real gimbal, do not start without them.
+* A FAT32 microSD card, a USB-C cable that carries data, and a Linux or macOS computer with Python 3.9 or newer.
 
-With new gimbal firmware and an old camera build the gimbal stays limp. Its motors stay off until the camera
-has shown that it knows this firmware, and no request moves anything. Install the new camera firmware and
-restart. Nothing is damaged. *(simulation only)*
+## Steps
 
-## What you need
+Unpack the gimbal package and run the `a8_update.py` commands in its folder, where `manifest.json` is. Each run
+leaves a log file there, without the unit's identifier.
 
-* An A8 mini with stock gimbal firmware 0.4.9 or 0.4.12, and its normal power supply.
-* A USB-C cable that carries data.
-* A Linux or macOS computer with Python 3.9 or newer. Nothing else to install.
-* The replacement package, and a stock image to go back to. The tool knows stock 0.4.9 and 0.4.12.
-  A full 512 KiB chip capture that holds stock 0.4.9 also works.
-
-Run the commands from `gimbal_mcu/tools`. Each run writes a log file in the current folder. The log
-leaves out the unit's identifier.
-
-## First install
-
-1. **Check the files.** No gimbal is needed.
+1. **Check the gimbal package.** Nothing is connected. On a Mac use `shasum -a 256 -c` for the first line.
 
    ```sh
-   python3 a8_update.py check PACKAGE
-   python3 a8_update.py check STOCK_FILE
+   sha256sum -c SHA256SUMS
+   python3 tools/a8_update.py check . --allow-diagnostic
+   python3 tools/a8_update.py check STOCK_FILE
    ```
 
-   You should see `All file checks passed` twice. If not, download the file again. Do not continue.
+   Expect `OK` for every file, then `All file checks passed` twice. If not, get that file again.
+   * `motors disabled`: this is the bench package. Nothing is wrong with it. **Leave this list now** and
+     follow [first-bench-test.md](first-bench-test.md) from its first step to its last.
+   * `motors enabled`: go on with step 2.
 
-2. **Connect the gimbal** *(untried)*. Disarm the vehicle and remove the propellers. Support the
-   camera, because it goes limp during the install. Connect power first, then USB. Unplug any other
-   A8 mini.
-
-3. **See what is connected** *(untried)*.
+2. **Get the camera's card file.** There is no download yet. Build it on an x86-64 computer with Debian or
+   Ubuntu, in a clone of this project. The first command installs what is missing, such as `mkfs.jffs2` from
+   the package `mtd-utils`. Choose a version such as `v0.1.0`. Without one the camera reports 0.0.0, and
+   ArduPilot ignores it.
 
    ```sh
-   python3 a8_update.py identify
+   python3 tools/install_build_environment.py --targets a8
+   make a8 MT11_VERSION=vX.Y.Z
    ```
 
-   You should see `Found: A8 mini, stock 0.4.9, unit ...` and four characters.
-   * `No A8 mini was found`: check the power, then try another cable.
-   * `No permission`: on Linux, add yourself to the group named in the message and log in again.
-   * `Another program is using`: close other serial programs. On Linux, ModemManager can hold a new
-     port for a short time. Wait a minute and try again.
+   Expect `build/A8_FW_ArduPilot_vX.Y.Z_....bin`.
 
-4. **Do a dry run** *(untried)*. This writes nothing.
+3. **Install the camera firmware.** Copy that file to the top folder of the card, as the only firmware file
+   there, and name it exactly `SIYI_4K_MINI_UpgradeSD.bin`. Compare the checksums of the copy and the original.
+   Put the card into the camera while it is off. Switch it on and leave the power on.
+
+4. **Check the camera.** Open `http://192.168.144.25/` (user `admin`, password `ardupilot`). Your computer needs
+   an address such as 192.168.144.10. Expect your version on the Status page and a picture on the Live page. The
+   card file deletes itself. The gimbal still runs stock and should stabilize. If not, go back to stock.
+
+5. **Connect the gimbal.** Disarm, remove the propellers and hold the camera, since it will go limp. Connect
+   power first, then USB. Unplug any other A8 mini.
 
    ```sh
-   python3 a8_update.py install PACKAGE --stock STOCK_FILE
+   python3 tools/a8_update.py identify
+   python3 tools/a8_update.py install . --stock STOCK_FILE
    ```
 
-   You should see `Dry run. Nothing was written.`
+   Expect `Found: A8 mini, stock ...`, then `Dry run. Nothing was written.`
 
-5. **Install** *(untried)*.
+6. **Install.** Type the line that the tool shows. Expect a rising percentage. Do not unplug anything.
 
    ```sh
-   python3 a8_update.py install PACKAGE --stock STOCK_FILE --write
+   python3 tools/a8_update.py install . --stock STOCK_FILE --write
    ```
 
-   Type the line the tool shows, exactly. You should then see `Writing` and a rising percentage. Do
-   not unplug anything while it counts.
+7. **Restart when it says `DO THIS NOW`.** Unplug USB **and** power, wait 5 seconds, connect power, then USB in
+   the same socket. You have five minutes. Expect `SUCCESS`. After any other ending, do what `NEXT` says.
 
-6. **Restart when asked** *(untried)*. When you see `DO THIS NOW`, unplug USB and power. Wait
-   5 seconds. Connect power first, then USB in the **same socket**. You have five minutes.
-
-   If it says that the gimbal kept its power, one of the two cables was still connected. Repeat.
-
-7. **Wait for `SUCCESS`** *(untried)*. The gimbal has then reported the right version and build three
-   times in a row, no faults, and that it recorded that USB can reach it. Any other ending is not a
-   success. Follow the `NEXT` line.
-
-**If USB never works with the new firmware** *(untried)*, the gimbal goes back to its factory loader by
-itself: switch it on nine times, for two seconds or longer. Once `SUCCESS` was shown, normal use without a
-cable does not count, and 33 starts of about two seconds in a row do the same.
-
-**Diagnostic packages.** A package whose motors are locked is refused without `--allow-diagnostic`. The
-gimbal stays limp with it until you restore stock. Use [first-bench-test.md](first-bench-test.md) for it.
-
-**Running motors.** The replacement firmware does not refuse an update while its motors run. It turns them
-off and restarts. The tool therefore asks first, and you must type `turn the motors off`.
-
-Success does not show that the motors are safe. Follow the separate bench test before powered movement.
+8. **Test the motors on a bench** before any flight. `SUCCESS` does not show that they are safe.
 
 ## Go back to stock
 
-*(untried)* This works from the replacement firmware and from the factory loader.
+The gimbal first, then the camera.
 
-```sh
-python3 a8_update.py restore STOCK_FILE            # dry run
-python3 a8_update.py restore STOCK_FILE --write
-```
+1. Connect as in step 5 and run this, then follow step 7. Expect `SUCCESS. The gimbal runs stock`.
 
-Follow steps 5 to 7 above. You should see `SUCCESS. The gimbal runs stock` and the version. Then
-check that the gimbal stabilizes as before. The tool never writes to the calibration pages, but it
-cannot read them back. Settings saved by the replacement firmware also stay in the gimbal. Stock does not
-use them, and the replacement finds them again if you install it later. If they are ever damaged it uses
-its built-in values.
+   ```sh
+   python3 tools/a8_update.py restore STOCK_FILE --write
+   ```
 
-## If it stops
+2. Put SIYI's card file for camera v0.3.7 on the card as `SIYI_4K_MINI_UpgradeSD.bin` and switch the camera on,
+   as in step 3.
 
-Every failure prints three lines: `STOPPED` (why), `STATE` (how the gimbal is now) and `NEXT` (what to do).
+The tool never writes to the calibration pages. Our settings stay in the gimbal, where stock does not use them.
 
-| Exit status | State | What to do |
-| ---: | --- | --- |
-| 0 | The command finished | Nothing |
-| 2 | Gimbal firmware not changed | Fix the problem and run the command again |
-| 3 | In the factory loader. It does not stabilize. It is not damaged | Run the same command again, or restore stock |
-| 4 | Written or nearly written, but not confirmed. Do not fly | Restart it as in step 6, run `identify`, then restore stock if in doubt |
+## If something goes wrong
 
-* **Found in the factory loader.** The tool asks you to restart the gimbal before it writes, and checks
-  that it did. Skipping this could leave a gimbal that only SWD can recover. Never exchange gimbals while
-  the tool runs. In its loader a gimbal does not say which one it is.
-* **`Another run of this tool is active`.** Only one run is allowed at a time on a computer.
-* **`The new firmware did not start`.** Do not install that package again. Restore stock.
-* **Nothing is found after two restarts and a second cable.** If a replacement was installed, switch the
-  power on for two seconds and off again, 9 times, or 33 times if `SUCCESS` was ever shown *(untried)*.
-  It should then wait in its loader, and `restore` works. If not, recovery needs an SWD probe on the gimbal board.
+A failure prints `STOPPED` (why), `STATE` (how the gimbal is now) and `NEXT` (what to do).
+
+| Exit status | The gimbal |
+| ---: | --- |
+| 2 | Not changed |
+| 3 | Waits in its factory loader, or was asked to go there. Limp, not damaged |
+| 4 | Written or nearly written, but not confirmed. Do not fly |
+
+* **Too slow with the restart in step 7?** Restart it now and run `identify`. If it shows your version and
+  `HEALTHY` (health 1, faults 0x00000000), the installation worked.
+* **The power was cut during a transfer.** That is allowed at any time. The loader then waits for a new
+  transfer. Run the same command again *(simulation only)*. Always do the restarts that the tool asks for, and
+  never exchange gimbals or use another tool in between: a transfer without them can leave a gimbal that only
+  SWD can repair.
+* **USB finds nothing** after two restarts and a second cable, with our gimbal firmware installed: switch the
+  power on for two seconds and off again, **33 times in a row**. Do not stop early to look, since a longer start
+  can begin the count again. Then run `identify`. It should find the factory loader, and `restore` works.
+  *(simulation only)* Only if it still finds nothing is the SWD probe needed.
+* **`No permission`**: on Linux, add yourself to the group in the message and log in again. **`Another program
+  is using`**: close other serial programs, wait a minute and try again.
+* **Limp, with our gimbal firmware and another camera firmware**: the motors stay off until the camera knows
+  this gimbal firmware. Do steps 2 to 4.

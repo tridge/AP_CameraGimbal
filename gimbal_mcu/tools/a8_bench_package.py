@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build the motor-locked bench package of the A8 gimbal MCU from the committed sources.
 
-    a8_bench_package.py [OUTPUT]        default build/a8-mcu-bench
+    A8_MCU_IMAGE=full-512KiB.bin a8_bench_package.py [OUTPUT]        default build/a8-mcu-bench
 
 Exports HEAD twice, builds each copy in its own folder, and stops unless every byte agrees.
+It also stops if any file holds a number from the saved pages of the captured gimbal, A8_MCU_IMAGE.
 Uncommitted changes are never in the package. The same commit and compiler give the same zip.
 """
 import gzip
@@ -12,7 +13,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -35,7 +38,8 @@ The image also contains parts of the compiler's run-time libraries: libgcc and l
 GPL version 3 with the GCC Runtime Library Exception) and newlib (several permissive licences). The
 compiler's own licence file follows.
 
-It contains no vendor firmware and no data from any gimbal.
+It contains no vendor firmware and no calibration value of the gimbal that was studied. The program that
+makes this package searches every file for those values, also in the sources, and stops if it finds one.
 
 """
 
@@ -68,10 +72,60 @@ def check_image(image):
         raise Problem("this is not the image with locked motors")
 
 
+SAVED = range(0x7D800, 0x7F800, 4)      # calibration and saved settings in a capture
+NUMBER = re.compile(rb"(?<![\w.])\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|(?<![\w.])\.\d+(?:[eE][-+]?\d+)?")
+# The camera's headers and the licences are full of ordinary numbers. One that agrees is chance there.
+ORDINARY = ("source/include/", "source/COPYING", "source/THIRD_PARTY", "COPYING", "LICENSES")
+
+
+def unit_words(capture):
+    """The words in the saved pages that are not in the stock program, so not its defaults."""
+    stock = capture[0x3800:0x3800 + 258048]
+    words = {capture[a:a + 4] for a in SAVED}
+    return {w for w in words if len(set(w)) > 1 and w not in stock}
+
+
+def unit_data(files, capture):
+    """Names of the files that hold a number of the captured unit, as bytes or as text."""
+    words = unit_words(capture)
+    values = {abs(v) for w in words for v in struct.unpack("<f", w) if 1e-6 < abs(v) < 1e7}
+    if not values:
+        raise Problem("the captured image holds no calibration, so nothing could be compared")
+    raw = words | {struct.pack(f, v) for v in values for f in (">f", "<d", ">d")}
+    hexadecimal = {text for w in words for text in (w.hex().encode(), w[::-1].hex().encode())}
+    whole = {v for v in values if v.is_integer()}
+    rounded = {n: {float(f"{v:.{n - 1}e}") for v in values} for n in range(5, 10)}
+    found = []
+    for name, data in files.items():
+        hits = {w for w in raw if w in data}
+        if b"\0" not in data:
+            hits |= {h for h in hexadecimal if h in data.lower()}
+            for text in set(NUMBER.findall(data)):
+                digits = len(re.sub(rb"[eE].*|\.", b"", text).lstrip(b"0"))
+                number = float(text)
+                if number in whole or digits >= 5 and number in rounded[min(digits, 9)]:
+                    hits.add(number)
+        if len(hits) > name.startswith(ORDINARY):
+            found.append(name)
+    return found
+
+
+def check_no_unit_data(files):
+    path = Path(os.environ.get("A8_MCU_IMAGE", ""))
+    if not path.is_file() or path.stat().st_size != up.CAPTURE_SIZE:
+        raise Problem("set A8_MCU_IMAGE to the captured 512 KiB image, so that its calibration can be searched for")
+    capture = path.read_bytes()
+    with tarfile.open(fileobj=io.BytesIO(files["source.tar.gz"])) as tar:
+        sources = {f"source/{m.name}": tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+    if found := unit_data({**{n: d for n, d in files.items() if n != "source.tar.gz"}, **sources}, capture):
+        raise Problem("these files hold calibration values of the captured gimbal: " + ", ".join(found))
+
+
 def write_zip(path, files):
+    """Everything in one top folder with the name of the zip."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(files.items()):
-            entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            entry = zipfile.ZipInfo(f"{path.stem}/{name}", (1980, 1, 1, 0, 0, 0))
             entry.compress_type, entry.create_system = zipfile.ZIP_DEFLATED, 3
             entry.external_attr = (0o755 if name.endswith((".py",)) else 0o644) << 16
             archive.writestr(entry, data)
@@ -112,6 +166,7 @@ def make(output):
         "COPYING.txt": committed("COPYING.txt"), "LICENSES.txt": NOTICES.encode() + licence.read_bytes(),
         "source.tar.gz": packed.getvalue(),
         **{f"tools/{name}": committed(f"gimbal_mcu/tools/{name}") for name in TOOLS}}
+    check_no_unit_data(files)
     files["SHA256SUMS"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
                                   for name, data in sorted(files.items())).encode()
     name = f"a8-gimbal-mcu-{manifest['version']}-motors-locked-{manifest['build_id'][:12]}"

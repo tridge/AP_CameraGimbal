@@ -61,7 +61,8 @@ def package_contents():
     """Complete, consistent, equal to the tree under test, and free of vendor and unit data."""
     path = package()
     with zipfile.ZipFile(path) as archive:
-        files = {name: archive.read(name) for name in archive.namelist()}
+        files = {name.removeprefix(path.stem + "/"): archive.read(name) for name in archive.namelist()}
+        need(all(name.startswith(path.stem + "/") for name in archive.namelist()), "one top folder")
     sums = dict(reversed(line.split("  ")) for line in files["SHA256SUMS"].decode().splitlines())
     need(sums == {n: hashlib.sha256(d).hexdigest() for n, d in files.items() if n != "SHA256SUMS"}, "checksums")
     folder = path.with_suffix("")
