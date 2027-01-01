@@ -722,8 +722,11 @@ command to read flash, so the installer cannot copy the old image off a stock un
 
 * **Finished images** — The loader does not clear its ready word when a new transfer
   starts. Overwriting a finished image before the unit restarts can leave a broken
-  image marked ready, and then only SWD recovers it. The updater must prove that a
-  unit found in its loader has restarted before it sends the first block.
+  image marked ready, and then only SWD recovers it. The updater must prove that the
+  loader has just started before it sends the first block. The loader never reports
+  its ready word. It answers an empty finish request (length 0, sum 0) only if a
+  transfer was begun since it started, but a refused begin hides a finished one.
+  So `a8_update.py` also demands that the same run saw the loader start.
 * **Receive buffer** — 160 bytes without a start byte or a framing error block the
   loader's receiver until its power is cycled.
 * **Identity** — The loader and stock firmware answer command 0x0A with the

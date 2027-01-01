@@ -100,13 +100,9 @@ class Guard(Case):
         self.hidden()
         owner = Owner(self.bus)
         owner.on_power_cycle = lambda: self.bus.unplug(self.unit_, power=False)
-        begins = []
 
-        def on_write(data):
-            if base.frame_command(data) == proto.CMD_BEGIN:
-                begins.append(data)
-                return b"" if len(begins) == 1 else data
-            return data
+        def on_write(data):     # every mark is lost until the owner has pulled the cable once
+            return b"" if base.frame_command(data) == proto.CMD_BEGIN and not owner.cycles else data
         self.bus.on_write = on_write
         self.assertEqual(self.install(owner=owner), up.IN_LOADER)
         self.assertEqual(self.hazards, [])

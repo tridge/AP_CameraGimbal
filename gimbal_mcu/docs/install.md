@@ -100,9 +100,11 @@ Every failure prints three lines: `STOPPED` (why), `STATE` (how the gimbal is no
 | 3 | In the factory loader. It does not stabilize. It is not damaged | Run the same command again, or restore stock |
 | 4 | Written or nearly written, but not confirmed. Do not fly | Restart it as in step 6, run `identify`, then restore stock if in doubt |
 
-* **Found in the factory loader.** The tool asks you to restart the gimbal before it writes. This
-  matters. Skipping it could leave a gimbal that USB cannot recover, so the tool checks that the
-  restart happened.
+* **Found in the factory loader.** The tool asks you to restart the gimbal before it writes, and checks
+  that it did. Skipping this could leave a gimbal that only SWD can recover. Never exchange gimbals while
+  the tool runs. In its loader a gimbal does not say which one it is.
+* **`Another run of this tool is active`.** Only one run is allowed at a time on a computer.
 * **`The new firmware did not start`.** Do not install that package again. Restore stock.
-* **Nothing is found after two restarts and a second cable.** This tool cannot help. Recovery needs
-  an SWD probe on the gimbal board.
+* **Nothing is found after two restarts and a second cable.** If a replacement was installed, switch the
+  power on for two seconds and off again, 33 times *(untried)*. It should then wait in its loader, and
+  `restore` works. If not, recovery needs an SWD probe on the gimbal board.
