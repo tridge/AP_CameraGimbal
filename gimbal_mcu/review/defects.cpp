@@ -1,0 +1,54 @@
+// Each case asserts the documented or safe behaviour. A FAIL is a reproduced defect.
+#include "rig.h"
+int main(int n, char **v) {
+    auto want = [&](const char *c) { return n < 2 || !strcmp(v[1], c); };
+    if (want("lease")) { // owner is gone after 4 s, another source sends refused takeovers
+        Rig r; r.fly(4); Command c = order(Mode::ANGLE, 2, 0, 0, 0, 0, 1, Source::CAMERA); c.takeover = true; r.fly(12, c);
+        check("a stranger's refused takeover must not renew the dead owner's lease", r.out.state != State::ACTIVE, int(r.out.lease_source));
+    }
+    if (want("lease-replay")) { // and it must not make the owner's queued command look replayed
+        Rig r; r.fly(4); Command mine = order(Mode::HOLD, 7, 0, 0, 0, 0); mine.receipt_us = r.us() + 250; mine.expiry_us += mine.receipt_us;
+        r.run(.002); Command c = order(Mode::ANGLE, 2, 0, 0, 0, 0, 1, Source::CAMERA); c.takeover = true; r.send(c);
+        r.step(&mine); r.run(.001); check("a stranger's refused takeover must not block the owner's stop", r.last == Command_Result::ACCEPTED, int(r.last));
+    }
+    if (want("lost-stop")) { // STOP and a later command inside one controller period
+        Rig r; r.fly(4); r.send(order(Mode::RATE, 2, 2, 0, -20 * D, 0, 4)); r.run(.5); const uint64_t now = r.us() + 250;
+        while (r.tick % 4 != 2) r.step();
+        Command stop = order(Mode::HOLD, 7, 0, 0, 0, 0); stop.receipt_us = r.us() + 250; stop.expiry_us += stop.receipt_us; r.step(&stop);
+        Command junk = order(Mode::ANGLE, 2, 0, 0, 0, 0, 1, Source::CAMERA); junk.receipt_us = r.us() + 250; junk.expiry_us += junk.receipt_us; r.step(&junk);
+        const double e = r.plant.elevation(); r.run(1.5); (void)now;
+        check("a stop survives another source's command in the same millisecond", fabs(r.plant.elevation() - e) < 3 * D, (r.plant.elevation() - e) / D);
+    }
+    if (want("clear")) { // clear_fault() is refused while ACTIVE, so it must change nothing
+        Rig r; r.fly(4, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0)); r.fly(3, order(Mode::ANGLE, 2, 2, 0, -60 * D, 0)); const double e = r.plant.elevation(); double off = 0;
+        const bool cleared = r.pointing.clear_fault(); r.run(1.5, [&] { off = std::fmax(off, fabs(r.plant.elevation() - e)); });
+        check("refused clear_fault() leaves a flying gimbal alone", cleared || off < 2 * D, off / D);
+    }
+    if (want("nan")) { // only yaw is commanded, MAVLink style NaN means "ignore"
+        Rig r; r.fly(4); r.send(order(Mode::ANGLE, 4, 0, NAN, NAN, 30 * D, 3)); r.run(2.5);
+        check("accepted yaw target moves although ignored axes are NaN", r.last != Command_Result::ACCEPTED || fabs(r.plant.joint[2] - 30 * D) < 2 * D, r.plant.joint[2] / D);
+    }
+    if (want("range")) { Rig r; r.fly(4); r.send(order(Mode::ANGLE, 2, 2, 0, -150, 0, 3)); r.run(2.5); // rad
+        check("accepted target beyond 100 rad is limited like one of 99", r.last != Command_Result::ACCEPTED || r.plant.elevation() < -80 * D, r.plant.elevation() / D); }
+    if (want("hold")) { // "stop and hold the measured pose" with the target out of reach
+        Rig r; double nose = 0; r.vehicle = [&](double) { return Own::Vehicle{{0, nose, 0}, {}}; }; r.fly(4);
+        auto lift = [&](double to, double s) { const double from = nose; const long k = std::lround(s * 10); for (long i = 1; i <= k; i++) { const double a = nose, b = from + (to - from) * i / k; Command c = order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0); r.send(c); for (int j = 0; j < 395; j++) { nose = a + (b - a) * (j + 1) / 395; r.step(); } } };
+        lift(30 * D, 3); r.fly(4, order(Mode::ANGLE, 2, 2, 0, -80 * D, 0)); const double stopped = r.plant.elevation(); // joint limit -90 from a nose at +30
+        r.send(order(Mode::HOLD, 7, 2, 0, 0, 0)); r.fly(.5); lift(0, 3); r.fly(2);
+        check("HOLD at a joint limit keeps the measured elevation", fabs(r.plant.elevation() - stopped) < 3 * D, (r.plant.elevation() - stopped) / D);
+    }
+    if (want("flip")) { // lock, looking 120 degrees left, one knock
+        Rig r; r.fly(4); r.fly(3, order(Mode::ANGLE, 4, 0, 0, 0, -120 * D)); r.fly(.5, order(Mode::HOLD, 7, 4, 0, 0, 0)); const double h = r.plant.heading(); double worst = 0;
+        r.plant.outside[2] = 1500; for (int i = 0; i < 400; i++) r.step(); r.plant.outside[2] = 0; 
+        r.fly(8, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] { worst = std::fmax(worst, fabs(wrap(r.plant.heading() - h))); });
+        check("a knock in lock mode does not turn the camera to the other side", worst < 60 * D, worst / D);
+        check("and it ends near the old heading", fabs(wrap(r.plant.heading() - h)) < 30 * D, wrap(r.plant.heading() - h) / D);
+    }
+    if (want("resume")) { // losing the attitude "cancels the target": a rate must not come back by itself
+        Rig r; r.fly(4); r.send(order(Mode::RATE, 2, 2, 0, -15 * D, 0, 4.9)); r.run(.3);
+        r.tamper = [&](Rig &q) { if (q.t() > 4.4 && q.t() < 4.42) for (auto &g : q.in.imu.gyro) g = int16_t(32760 + (q.tick & 3)); };
+        bool lost = false; r.run(4, [&] { lost |= r.state() == Stabiliser_State::CENTRE; }); const double a = r.plant.elevation(); r.run(.4);
+        check("attitude was lost", lost); check("a rate does not resume after the attitude was lost", fabs(r.plant.elevation() - a) < 1 * D, (r.plant.elevation() - a) / D);
+    }
+    return failures != 0;
+}
