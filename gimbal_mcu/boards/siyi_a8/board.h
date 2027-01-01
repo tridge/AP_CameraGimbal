@@ -215,6 +215,7 @@ void motor_off();           // any context. Counts as a trip if they were driven
 bool motor_hold(bool pause);  // main loop. Nothing is driven from a true answer to motor_release(),
                               // for flash writes. Driven motors refuse, or with pause they wait
 void motor_release();
+bool motor_reduced();         // to stock's 2 V, after too much current for too long
 void motor_stop();          // main loop, on request. Off, and no fault
 bool motor_active();
 void motor_frame_lost();  // tick, when too many frames in a row are missing

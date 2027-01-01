@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -1424,13 +1425,44 @@ def motor_trips():
         x.put("test_update_request", 1)
         need(x.run(0.5) == "software" and x.r32(STATE) == FF, "refused with motors off")
 
+
+    def low_supply(x):
+        adc(2, 13, 1127)(x)
+        need(x.run(0.9) is None and x.motors() == "driven", f"{x.motors()}, {x.get('motor_trip_reasons'):#x}")
+
+    def spread(x):
+        c = [x.r32(a) & 0xFFFF for a in COMPARES]
+        return max(max(c[i:i + 3]) - min(c[i:i + 3]) for i in (0, 3, 6))
+
+    def current(code, limited):
+        """Stock: 10 s in 30 s at the limit reduce every axis to 2 V, and nothing goes off."""
+        def run(x):
+            x.put("motor_bench_deadline", x.get("ticks") + 400000)
+            for axis in range(3):
+                x.put("motor_bench_demand_v", 4.0, axis)
+            x.run(0.05)
+            full = spread(x)
+            adc(1, 7, code)(x)
+            x.run(9.9)
+            need(x.motors() == "driven" and spread(x) == full, f"reduced too early, {spread(x)} of {full}")
+            x.run(0.3)
+            need(x.motors() == "driven" and x.reset_cause is None, x.motors())
+            need(abs(spread(x) / full - (0.5 if limited else 1)) < 0.02, f"{spread(x)} of {full}")
+            if limited:
+                need(x.status()[0] == 2, "not reported")
+                adc(1, 7, 0x800)(x)
+                x.put("current_checks", 29990)
+                x.run(0.05)
+                need(spread(x) == full, "still reduced after a good window")
+        return run
+
     return each_forked(active(), [
         ("loader request", update),
-        ("supply 9.99 V", trip(16, adc(2, 13, 1127), adc(2, 13, 1400), 0.9)),
+        ("supply 9.99 V, as stock", low_supply),
         ("supply zero", trip(16, adc(2, 13, 0), adc(2, 13, 1400))),
         ("supply saturated", trip(16, adc(2, 13, 4095), adc(2, 13, 1400))),
         ("supply readings stop", trip(16, lambda x: setattr(x, "adc_hang", True))),
-        ("current", trip(32, adc(1, 7, 2823), adc(1, 7, 2822), 0.3)),
+        ("current", current(2823, True)), ("current below the limit", current(2822, False)),
         ("encoder line low", trip(8, encoders([0, 0, 0]), encoders(good))),
         ("encoder line high", trip(8, encoders(None), encoders(good))),
         ("not a number", trip(64, lambda x: x.put("motor_bench_demand_v", float("nan"), 1),
@@ -1439,6 +1471,52 @@ def motor_trips():
         ("permit withdrawn", trip(1, lambda x: x.put("motor_bench_permits", 7),
                                   lambda x: x.put("motor_bench_permits", 15))),
         ("demand expired", trip(128, lambda x: None, None, 1.1))])
+
+
+LIMITS = Path(os.environ.get("A8_LIMITS", Path.home() / "gimble-re-control/firmware/evidence/motor-hardware/limits.json"))
+
+
+def stock_limits():
+    """Our motor limits are stock's, as its evidence has them. Only a bench differs, by half the time under load."""
+    if not LIMITS.is_file():
+        raise Blocked(f"no {LIMITS}")
+    stock = json.loads(LIMITS.read_text())["limits"]
+    board = CHECKED / "boards/siyi_a8"
+    lines = [line for line in (board / "limits.h").read_text().split("namespace Stock {")[1].split("}")[0].splitlines() if line]
+    for line in lines:
+        found = re.fullmatch(r"constexpr \w+ (\w+) = ([\d.]+)f?;\s+// (\w+) (0x\w+)", line)
+        need(found, f"no source: {line}")
+        name, value, key, address = found.groups()
+        need(abs(float(value) - stock[key]["value"]) < 1e-6 and address.lower() == stock[key]["address"].lower(),
+             f"{name} is {value}, stock {stock[key]['value']} at {stock[key]['address']}")
+    vector = float(re.search(r"VECTOR_MAX = ([\d.]+)f", (CHECKED / "drivers/commutation.cpp").read_text()).group(1))
+    need(vector == stock["vector_max"]["value"], f"vector {vector}")
+
+    folder = Path(tempfile.mkdtemp(dir=BUILD))
+    (folder / "print.cpp").write_text("""
+#include <cstdio>
+#include "boards/siyi_a8/board_profile.h"
+int main()
+{
+    for (const auto &a : Siyi_A8::board_profile.axis) {
+        printf("%.9g %.9g %.9g %.9g %.9g %u %u\\n", a.voltage_max_v, a.overspeed_rads, a.protection.degraded_demand * a.voltage_max_v,
+               a.protection.startup_demand * a.voltage_max_v, a.protection.sustained_demand * a.voltage_max_v,
+               unsigned(a.protection.held_max_us), unsigned(a.protection.sustained_us));
+    }
+}
+""")
+    value = lambda key: stock[key]["value"]
+    for flight, share in ((0, 2), (1, 1)):
+        subprocess.run(["g++", "-std=c++17", f"-DSIYI_A8_FLIGHT_RULES={flight}", "-DGIMBAL_ALGORITHM_PID_VOLTAGE", "-I", CHECKED, "-I", SOURCE,
+                        "-I", board, "-o", folder / "print", folder / "print.cpp", board / "board_profile.cpp"], check=True)
+        rows = subprocess.run([folder / "print"], capture_output=True, text=True, check=True).stdout.splitlines()
+        want = (value("state0_output_max"), value("state0_rate_demand_max"), value("state1_output_max"), value("state2_output_max"),
+                value("sustained_leak"), value("state1_stall_time") * 250, value("sustained_off_at_2V") * 1000 / share)
+        for row in rows:
+            need(all(abs(float(a) - b) <= 1e-6 * b for a, b in zip(row.split(), want)), f"flight {flight}: {row}, stock {want}")
+        need(len(rows) == 3, rows)
+    shutil.rmtree(folder)
+    return f"{len(lines)} constants and both profiles"
 
 
 def motor_sleep_option():
@@ -1481,7 +1559,8 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts,
     bad_mark_words, erase_refused, bad_proof_word, refused_loader_entry, guard_details, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
-    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, motor_sleep_option, host_logic)}
+    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits,
+    motor_sleep_option, host_logic)}
 CASES.update({name: (function,) for part in (whole_path, bus_cases) for name, function in part.CASES.items()})
 whole_path.S = bus_cases.S = sys.modules[__name__]
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
@@ -1559,6 +1638,10 @@ MUTANTS = {
                              "degc < limits_.setpoint_degc * 100.0f + 10.0f"),
     "heater-ignores-frozen": ("host-logic", "path", D + "heater_control.cpp",
                               "now_us - changed_us_ <= limits_.unchanged_us", "true"),
+    "limit-raised": ("stock-limits", "locked", B + "limits.h", "OUTPUT_MAX_V = 5.0f", "OUTPUT_MAX_V = 5.04f"),
+    "flight-times-halved": ("stock-limits", "locked", B + "limits.h", "Timing_Rule::BENCH ? 2 : 1", "Timing_Rule::BENCH ? 2 : 2"),
+    "start-demand-raised": ("stock-limits", "locked", B + "board_profile.cpp", "FIRST_DEMAND = START_V / OUTPUT_MAX_V", "FIRST_DEMAND = 0.5f"),
+    "current-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "current_limited = true;", "current_limited = false;"),
     "no-supply-check": ("motor-trips", "unlocked", B + "motor.cpp", "trips |= TRIP_SUPPLY;", ""),
     "pwm-mode-1": ("motor-config", "unlocked", B + "motor.cpp", "timer_setup(TIM3, 0, 0x7878", "timer_setup(TIM3, 0, 0x6868"),
     "swapped-phase": ("motor-equal-0", "bench", B + "motor.cpp", PHASE_BC.format("b", "c"), PHASE_BC.format("c", "b")),

@@ -41,7 +41,8 @@ void board_health_update()
     h.usb = Status_Health::UNKNOWN;
 #endif
     const bool degraded = !clock_state.crystal_ok || !imu_identified() || impaired(h.external_link) ||
-                          impaired(h.camera_link) || impaired(h.adc) || impaired(h.usb) || settings_flash_worn();
+                          impaired(h.camera_link) || impaired(h.adc) || impaired(h.usb) || settings_flash_worn() ||
+                          motor_reduced();
     h.overall = degraded ? Status_Health::DEGRADED : Status_Health::OK;
 }
 

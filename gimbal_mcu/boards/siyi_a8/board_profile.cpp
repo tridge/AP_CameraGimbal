@@ -1,22 +1,20 @@
 #include "board_profile.h"
 
 #include "core/units.h"
+#include "limits.h"
 #include "rules.h"
 
 namespace Siyi_A8 {
 
 using namespace Gimbal;
 
-// Where each value comes from is listed in README.md, "Where the limits and gains come from".
-// From stock: pitch and yaw travel [angle.limits_normal], 75 deg/s and 75 deg/s2 [angle_command],
-// the 5 V drive limit [max_vector], roll travel just inside the stop that stock assumes, and the
-// gains below. Everything in A8_PROTECTION and the overspeed limit is invented, hence synthetic.
-// The bench rules take the lowest value of each that still lets a healthy gimbal work in the
-// simulation: nobody is hurt by a motor that gives up too early on a bench.
-constexpr bool FLIGHT = TIMING == Timing_Rule::FLIGHT;
-constexpr float OVERSPEED_RADS = FLIGHT ? 6.0f : 2.7f;
-constexpr float REDUCED = FLIGHT ? 0.35f : 0.2f, FIRST_DEMAND = FLIGHT ? 0.3f : 0.2f;  // of 5 V
-constexpr uint32_t HELD_US = FLIGHT ? 60000000 : 5000000, STRAINED_US = FLIGHT ? 174000000 : 10000000;
+// Where each value comes from is listed in README.md, "Where the limits and gains come from". Voltages,
+// times under load and the highest speed are stock's, limits.h. Travel: pitch and yaw
+// [angle.limits_normal], roll just inside the stop that stock assumes. 75 deg/s and 75 deg/s2
+// [angle_command]. What is left in A8_PROTECTION finds a motor that is wired the wrong way, a joint
+// that is held and sensors that contradict each other. Stock has nothing like it, so it is ours.
+using namespace Stock;
+constexpr float REDUCED = REDUCED_V / OUTPUT_MAX_V, FIRST_DEMAND = START_V / OUTPUT_MAX_V;
 
 #define A8_PROTECTION                                                                          \
     {                                                                                          \
@@ -25,14 +23,14 @@ constexpr uint32_t HELD_US = FLIGHT ? 60000000 : 5000000, STRAINED_US = FLIGHT ?
             radians_from_deg(15.0f), 200000,                                                   \
             radians_from_deg(6.0f), 100000,                                                    \
             FIRST_DEMAND, radians_from_deg(1.0f), radians_from_deg(0.5f), 300000,              \
-            0.35f, 5000, 150000, REDUCED, radians_from_deg(3.0f), 200000, HELD_US, 0.38f, STRAINED_US \
+            0.35f, 5000, 150000, REDUCED, radians_from_deg(3.0f), 200000, STALL_US, SUSTAINED_V / OUTPUT_MAX_V, SUSTAINED_OFF_US \
     }
 
 #define A8_AXIS(min_deg, max_deg)                                                              \
     {                                                                                          \
         true, false, Drive_Kind::VOLTAGE, INPUT_ANGLE | INPUT_RATE, radians_from_deg(min_deg), \
             radians_from_deg(max_deg), 0.0f, radians_from_deg(3.0f), radians_from_deg(75.0f),  \
-            radians_from_deg(75.0f), OVERSPEED_RADS, 0.0f, 5.0f, A8_PROTECTION                           \
+            radians_from_deg(75.0f), RATE_DEMAND_MAX_RADS, 0.0f, OUTPUT_MAX_V, A8_PROTECTION \
     }
 
 const Profile board_profile = {

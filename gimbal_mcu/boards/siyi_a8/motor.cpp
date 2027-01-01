@@ -3,6 +3,7 @@
 // factory loader leaves it. The bench build (SIYI_A8_MOTOR_UNLOCK=1) drives the stock
 // registers, but only through the runtime gate below.
 #include "board.h"
+#include "limits.h"
 #include "registers.h"
 #include "retained.h"
 
@@ -51,6 +52,11 @@ bool motor_active()
 bool motor_hold(bool)
 {
     return true;
+}
+
+bool motor_reduced()
+{
+    return false;
 }
 
 void motor_release()
@@ -102,7 +108,6 @@ enum Trip : uint32_t {
     TRIP_UNHEALTHY = 4,     // switched off by the tick
     TRIP_ENCODER = 8,
     TRIP_SUPPLY = 16,
-    TRIP_CURRENT = 32,
     TRIP_DEMAND = 64,
     TRIP_EXPIRED = 128,
     TRIP_CONTROL_LATE = 256,  // control has not finished a step for 1 ms. Bench only
@@ -118,7 +123,9 @@ volatile uint32_t off_calls;
 bool new_request = true;  // motor_tick() only
 volatile bool held;  // for a flash write, see motor_hold()
 uint32_t off_seen;  // off_calls as the last update found it. motor_tick() only
-uint32_t current_ticks;
+uint32_t current_calls, current_checks, current_hits;
+uint64_t readings_us;  // last good supply and current readings
+volatile bool current_limited;
 Motor_Demand latest;  // written by control under mask_shared()
 
 bool demand_late()
@@ -185,6 +192,34 @@ void timer_setup(uint32_t timer, uint32_t slave, uint32_t ccmod1, uint32_t enabl
     reg32(timer + TIM_CCEN) = enable;
 }
 
+// Stock's only step against too much current: any reading at the limit in a third of the checks of a
+// window reduces every axis, for as long as later windows confirm it [current_monitor]. Which motor a
+// reading belongs to is unknown. Called at 4 kHz, stock looks at 1 kHz.
+void limit_current(const Adc_Frame &adc, bool good)
+{
+    if ((++current_calls & 3) != 0) {
+        return;
+    }
+    bool high = false;
+    for (uint16_t raw : adc.current_raw) {
+        high = high || (good && raw >= Stock::CURRENT_CODE);
+    }
+    current_hits += high ? 1 : 0;
+    current_checks++;
+    if (current_hits >= Stock::CURRENT_HITS) {
+        current_limited = true;
+        current_hits = current_checks = 0;
+    } else if (current_checks >= Stock::CURRENT_WINDOW) {
+        current_limited = false;
+        current_hits = current_checks = 0;
+    }
+}
+
+float reduced(float volts)
+{
+    return volts > Stock::REDUCED_V ? Stock::REDUCED_V : volts < -Stock::REDUCED_V ? -Stock::REDUCED_V : volts;
+}
+
 uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[ENCODER_COUNT])
 {
     uint32_t trips = 0;
@@ -213,25 +248,16 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
         trips |= TRIP_CONTROL_LATE;
     }
 
-    // Stock flags 10 V or below and ignores a zero reading. Here both inhibit, as does
-    // a saturated or old one. The supply never scales the demand: stock assumes 9 V.
+    // A reading of zero or full scale is a dead sensor. Stock does nothing to the motors at a low
+    // supply, and so does this. The supply never scales the demand: stock assumes 9 V.
     const Adc_Frame &adc = adc_latest();
     const uint64_t now = time_us();
-    const bool missing = adc.time_us == 0 || age_us(now, adc.time_us) > 200000;
-    if (missing ? adc.time_us == 0 || age_us(now, adc.time_us) > RULES.readings_max_age_us
-                : adc.supply_raw == 0 || adc.supply_raw >= 4090 || !(adc.supply_v > 10.0f)) {
+    const bool good = adc.time_us != 0 && adc.supply_raw != 0 && adc.supply_raw < 4090;
+    readings_us = good ? adc.time_us : readings_us;
+    if (readings_us == 0 || age_us(now, readings_us) > RULES.readings_max_age_us) {
         trips |= TRIP_SUPPLY;
     }
-    // Stock acts after 10 s above this reading [current_monitor]. Which motor each
-    // reading belongs to is unknown, so any of them stops all motors after 100 ms.
-    bool high = false;
-    for (uint16_t raw : adc.current_raw) {
-        high = high || (raw >= 2823 && !missing);
-    }
-    current_ticks = high ? current_ticks + 1 : 0;
-    if (current_ticks >= 400) {
-        trips |= TRIP_CURRENT;
-    }
+    limit_current(adc, good && age_us(now, adc.time_us) <= 200000);
     return trips;
 }
 
@@ -297,6 +323,11 @@ void motor_init()
 bool motor_active()
 {
     return stage == Stage::ACTIVE;
+}
+
+bool motor_reduced()
+{
+    return current_limited;
 }
 
 bool motor_hold(bool pause)
@@ -427,6 +458,7 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     }
     Compares compares;
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
+        demand_v[i] = current_limited ? reduced(demand_v[i]) : demand_v[i];
         compares.axis[i] = Gimbal::commutate(frame.encoder_raw[i], demand_v[i]);
     }
     if (stage == Stage::RELEASED) {
