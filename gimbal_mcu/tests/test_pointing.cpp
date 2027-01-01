@@ -928,6 +928,11 @@ void forces()
             yes("still active", f.output.state == State::ACTIVE);
             between("faults", f.output.fault_bits, 0, 0);
             if (kind) yes("gave way", reduced);
+            if (kind) {  // the published setpoint lies on the side the joint is kept from
+                const double right = axis == YAW ? -1 : 1;  // the plant counts yaw to the left
+                const double now = right * f.plant.joint_rad()[static_cast<size_t>(axis)];
+                yes("setpoint on the right side", (static_cast<double>(f.output.setpoint_rad[axis]) - now) * (right * at - now) > 0);
+            }
             if (kind) below("reduced demand, V", strongest, 2.01);
             f.plant.disturb({});
             double fastest = 0, overshoot = 0;
