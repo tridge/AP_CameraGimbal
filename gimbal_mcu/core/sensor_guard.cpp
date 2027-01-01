@@ -72,7 +72,7 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
         const bool bad = !(encoder.valid_axes & axis_bit(i)) || raw >= ENCODER_COUNTS;
         bool jump = false;
         if (!bad && has_count_[i]) {
-            const int32_t moved = ((raw - last_count_[i] + 6144) % ENCODER_COUNTS) - 2048;
+            const int32_t moved = static_cast<int32_t>((raw - last_count_[i] + 6144U) % ENCODER_COUNTS) - 2048;
             jump = moved >= JUMP_COUNTS || moved <= -int32_t{JUMP_COUNTS};
         }
         if (lasted(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
@@ -119,16 +119,18 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     constexpr float TURNED_RAD = 0.1745329f;  // 10 degrees
     constexpr float FOLLOWED_RAD = 0.2617994f;
     constexpr float DRIVEN_RAD = 0.0523599f;
+    constexpr float HELD_TURNED_RAD = 0.2617994f;  // 15 degrees
+    constexpr float HELD_DEMAND_V = 0.1f;
     // Positive voltage lowers every count. The roll joint angle is minus its count.
     constexpr float JOINT_PER_VOLT[AXIS_COUNT] = {1.0f, -1.0f, -1.0f};
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         Frozen &f = frozen_[i];
-        const bool watched = (m.stabilising || m.centring) && !((m.near_stop_axes | m.held_axes) & axis_bit(i)) &&
+        const bool watched = (m.stabilising || m.centring) && !(m.near_stop_axes & axis_bit(i)) &&
                              !(i == YAW && m.yaw_held);
         // A newly detected mounting changes the attitude without any movement.
         const bool renumbered = fabsf(m.camera_rad[i] - f.last_camera_rad) > 0.1f;
         if (!watched || renumbered || m.count[i] != f.count) {
-            f = {m.count[i], 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f};
+            f = {m.count[i], 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f, m.yaw_target_rad};
             continue;
         }
         f.last_camera_rad = m.camera_rad[i];
@@ -140,8 +142,22 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             // A fixed joint means that the vehicle turned exactly with the camera. That is
             // normal in follow mode, so yaw then needs much longer evidence.
             const float turned = fabsf(m.camera_rad[i] - f.camera_rad);
-            stuck = i == YAW && m.following ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
-                                            : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
+            const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
+            // To the controller a failed count looks like a joint that something holds. But a
+            // held joint does not turn along its demand, and the demand opposes the vehicle.
+            if (fabsf(direction) >= HELD_DEMAND_V) {
+                f.driven_rad += copysignf(m.joint_rads[i], m.joint_rads[i] * direction) * 0.001f;
+                f.driven_rad = f.driven_rad > 0.0f ? f.driven_rad : 0.0f;
+            }
+            // In follow the demand turns the camera with the vehicle while the joint rests. Not if
+            // its target has moved since the count last did.
+            const bool follows = i == YAW && m.following && fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f;
+            stuck = !follows && f.driven_rad > HELD_TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
+            if (!(m.held_axes & axis_bit(i))) {
+                stuck = stuck || (follows
+                                       ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
+                                       : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS);
+            }
         } else {
             const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
             if (fabsf(direction) >= 1.0f) {

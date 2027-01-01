@@ -224,7 +224,9 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
 
     faults_ |= guard_.check_raw(input.imu_valid, input.imu, input.encoder, count_);
     vehicle_.receive(input.time_us, input.aircraft);
-    if (input.imu_valid) {
+    // A word on its rail says nothing about the rate, so keep the one before it. If it lasts,
+    // the gyro loops stop below.
+    if (input.imu_valid && !guard_.gyro_on_rail()) {
         imu_.update(input.imu);
     }
     if (guard_.gyro_railed() && !faults_) {
@@ -236,10 +238,12 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
     control(input);
     if (tick_ % ticks_per_ms_ == 0) {
         estimate(input);
-        faults_ |= supervise(input);
         if (tick_ % ticks_from_ms(1000) == 0) {
             vehicle_.end_second();
         }
+    } else if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {
+        // Away from the estimator and the controller. The attitude is this millisecond's.
+        faults_ |= supervise(input);
     }
 
     if (faults_) {
@@ -794,6 +798,7 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
     motion.held_axes = input.held_axes;
     motion.yaw_held = state_ == Stabiliser_State::LEVEL;
     motion.following = input.yaw_mode == Yaw_Mode::FOLLOW;
+    motion.yaw_target_rad = target_yaw_;
     motion.roll_guarded = roll_guarded_;
     motion.aided = aided_;
     motion.aid_gravity = vehicle_.gravity();

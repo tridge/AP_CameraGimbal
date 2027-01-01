@@ -245,8 +245,9 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     // Half a millisecond from the estimator, to spread the work over the ticks.
     const bool supervised = tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U;
     if (supervised) {
-        measure(input.time_us);
         supervise(input.time_us, held_);
+    } else if (tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U - 1U) {
+        measure(input.time_us);
         report(held_);
     }
     // Do not wait for the controller's next turn to stop.

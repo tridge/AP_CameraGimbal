@@ -51,3 +51,5 @@ for t in range(1, int(sys.argv[3]) + 1 if len(sys.argv) > 3 else 4001):
 for i, name in ((1, "instructions"), (2, "cycles, no waits"), (3, "cycles, 1 KiB cache, cold each tick"), (4, "cycles, prefetch only")):
     w = max(rows, key=lambda r: r[i]); ms = max(sum(r[i] for r in rows[j:j + 4]) for j in range(0, len(rows) - 3, 4))
     print(f"{name}: worst {w[i]} at tick {w[0]} (phase {w[0] % 8}), mean {sum(r[i] for r in rows) / len(rows):.0f}, worst 1 ms total {ms}; at 144 MHz {w[i] / 144:.0f} us of 250, load {100 * ms / 144000:.0f} %")
+for i, name in ((2, "no waits"), (3, "cold cache"), (4, "prefetch")):
+    print(f"worst us by 4 kHz phase, {name}:", [round(max(r[i] for r in rows if r[0] % 4 == p) / 144, 1) for p in range(4)])
