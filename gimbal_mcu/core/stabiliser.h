@@ -12,7 +12,9 @@
 //   3. Sensor faults (sensor_guard.h) turn the demand off until clear_faults().
 //   4. Mounting is detected again after every OFF, not once per power-up.
 //   5. Vehicle attitude older than 0.3 s stops aiding at once.
-//   6. The voltage limit is an input. It falls at once and recovers at 10 V/s.
+//   6. A heading target easing into its lower yaw limit slows down. Stock uses the wrong sign
+//      for the heading margin there, which makes it speed up, by 45 times in one replay.
+//   7. The voltage limit is an input. It falls at once and recovers at 10 V/s.
 #pragma once
 
 #include "estimator.h"
@@ -130,6 +132,7 @@ private:
     Mount mount_{Mount::UNKNOWN};
     Joint_Trig trig_{};
     Euler attitude_{};
+    Vector3 level_accel_g_{};  // at the last estimator update, for mounting
     uint16_t count_[AXIS_COUNT]{};
     float joint_counts_[AXIS_COUNT]{};  // signed encoder difference from neutral
     float joint_rad_[AXIS_COUNT]{};
@@ -153,7 +156,7 @@ private:
     uint32_t faults_{};
     uint16_t ticks_per_ms_{}, ticks_per_angle_{}, angle_tick_{};
     Yaw_Mode previous_mode_{Yaw_Mode::FOLLOW};
-    bool configured_{}, angle_active_{}, angle_started_{}, half_rate_{};
+    bool configured_{}, detect_mount_{true}, angle_active_{}, angle_started_{}, half_rate_{};
     bool aided_{}, previous_aided_{}, overload_{}, roll_guarded_{};
 };
 

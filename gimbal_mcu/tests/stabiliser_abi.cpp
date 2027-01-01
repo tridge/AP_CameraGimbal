@@ -11,13 +11,14 @@ struct Session {
     Stabiliser stabiliser{};
     float table[65][3]{};
     Sim::Base_Motion base{};
+    bool inverted{};
 };
 }  // namespace
 
 extern "C" {
 
 Session *session_new(const uint16_t neutral[3], const float *calibration, const float *table, int entries, unsigned seed,
-                     int inverted)
+                     int inverted, const double base_rad[3])
 {
     Sim::Plant_Config c;
     c.seed = seed;
@@ -35,10 +36,9 @@ Session *session_new(const uint16_t neutral[3], const float *calibration, const 
     config.imu.gyro_offset = {k[8], k[9], k[10]};
     config.imu.gyro_offset_table = s->table;
     config.imu.gyro_offset_entries = static_cast<uint8_t>(entries);
-    if (inverted) {
-        s->base.angle_rad = {M_PI, 0, 0};
-        s->plant.set_base(s->base);
-    }
+    s->inverted = inverted;
+    s->base.angle_rad = {base_rad[0], base_rad[1], base_rad[2]};
+    s->plant.set_base(s->base);
     if (!s->stabiliser.init(config)) {
         delete s;
         return nullptr;
@@ -55,7 +55,7 @@ void session_sense(Session *s, double acc[3], double gyro[3], double joint_deg[3
     acc[0] = raw.accel[0] / 4096.0, acc[1] = -raw.accel[2] / 4096.0, acc[2] = raw.accel[1] / 4096.0;
     gyro[0] = raw.gyro[0] / 65.536, gyro[1] = -raw.gyro[2] / 65.536, gyro[2] = raw.gyro[1] / 65.536;
     for (int i = 0; i < 3; i++) joint_deg[i] = s->plant.joint_rad()[i] * 180 / M_PI;
-    const Attitude a = s->plant.vehicle(0);
+    const Attitude a = s->plant.vehicle(0, s->inverted);
     for (int i = 0; i < 4; i++) vehicle_wxyz[i] = a.quaternion_wxyz[i];
 }
 
@@ -63,6 +63,14 @@ void session_advance(Session *s, const float q_v[3], const double base_rad[3])
 {
     for (int i = 0; i < 3; i++) s->base.angle_rad[i] = base_rad[i];
     s->plant.step(q_v, s->base);
+}
+
+void session_disturb(Session *s, const double torque_nm[3]) { s->plant.disturb({torque_nm[0], torque_nm[1], torque_nm[2]}); }
+
+void session_camera(Session *s, double deg[3])
+{
+    const Euler e = s->plant.camera();
+    deg[0] = e.roll_rad * 180 / M_PI, deg[1] = e.pitch_rad * 180 / M_PI, deg[2] = e.yaw_rad * 180 / M_PI;
 }
 
 int session_command(Session *s, float pitch_rad, float yaw_rad) { return s->stabiliser.command_angle(pitch_rad, yaw_rad); }

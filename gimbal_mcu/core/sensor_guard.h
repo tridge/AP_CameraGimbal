@@ -37,7 +37,7 @@ public:
     static constexpr uint16_t READ_MS = 5;
     static constexpr uint16_t IMU_FROZEN_MS = 50;     // all six words
     static constexpr uint16_t WORD_FROZEN_MS = 250;   // any one word
-    static constexpr uint16_t GYRO_SATURATED_MS = 10;
+    static constexpr uint16_t GYRO_SATURATED_MS = 30;
     static constexpr uint16_t ACCEL_SATURATED_MS = 100;
     static constexpr uint16_t NO_GRAVITY_MS = 1000;
     static constexpr uint16_t JUMP_MS = 2;
@@ -77,7 +77,7 @@ private:
 
     struct Frozen {
         uint16_t count, still_ms, driven_ms;
-        float camera_rad, driven_rad;
+        float camera_rad, last_camera_rad, driven_rad;
     };
 
     uint16_t ticks_per_ms_{4};

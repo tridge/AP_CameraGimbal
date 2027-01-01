@@ -93,6 +93,7 @@ void Stabiliser::restart()
         centre_lp_[i] = q_v_[i] = 0.0f;
     }
     mount_ = Mount::UNKNOWN;
+    detect_mount_ = true;
     angle_active_ = angle_started_ = aided_ = previous_aided_ = false;
     tick_ = 0;
     enter(Stabiliser_State::OFF);
@@ -243,7 +244,7 @@ void Stabiliser::control(const Stabiliser_Input &input)
         if (++angle_tick_ >= ticks_per_angle_) {
             angle_tick_ = 0;
             if (input.enable && !faults_) {
-                mount_ = Mount::UNKNOWN;
+                detect_mount_ = true;
                 enter(Stabiliser_State::CENTRE);
             }
         }
@@ -503,14 +504,15 @@ void Stabiliser::run_centre(const Stabiliser_Input &)
     if (state_ticks_ < ticks_from_ms(500) || !estimator_.valid()) {
         return;
     }
-    if (mount_ == Mount::UNKNOWN) {
-        mount_ = detect_mount();
-    }
-    if (mount_ == Mount::UNKNOWN) {
-        return;  // neither upright nor inverted: stay centred
+    if (detect_mount_) {
+        const Mount found = detect_mount();
+        if (found == Mount::UNKNOWN) {
+            return;  // neither upright nor inverted: stay centred
+        }
+        mount_ = found;
+        detect_mount_ = false;
     }
     enter(Stabiliser_State::LEVEL);
-    estimator_.align(imu_.accel_g());
     estimator_.boost();
     vehicle_.resync();
     target_pitch_ = 0.0f;
@@ -521,7 +523,7 @@ void Stabiliser::run_centre(const Stabiliser_Input &)
 
 Mount Stabiliser::detect_mount() const
 {
-    const Vector3 &a = imu_.accel_g();
+    const Vector3 &a = level_accel_g_;
     const float length = norm(a);
     if (!(length > 0.5f)) {
         return Mount::UNKNOWN;
@@ -548,6 +550,7 @@ void Stabiliser::estimate(const Stabiliser_Input &input)
     last_estimate_us_ = input.time_us;
     aided_ = mount_ != Mount::UNKNOWN && vehicle_.fresh(input.time_us);
     estimator_.update(imu_.accel_g(), imu_.gyro_rads(), dt_s, aided_ ? &vehicle_.gravity() : nullptr);
+    level_accel_g_ = imu_.accel_g();
     vehicle_.project(trig_, mount_ == Mount::INVERTED);
     vehicle_.update_yaw(aided_, estimator_.attitude().yaw_rad, dt_s);
     imu_.refresh_offset();

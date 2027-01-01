@@ -25,9 +25,6 @@ public:
 
     void reset();
 
-    // Set roll and pitch straight from an acceleration, yaw to zero.
-    void align(const Vector3 &accel_g);
-
     // Trust gravity more for the next 5 s, e.g. after a commanded move.
     void boost() { boost_request_ = true; }
 

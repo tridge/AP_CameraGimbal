@@ -81,15 +81,6 @@ void Attitude_Estimator::set_attitude(float roll, float pitch, float yaw)
     attitude_ = {roll, pitch, yaw};
 }
 
-void Attitude_Estimator::align(const Vector3 &accel_g)
-{
-    const float length = norm(accel_g);
-    if (!(length > 0.1f) || !finite(accel_g)) {
-        return;
-    }
-    set_attitude(-limited_asin(accel_g.x / length), atan2f(accel_g.y, accel_g.z), 0.0f);
-}
-
 void Attitude_Estimator::update(const Vector3 &accel_g, const Vector3 &gyro_rads, float dt_s,
                                 const Vector3 *aid_gravity)
 {

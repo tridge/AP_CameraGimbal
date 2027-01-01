@@ -125,10 +125,13 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
         Frozen &f = frozen_[i];
         const bool watched = (m.stabilising || m.centring) && !(m.near_stop_axes & axis_bit(i)) &&
                              !(i == YAW && m.yaw_held);
-        if (!watched || m.count[i] != f.count) {
-            f = {m.count[i], 0, 0, m.camera_rad[i], 0.0f};
+        // A newly detected mounting changes the attitude without any movement.
+        const bool renumbered = fabsf(m.camera_rad[i] - f.last_camera_rad) > 0.1f;
+        if (!watched || renumbered || m.count[i] != f.count) {
+            f = {m.count[i], 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f};
             continue;
         }
+        f.last_camera_rad = m.camera_rad[i];
         if (f.still_ms < UINT16_MAX) {
             f.still_ms++;
         }

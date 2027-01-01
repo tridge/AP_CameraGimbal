@@ -208,14 +208,15 @@ Gimbal::Euler Gimbal_Plant::camera() const
             static_cast<float>(std::atan2(r[1][0], r[0][0]))};
 }
 
-Gimbal::Attitude Gimbal_Plant::vehicle(uint64_t time_us) const
+Gimbal::Attitude Gimbal_Plant::vehicle(uint64_t time_us, bool inverted) const
 {
+    const Mat body = inverted ? mul(base_, ry(-M_PI)) : base_;
     // East-north-up from right-forward-up to north-east-down from forward-right-down.
     const int swap[3] = {1, 0, 2};
     const double sign[3] = {1, 1, -1};
     double n[3][3];
     for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) n[i][j] = sign[i] * sign[j] * base_[swap[i]][swap[j]];
+        for (int j = 0; j < 3; j++) n[i][j] = sign[i] * sign[j] * body[swap[i]][swap[j]];
     Gimbal::Attitude a{};
     const double w = std::sqrt(std::max(1e-9, 1 + n[0][0] + n[1][1] + n[2][2])) / 2;
     a.time_us = time_us;
