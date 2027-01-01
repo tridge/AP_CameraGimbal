@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "profile": "sim_a8_renode",
+  "protocol": 1,
+  "algorithm": "pid_min_v1",
+  "source": "synthetic fixture on top of platform.json, sensor and trace stubs unused except the cold boot ID",
+  "mailbox": {
+    "request": {"base": "0x60000000", "bytes": 4096, "status": "substituted"},
+    "response": {"base": "0x60001000", "bytes": 4096, "status": "substituted", "source": "only torque output"}
+  },
+  "torque_limit_nm": 0.02,
+  "lease_us": 5000000,
+  "tolerance": {"version": 1, "torque_nm": 1e-6, "setpoint_rad": 1e-6, "setpoint_rads": 1e-6},
+  "loads": [[1.0, 10.0], [1.25, -8.0], [0.9, 6.0]]
+}
