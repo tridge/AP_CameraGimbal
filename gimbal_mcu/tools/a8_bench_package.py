@@ -26,7 +26,7 @@ import a8_update as up  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ARM = os.environ.get("A8_ARM", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-")
-SOURCES = ("gimbal_mcu", "include/apcam/gimbal_mcu_link.h", "COPYING.txt", "THIRD_PARTY.md")
+SOURCES = ("gimbal_mcu", "include", "COPYING.txt", "THIRD_PARTY.md")
 TOOLS = ("a8_update.py", "a8_usb_serial.py", "a8_loader_protocol.py", "a8_status.py")
 NOTICES = """The firmware, its tools and its documents are part of AP_CameraGimbal and are licensed under the
 GNU General Public License, version 3. See COPYING.txt. The exact sources are in source.tar.gz.
