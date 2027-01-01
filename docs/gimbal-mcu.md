@@ -720,9 +720,23 @@ command to read flash, so the installer cannot copy the old image off a stock un
   cut during the commit can erase them.
 * **Attempts** — Stop after three unanswered tries. Never repeat a rejected image.
 
-The transfer code and tests are in `gimbal_mcu/tools/`. There is no USB transport
-yet, so nothing there can write to a unit. The manifest check, version check,
-disarm check and install record are still to be built with the USB updater.
+* **Finished images** — The loader does not clear its ready word when a new transfer
+  starts. Overwriting a finished image before the unit restarts can leave a broken
+  image marked ready, and then only SWD recovers it. The updater must prove that a
+  unit found in its loader has restarted before it sends the first block.
+* **Receive buffer** — 160 bytes without a start byte or a framing error block the
+  loader's receiver until its power is cycled.
+* **Identity** — The loader and stock firmware answer command 0x0A with the
+  application version, loader version and a unit number. The loader reports version 0
+  and the same unit number on every unit, so it cannot show which unit it is.
+
+`gimbal_mcu/tools/a8_update.py` is the updater. Its serial code has never been run.
+Owner steps are in [install.md](../gimbal_mcu/docs/install.md). To test it, run:
+
+```sh
+A8_MCU_IMAGE=/path/to/full-512KiB.bin A8_MCU_IMAGE_0412=/path/to/gimbal-v0.4.12.bin \
+  make -f tools/dev.mk gimbal-mcu-updater-test
+```
 
 ### Only hardware can confirm
 

@@ -240,6 +240,7 @@ class StockApplication(Machine):
     OS_START, PROTOCOL_INIT, PROTOCOL_POLL = 0x08012F68, 0x08032230, 0x08032384
     PC_LINK_READ, UPDATE_START = 0x08031D7A, 0x0803A61C
     UART5_DMA_COUNT = 0x40020098
+    LOG_OUTPUT = (0x0801DCE8, 0x0801DCD0, 0x0801DC24)
 
     def __init__(self, image):
         super().__init__(image)
@@ -251,7 +252,7 @@ class StockApplication(Machine):
         self.uc.hook_add(UC_HOOK_MEM_READ, self._adc, begin=0x40020800, end=0x40020FFF)
         self.at(self.OS_START, self._os_start)
         self.at(self.PC_LINK_READ, self._pc_link_read)
-        for function in (0x0801DCE8, 0x0801DCD0, 0x0801DC24):     # log output
+        for function in self.LOG_OUTPUT:
             self.at(function, lambda: self._return(0))
 
     def _return(self, value):
