@@ -562,6 +562,7 @@ static void test_device_messages()
         CHECK(faulted.drain(false).none());  // a ground station is not the vehicle
         faulted.external(V::fc_heartbeat_v1);
         faulted.status.faulted = true;
+        faulted.status.fault_bits = 0x0001E000;  // opposed, stalled, tracking and sensor mismatch
         faulted.link.update(faulted.now_us, faulted.status);
         CHECK(begins(faulted.drain(false), V::out_heartbeat_fault));
     }
@@ -689,6 +690,129 @@ static void test_queues()
     CHECK(rig.drain(true).size == 0 && rig.link.camera_tx().expired[1] > 0);
 }
 
+// Sends one frame and reports everything it caused.
+struct Effect {
+    bool motion;
+    uint8_t camera[200];
+    size_t camera_size;
+    uint8_t external[200];
+    size_t external_size;
+};
+
+static Effect effect_of(Rig &rig, const uint8_t *data, size_t size, bool camera)
+{
+    Effect effect{};
+    rig.now_us += 10000;
+    camera ? rig.camera(data, size) : rig.external(data, size);
+    effect.motion = !rig.still();
+    rig.now_us += 10000;
+    effect.camera_size = rig.link.pull_camera(effect.camera, sizeof(effect.camera), rig.now_us);
+    effect.external_size = rig.link.pull_external(effect.external, sizeof(effect.external), rig.now_us);
+    return effect;
+}
+
+static bool listed(uint8_t value, const uint8_t *list, size_t size) { return memchr(list, value, size) != nullptr; }
+
+static void readdress(uint8_t *frame, size_t total, unsigned source, unsigned group)
+{
+    frame[7] = static_cast<uint8_t>(source);
+    frame[8] = 0x2e;
+    frame[9] = static_cast<uint8_t>(group);
+    put_u16(frame + total - 2, crc16_xmodem(frame, total - 2));
+}
+
+// The factory loader listens on USB only. Entering it from a serial link would strand the
+// gimbal, so no serial request may be obeyed, answered or passed on. Beyond the known
+// loader commands this covers every command number, so it does not depend on knowing
+// which one the stock application uses.
+static void test_no_loader_entry()
+{
+    // Frames in the recovered loader's own format, with the 0.4.12 image size:
+    // version, begin, data and finish.
+    const uint8_t version[] = {0xaa, 0, 2, 0, 0x55, 0, 0, 0xd0, 0x2e, 0xf0, 0x0a, 0x66};
+    const uint8_t begin[] = {0xaa, 0, 2, 4, 0x55, 0, 0, 0xd0, 0x2e, 0xf0, 0x20, 0x28, 0xea, 3, 0, 0x66};
+    const uint8_t block[] = {0xaa, 0, 2, 4, 0x55, 0, 0, 0xd0, 0x2e, 0xf0, 0x23, 0, 0, 1, 2, 0x66};
+    const uint8_t finish[] = {0xaa, 0, 2, 8, 0x55, 0, 0, 0xd0, 0x2e, 0xf0, 0x26, 0x28, 0xea, 3, 0, 1, 2, 3, 4, 0x66};
+    const struct {
+        const uint8_t *data;
+        size_t size;
+    } loader[] = {{version, sizeof(version)}, {begin, sizeof(begin)}, {block, sizeof(block)}, {finish, sizeof(finish)}};
+    for (int camera = 0; camera < 2; camera++) {
+        for (const auto &frame : loader) {
+            Rig rig;
+            const Effect effect = effect_of(rig, frame.data, frame.size, camera != 0);
+            CHECK(!effect.motion && effect.camera_size == 0 && effect.external_size == 0);
+            camera ? rig.camera(V::rate_1_0_private) : rig.external(V::rate_1_0_sdk);
+            rig.advance(60000);
+            CHECK(!rig.still());
+        }
+    }
+
+    // Every group and command on the camera link, from the camera and from a PC.
+    const uint8_t image_size[] = {0x28, 0xea, 3, 0};
+    const uint8_t private_motion[] = {0x06, 0x07};
+    const uint8_t private_reply[] = {0x15, 0x17};
+    unsigned wrong = 0;
+    Rig rig;
+    for (unsigned source : {0x2CU, 0xD0U}) {
+        for (unsigned group = 0; group < 256; group++) {
+            for (unsigned command = 0; command < 256; command++) {
+                for (size_t size : {size_t{0}, size_t{1}, size_t{4}}) {
+                    uint8_t frame[32];
+                    const uint8_t code = static_cast<uint8_t>(command);
+                    const size_t total = build_a8(frame, sizeof(frame), 9, code, code, image_size, size);
+                    readdress(frame, total, source, group);
+                    const Effect effect = effect_of(rig, frame, total, true);
+                    const bool known = source == 0x2C && group == 0x6B;
+                    wrong += effect.external_size != 0;
+                    wrong += effect.motion && !(known && listed(code, private_motion, 2));
+                    wrong += effect.camera_size &&
+                             !(known && listed(code, private_reply, 2) && effect.camera[10] == code);
+                }
+            }
+        }
+    }
+    CHECK(wrong == 0);
+
+    // Every SDK opcode, external and tunnelled. Only camera functions may be passed on.
+    const uint8_t sdk_motion[] = {0x07, 0x08, 0x0e};
+    const uint8_t sdk_reply[] = {0x07, 0x08, 0x0c, 0x0d, 0x0e, 0x19};
+    const uint8_t sdk_delegated[] = {0x04, 0x05, 0x06, 0x0a, 0x0c, 0x0f, 0x10, 0x11,
+                                     0x14, 0x16, 0x18, 0x1a, 0x1b, 0x20, 0x21, 0x30};
+    for (unsigned opcode = 0; opcode < 256; opcode++) {
+        for (size_t size : {size_t{0}, size_t{1}, size_t{4}}) {
+            uint8_t sdk[32], tunnel[64];
+            const uint8_t code = static_cast<uint8_t>(opcode);
+            const size_t total = build_siyi(sdk, sizeof(sdk), 1, 0, code, image_size, size);
+            Effect effect = effect_of(rig, sdk, total, false);
+            wrong += effect.motion && !listed(code, sdk_motion, sizeof(sdk_motion));
+            wrong += effect.external_size && !listed(code, sdk_reply, sizeof(sdk_reply));
+            wrong += effect.camera_size &&
+                     !(effect.camera[10] == 0x35 && listed(code, sdk_delegated, sizeof(sdk_delegated)));
+            const size_t outer = build_a8(tunnel, sizeof(tunnel), 8, code, 0x16, sdk, total);
+            readdress(tunnel, outer, 0x2c, 0x6b);
+            effect = effect_of(rig, tunnel, outer, true);
+            wrong += effect.motion && !listed(code, sdk_motion, sizeof(sdk_motion));
+            wrong += effect.external_size != 0;
+            wrong += effect.camera_size && !(effect.camera[10] == 0x16 && listed(code, sdk_reply, sizeof(sdk_reply)));
+        }
+    }
+    CHECK(wrong == 0);
+
+    // MAVLink reboot-to-bootloader: refused when addressed here, unanswered when broadcast.
+    {
+        Quiet vehicle;
+        vehicle.ask(V::reboot_loader);
+        CHECK(vehicle.drain(false).is(V::out_ack_246_unsupported_0) && vehicle.still());
+        CHECK(vehicle.link.counters().forwarded == 1);  // the heartbeat only
+    }
+    {
+        Quiet vehicle;
+        vehicle.ask(V::reboot_loader_broadcast);
+        CHECK(vehicle.drain(false).none() && vehicle.still());
+    }
+}
+
 int main()
 {
     struct {
@@ -703,6 +827,7 @@ int main()
         {"delegation", test_delegation},         {"camera mavlink", test_camera_mavlink},
         {"set attitude", test_set_attitude},     {"device messages", test_device_messages},
         {"telemetry", test_telemetry},           {"queues", test_queues},
+        {"no loader entry", test_no_loader_entry},
     };
     for (const auto &entry : cases) {
         const unsigned before = Protocol_Test::failures;

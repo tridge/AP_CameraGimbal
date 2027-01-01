@@ -70,10 +70,37 @@ int main()
     tick();
     CHECK(output.command_result == Gimbal::Command_Result::ACCEPTED);
 
+    CHECK(controller.state() == Gimbal::State::ACTIVE);
+
+    // Every controller fault reaches the vehicle: a broad flag in the attitude status and
+    // the exact code in the heartbeat, which continues without a usable pose.
     output.state = Gimbal::State::FAULT;
-    output.fault_bits = Gimbal::fault_bit(Gimbal::Fault::DRIVE);
-    const Status status = link_status(sample, output, Mounting::INVERTED);
-    CHECK(status.faulted && status.mavlink_failure_flags == 32 && status.pose_valid);
+    for (uint8_t i = 0; i <= static_cast<uint8_t>(Gimbal::Fault::LAST); i++) {
+        const Gimbal::Fault fault = static_cast<Gimbal::Fault>(i);
+        output.fault_bits = Gimbal::fault_bit(fault);
+        const Status status = link_status(sample, output, Mounting::UPRIGHT);
+        uint32_t flag = 64;  // software
+        switch (fault) {
+        case Gimbal::Fault::DRIVE:
+        case Gimbal::Fault::OVERSPEED:
+        case Gimbal::Fault::OPPOSED:
+        case Gimbal::Fault::STALLED:
+        case Gimbal::Fault::TRACKING: flag = 32; break;
+        case Gimbal::Fault::SAMPLE_FUTURE:
+        case Gimbal::Fault::SAMPLE_REVERSED:
+        case Gimbal::Fault::SAMPLE_STALE:
+        case Gimbal::Fault::AXIS_INVALID:
+        case Gimbal::Fault::NON_FINITE:
+        case Gimbal::Fault::SENSOR_MISMATCH: flag = 8; break;
+        default: break;
+        }
+        uint8_t attitude[ATTITUDE_STATUS_SIZE];
+        encode_attitude_status(attitude, status, 1);
+        uint8_t heartbeat[HEARTBEAT_SIZE];
+        encode_heartbeat(heartbeat, status);
+        CHECK(get_u32(attitude + 32) == flag);
+        CHECK(get_u32(heartbeat) == output.fault_bits && heartbeat[7] == 5);
+    }
     printf("%s adapter: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

@@ -43,7 +43,9 @@ constexpr size_t COMMAND_ACK_SIZE = 10;
 constexpr size_t DEVICE_INFORMATION_SIZE = 145;
 constexpr size_t ATTITUDE_STATUS_SIZE = 49;
 
-void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], bool faulted);
+// custom_mode carries the exact fault bits. The attitude status has only broad flags, and
+// it stops when a fault makes the pose unusable. The heartbeat does not.
+void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], const Status &status);
 void encode_ack(uint8_t out[COMMAND_ACK_SIZE], uint16_t command, Mav_Result result, uint8_t system,
                 uint8_t component);
 void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &config, uint32_t time_ms);

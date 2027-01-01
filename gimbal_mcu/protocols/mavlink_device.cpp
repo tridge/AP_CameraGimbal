@@ -122,12 +122,13 @@ bool decode_set_attitude(const uint8_t payload[SET_ATTITUDE_SIZE], Motion_Comman
     return true;
 }
 
-void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], bool faulted)
+void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], const Status &status)
 {
     memset(out, 0, HEARTBEAT_SIZE);
+    put_u32(out, status.fault_bits);
     out[4] = 26;                // MAV_TYPE_GIMBAL
     out[5] = 8;                 // MAV_AUTOPILOT_INVALID
-    out[7] = faulted ? 5 : 4;   // MAV_STATE_CRITICAL or ACTIVE
+    out[7] = status.faulted ? 5 : 4;   // MAV_STATE_CRITICAL or ACTIVE
     out[8] = 3;
 }
 

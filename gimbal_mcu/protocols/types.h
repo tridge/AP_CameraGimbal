@@ -45,6 +45,7 @@ struct Status {
     Mounting mounting;
     uint8_t motion_mode;             // 0 lock, 1 follow, 2 FPV
     uint32_t mavlink_failure_flags;  // GIMBAL_DEVICE_ERROR_FLAGS
+    uint32_t fault_bits;             // the controller's own codes, sent as HEARTBEAT.custom_mode
 };
 
 struct Config {

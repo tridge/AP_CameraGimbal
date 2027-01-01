@@ -175,10 +175,13 @@ command("request_camera", 512, 259, target=100)
 command("interval_status_20hz", 511, 285, 50000)
 command("interval_status_off", 511, 285, -1)
 command("command_other", 400, 1)
+# Reboot requests: autopilot and component "into the bootloader" forms.
+command("reboot_loader", 246, 3, 3, 3, 154)
+command("reboot_loader_broadcast", 246, 3, 3, 3, 0, target=0, system=0)
 
 gimbal = dict(system=1, component=154)
 emit("out_heartbeat_0", mav(v2, "heartbeat", 26, 8, 0, 0, 4, 3, seq=0, **gimbal))
-emit("out_heartbeat_fault", mav(v2, "heartbeat", 26, 8, 0, 0, 5, 3, seq=0, **gimbal))
+emit("out_heartbeat_fault", mav(v2, "heartbeat", 26, 8, 0, 0x0001E000, 5, 3, seq=0, **gimbal))
 r = math.radians
 
 
@@ -197,6 +200,7 @@ emit("out_ack_512_ok_1", ack(512, 0, 1))
 emit("out_ack_512_unsupported_0", ack(512, 3, 0))
 emit("out_ack_511_ok_0", ack(511, 0, 0))
 emit("out_ack_400_unsupported_0", ack(400, 3, 0))
+emit("out_ack_246_unsupported_0", ack(246, 3, 0))
 q = quaternion(2, -34, 12)
 out.append("const float status_q[] = {" + ",".join(f"{v:.9g}f" for v in q) + "};")
 

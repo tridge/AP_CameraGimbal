@@ -42,7 +42,6 @@ request and its address, never arming, ownership or limits.
 ```sh
 make -f tools/dev.mk gimbal-mcu-protocol-test                      # about a minute
 FUZZ_ROUNDS=2000 gimbal_mcu/tests/run_protocol_tests.sh            # quick
-GIMBAL_CORE=/path/to/gimbal_mcu gimbal_mcu/tests/run_protocol_tests.sh  # adapter too
 ```
 
 Expected bytes come from `sitl/gimbal_sim.py`, pymavlink, the SIYI manual and one A8
@@ -52,4 +51,6 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
 - SDK `08` uses the native preset numbers. Modes cannot be selected, and replies state the one in use.
 - MAVLink stays silent until an autopilot heartbeat gives the system ID, unless one is configured.
 - Roll, pitch or yaw lock makes a request earth-frame, which the controller may refuse.
+- No serial request can enter the loader, which listens on USB only.
+- The heartbeat's `custom_mode` carries the controller's fault bits.
 - A 16-bit checksum accepts about one damaged frame in 65,536. Nothing above it can tell.

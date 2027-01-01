@@ -45,12 +45,16 @@ inline Status link_status(const Sample &sample, const Output &output, Mounting m
     }
     out.pose_valid = sample.valid_axes == Gimbal::ALL_AXES;
     out.faulted = output.state == State::FAULT;
+    out.fault_bits = output.fault_bits;
     out.mounting = mounting;
     out.motion_mode = 2;  // joint control holds the camera to the vehicle, which is FPV
+    // A new fault code must be given a meaning here.
+    static_assert(Fault::LAST == Fault::SENSOR_MISMATCH, "map the added fault code");
     const uint32_t sensor = fault_bit(Fault::SAMPLE_FUTURE) | fault_bit(Fault::SAMPLE_REVERSED) |
                             fault_bit(Fault::SAMPLE_STALE) | fault_bit(Fault::AXIS_INVALID) |
-                            fault_bit(Fault::NON_FINITE);
-    const uint32_t motor = fault_bit(Fault::DRIVE) | fault_bit(Fault::OVERSPEED);
+                            fault_bit(Fault::NON_FINITE) | fault_bit(Fault::SENSOR_MISMATCH);
+    const uint32_t motor = fault_bit(Fault::DRIVE) | fault_bit(Fault::OVERSPEED) |
+                           fault_bit(Fault::OPPOSED) | fault_bit(Fault::STALLED) | fault_bit(Fault::TRACKING);
     out.mavlink_failure_flags = ((output.fault_bits & sensor) ? 8U : 0U) |   // ENCODER_ERROR
                                 ((output.fault_bits & motor) ? 32U : 0U) |   // MOTOR_ERROR
                                 ((output.fault_bits & ~(sensor | motor)) ? 64U : 0U);  // SOFTWARE_ERROR

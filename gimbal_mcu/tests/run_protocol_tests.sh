@@ -1,15 +1,22 @@
 #!/bin/bash
 # Build and run the protocol tests. Independent parts run in parallel, and every part
-# must pass. GIMBAL_CORE points at a tree holding core/, hal/ and boards/ for the adapter.
+# must pass. A missing prerequisite reports BLOCKED and exits with 3, never as a pass.
 set -u
 cd "$(dirname "$0")/../.."
 build=${BUILD:-build/gimbal_mcu/protocols}
-core=${GIMBAL_CORE:-gimbal_mcu}
 arm=${ARM_PREFIX:-/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-}
 rounds=${FUZZ_ROUNDS:-1000000}
 warnings="-std=gnu++17 -Wall -Wextra -Wshadow -Werror -fno-exceptions -fno-rtti -Iinclude"
 checked="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all"
 mkdir -p "$build" || exit 1
+
+blocked=0
+need() { [ "$1" "$2" ] || { echo "BLOCKED: missing $2"; blocked=3; }; }
+need -f gimbal_mcu/core/controller.h
+need -f gimbal_mcu/boards/sim_a8/profile.cpp
+need -x "${arm}g++"
+command -v "${CXX:-g++}" >/dev/null || { echo "BLOCKED: missing host compiler"; blocked=3; }
+[ $blocked -eq 0 ] || exit $blocked
 
 host() {  # output, flags, sources
     local output=$1 flags=$2; shift 2
@@ -31,18 +38,11 @@ embedded() {
     echo "PASS Cortex-M4F build"
 }
 
+# The adapter runs against the real controller, never a copy or a stub.
 adapter() {
-    if [ ! -f "$core/core/controller.h" ]; then
-        echo "SKIP adapter: no controller core at $core (set GIMBAL_CORE)"
-        return 0
-    fi
-    # The adapter includes ../core, so assemble both layers in one scratch tree.
-    local tree=$build/tree
-    rm -rf "$tree" && mkdir -p "$tree" &&
-        cp -r "$core/core" "$core/boards" "$core"/axis_pid.[ch] gimbal_mcu/protocols gimbal_mcu/tests "$tree/" &&
-        ${CC:-gcc} -std=c11 -O1 -c "$tree/axis_pid.c" -o "$tree/axis_pid.o" &&
-        host test_adapter "$checked -DGIMBAL_ALGORITHM_PID_MIN" "$tree/tests/test_protocol_adapter.cpp" "$tree"/protocols/*.cpp \
-            "$tree"/core/*.cpp "$tree/boards/sim_a8/profile.cpp" "$tree/axis_pid.o" &&
+    ${CC:-gcc} -std=c11 -O1 -c gimbal_mcu/axis_pid.c -o "$build/axis_pid.o" &&
+        host test_adapter "$checked -DGIMBAL_ALGORITHM_PID_MIN" gimbal_mcu/tests/test_protocol_adapter.cpp \
+            gimbal_mcu/protocols/*.cpp gimbal_mcu/core/*.cpp gimbal_mcu/boards/sim_a8/profile.cpp "$build/axis_pid.o" &&
         "$build/test_adapter"
 }
 

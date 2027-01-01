@@ -157,7 +157,7 @@ void Link::update(uint64_t now_us, const Status &status)
         heartbeat_us_ = late ? now_us : heartbeat_us_ + HEARTBEAT_INTERVAL_US;
         heartbeat_started_ = true;
         uint8_t heartbeat[HEARTBEAT_SIZE];
-        encode_heartbeat(heartbeat, status_.faulted);
+        encode_heartbeat(heartbeat, status_);
         // The vehicle drops a gimbal without heartbeats, so they do not yield.
         send_mavlink(Priority::REPLY, Mavlink_Id::HEARTBEAT, heartbeat, sizeof(heartbeat), now_us);
     }
