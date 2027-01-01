@@ -1,0 +1,45 @@
+flash: Memory.MappedMemory @ sysbus 0x08000000
+    size: 0x10000
+ram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x7000
+nvic: IRQControllers.NVIC @ sysbus 0xe000e000
+    systickFrequency: 1000000
+    IRQ -> cpu@0
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4"
+    nvic: nvic
+    PerformanceInMips: 100
+uart: UART.PL011 @ sysbus 0x40001000
+    frequency: 24000000
+clock: Python.PythonPeripheral @ sysbus 0x40002000
+    size: 4
+    script: "request.Value = self.GetMachine().ElapsedVirtualTime.TimeElapsed.TotalMicroseconds"
+sensor: Memory.ArrayMemory @ sysbus 0x40003000
+    size: 16
+trace: Memory.ArrayMemory @ sysbus 0x40004000
+    size: 4
+
+// These bus slaves trap every write, including byte lanes and zero values.
+// Their read signature lets the harness check coverage before releasing reset.
+outputs: Python.PythonPeripheral @ sysbus 0x50000000
+    size: 16
+    script: '''
+if request.IsWrite:
+    self.InfoLog("FORBIDDEN %d %d" % (request.Offset, request.Value))
+else:
+    request.Value = 0xfeed0000 + request.Offset
+'''
+aliases: Python.PythonPeripheral @ sysbus 0x51000000
+    size: 16
+    script: '''
+if request.IsWrite:
+    self.InfoLog("FORBIDDEN %d %d" % (request.Offset, request.Value))
+else:
+    request.Value = 0xfeed0000 + request.Offset
+'''
+reserved: Python.PythonPeripheral @ sysbus 0x20007000
+    size: 0x1000
+    script: '''
+if request.IsWrite:
+    self.ErrorLog("RESERVED %d %d" % (request.Offset, request.Value))
+'''
