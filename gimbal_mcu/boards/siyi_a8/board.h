@@ -43,6 +43,8 @@ void leds_set(bool red, bool green);  // active level unknown, so use blinking o
 // Faults. Callable from any context, including before RAM is initialized.
 [[noreturn]] void fault_raise(uint32_t cause);
 bool stack_intact();
+bool fault_recorded();        // the retained record is complete
+bool board_healthy();         // the boot has passed its health check
 
 // Watchdog
 void watchdog_start();
@@ -127,9 +129,15 @@ void motor_tick(const Sensor_Frame &frame, bool healthy);  // control tick
 void integration_init(const Calibration &calibration);
 void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control tick, 1 kHz
 void integration_poll(uint64_t now_us);
+struct Controller_Status {
+    uint8_t state;         // Gimbal::State, 0xFF without a controller
+    uint8_t config_error;
+    uint32_t fault_bits;
+};
+Controller_Status integration_status();  // any context below control
 // True only when a request can arrive over USB and reach request_loader(). Without it a
 // boot is never marked healthy, so the guard returns the unit to the loader after a few
-// boots. There is no USB driver yet, so this is false in the default build.
+// boots. usb_serviced() decides in the default build.
 bool integration_can_enter_loader();
 
 // The only way for a protocol to enter the factory loader. The loader was proven to

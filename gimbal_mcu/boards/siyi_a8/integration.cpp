@@ -3,6 +3,7 @@
 #include "board.h"
 #include "boot_guard.h"
 #include "registers.h"
+#include "usb.h"
 
 #if __has_include("core/controller.h")
 #define HAVE_CONTROLLER 1
@@ -95,7 +96,17 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     // motor.cpp lists as permits, and a profile that the controller accepts.
 }
 
+Controller_Status integration_status()
+{
+    return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(config_error), output.fault_bits};
+}
+
 #else
+
+Controller_Status integration_status()
+{
+    return {0xFF, 0, 0};
+}
 
 void integration_init(const Calibration &)
 {
@@ -145,7 +156,7 @@ bool integration_can_enter_loader()
 
 #else
 
-// No protocol is linked yet. Received bytes are discarded and nothing is transmitted.
+// No serial protocol is linked yet. Received bytes are discarded and nothing is transmitted.
 void integration_poll(uint64_t)
 {
     uint8_t unused[64];
@@ -156,7 +167,7 @@ void integration_poll(uint64_t)
 
 bool integration_can_enter_loader()
 {
-    return false;
+    return usb_serviced();
 }
 
 #endif

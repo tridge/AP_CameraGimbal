@@ -41,6 +41,10 @@ $(OUT)/app.elf: $(OBJECTS) $(SRC)/boards/siyi_a8/siyi_a8.ld
 # The guard runs before the FPU is on.
 $(OUT)/boot_guard.cpp.o: CXXFLAGS += -mgeneral-regs-only
 
+# Unicorn skips instructions after a hooked register access inside an IT block. Without
+# conditional register stores the tests run exactly the code that ships.
+$(OUT)/usb.cpp.o: CXXFLAGS += -fno-if-conversion -fno-if-conversion2
+
 $(OUT)/%.cpp.o: %.cpp
 	@mkdir -p $(OUT)
 	$(ARM_PREFIX)g++ $(CXXFLAGS) -MMD -c $< -o $@

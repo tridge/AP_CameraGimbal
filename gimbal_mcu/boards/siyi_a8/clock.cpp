@@ -66,10 +66,10 @@ void clock_init()
     reg_touch(RCC_APB1_EN);
 }
 
-// Priorities: tick highest so that it supervises the rest, then SPI, control lowest.
+// Priorities: tick highest so that it supervises the rest, then SPI, control, and USB lowest.
 void tick_start()
 {
-    reg32(SCB_SHPR3) = (0xC0U << 16) | (0x00U << 24);
+    reg32(SCB_SHPR3) = (0x80U << 16) | (0x00U << 24);
     reg32(SYST_LOAD) = clock_state.core_hz / 1000000 * clock_state.tick_us - 1;
     reg32(SYST_VAL) = 0;
     reg32(SYST_CTRL) = 7;

@@ -5,6 +5,7 @@
 #include "boot_guard.h"
 #include "registers.h"
 #include "retained.h"
+#include "usb.h"
 
 namespace Siyi_A8 {
 
@@ -61,6 +62,11 @@ Gimbal::Progress progress(uint32_t steps)
 
 }  // namespace
 
+bool board_healthy()
+{
+    return supervisor.healthy();
+}
+
 }  // namespace Siyi_A8
 
 using namespace Siyi_A8;
@@ -90,7 +96,7 @@ void tick_irq()
     }
 }
 
-// Lowest priority, pended when all devices have been read.
+// Above USB only, pended when all devices have been read.
 void control_irq()
 {
     const Sensor_Frame frame = copy_frame();
@@ -117,6 +123,7 @@ void main_loop()
     adc_init();
     sensors_init();
     integration_init(calibration);
+    usb_init();
     tick_start();
     __asm volatile("cpsie i");
 
@@ -133,6 +140,7 @@ void main_loop()
         uarts_poll();
         steps |= STEP_UARTS;
         integration_poll(time_us());
+        usb_poll(time_us());
         steps |= STEP_LINKS;
         adc_poll();
         steps |= STEP_ADC;

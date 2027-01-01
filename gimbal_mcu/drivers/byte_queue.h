@@ -13,6 +13,8 @@ public:
     size_t used() const { return head_ - tail_; }
     size_t space() const { return SIZE - used(); }
 
+    void clear() { tail_ = head_; }  // consumer side
+
     // All or nothing, so a full queue never cuts a frame in half.
     bool push(const uint8_t *data, size_t length)
     {
