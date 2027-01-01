@@ -14,6 +14,12 @@ inline Command order(Mode m, uint8_t axes, uint8_t earth, double r, double p, do
     Command c{}; c.mode = m; c.axes = axes; c.earth_axes = earth; c.source = s; c.expiry_us = uint64_t(life_s * 1e6);
     float *t = m == Mode::RATE ? c.rate_rads : c.angle_rad; t[ROLL] = float(r); t[PITCH] = float(p); t[YAW] = float(y); return c;
 }
+// Every program fails if one of its checks did, whatever its main returns.
+struct Verdict {
+    ~Verdict() { if (failures) { fflush(stdout); _Exit(1); } }
+};
+inline Verdict verdict;
+
 struct Rig {
     Own::Plant plant; Pointing pointing{}; Output out{}; Pointing_Input in{}; uint64_t tick = 0;
     std::function<Own::Vehicle(double)> vehicle = [](double) { return Own::Vehicle{}; };

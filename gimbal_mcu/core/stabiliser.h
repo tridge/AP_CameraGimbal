@@ -30,7 +30,12 @@
 //      again as soon as the joint can reach it. Stock drives into its stop.
 //  13. rate_max_rads can lower the speed of every target. The default is stock's 75 deg/s.
 //  14. On an axis the controller reports as held, the integral stays within 0.5 V, so that
-//      the axis is not thrown when it is let go, and a still encoder is not a fault.
+//      the axis is not thrown when it is let go. A still encoder is a fault there only if the
+//      camera turns 15 degrees along its demand, which a held joint cannot do.
+//  15. A gyro word on its rail is ignored for 5 ms, then the attitude counts as lost. Stock
+//      obeys it, which kicks the joint at 100 deg/s or more.
+//  16. hold() gives up what a joint limit kept from being reached, so a stopped camera does
+//      not move when the vehicle turns away from that limit.
 #pragma once
 
 #include "estimator.h"

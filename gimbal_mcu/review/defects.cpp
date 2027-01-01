@@ -37,9 +37,9 @@ int main(int n, char **v) {
         r.send(order(Mode::HOLD, 7, 2, 0, 0, 0)); r.fly(.5); lift(0, 3); r.fly(2);
         check("HOLD at a joint limit keeps the measured elevation", fabs(r.plant.elevation() - stopped) < 3 * D, (r.plant.elevation() - stopped) / D);
     }
-    if (want("flip")) { // lock, looking 120 degrees left, one knock
+    if (want("flip")) { // lock, looking 120 degrees left, one knock. See regressions.cpp for one that outruns the motor.
         Rig r; r.fly(4); r.fly(3, order(Mode::ANGLE, 4, 0, 0, 0, -120 * D)); r.fly(.5, order(Mode::HOLD, 7, 4, 0, 0, 0)); const double h = r.plant.heading(); double worst = 0;
-        r.plant.outside[2] = 650; for (int i = 0; i < 240; i++) r.step(); r.plant.outside[2] = 0; 
+        r.plant.outside[2] = 420; for (int i = 0; i < 120; i++) r.step(); r.plant.outside[2] = 0; 
         r.fly(8, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] { worst = std::fmax(worst, fabs(wrap(r.plant.heading() - h))); });
         check("a knock in lock mode does not turn the camera to the other side", worst < 60 * D, worst / D);
         check("and it ends near the old heading", fabs(wrap(r.plant.heading() - h)) < 30 * D, wrap(r.plant.heading() - h) / D);

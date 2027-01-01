@@ -4,6 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FILES = {"stabiliser.cpp": 260, "estimator.cpp": 130, "pointing.cpp": 110, "controller.cpp": 90, "monitor.cpp": 70, "trajectory.cpp": 40, "kinematics.cpp": 30, "vehicle_aid.cpp": 70, "stock_pid.h": 20, "sensor_guard.cpp": 80}
 UNITS = "kinematics imu estimator sensor_guard vehicle_aid stabiliser controller monitor pid_voltage profile trajectory pointing".split()
+REVIEW = {"regressions": [], "defects": [], "reversed": [], "loop": [], "longrun": ["0.05"]}
 def mutants():
     out = []
     for name, keep in FILES.items():
@@ -38,16 +39,19 @@ def main(shard, shards):
     links = [p.stem for p in (M / "protocols").glob("*.cpp")]
     for p in links: ok = ok and cc(M / f"protocols/{p}.cpp", f"p_{p}.o", V)
     ok = ok and cc(M / "sim/gimbal_plant.cpp", "plant.o", V) and cc(M / "tests/test_stabiliser.cpp", "ts.o", V) and cc(M / "tests/test_pointing.cpp", "tp.o", V) and cc(M / "tests/test_core.cpp", "tc.o", N) and cc(M / "hal/actuator_group.cpp", "hal.o", N)
+    for p in REVIEW: ok = ok and cc(M / f"review/{p}.cpp", f"r_{p}.o", V)
     assert ok, "build"
     v = lambda *n: [str(O / f"{x}.o") for x in n]
     def link():
         a = sh(["g++", *v(*(f"v_{u}" for u in UNITS[:6]), "plant", "ts"), "-o", str(O / "TS")]); b = sh(["g++", *v(*(f"v_{u}" for u in UNITS), *(f"p_{p}" for p in links), "axis", "bv", "plant", "tp"), "-o", str(O / "TP")])
-        c = sh(["g++", *v(*(f"m_{u}" for u in core), "axis", "bm", "hal", "tc"), "-o", str(O / "TC")]); return [x.stderr[-300:] for x in (a, b, c) if x.returncode]
+        c = sh(["g++", *v(*(f"m_{u}" for u in core), "axis", "bm", "hal", "tc"), "-o", str(O / "TC")])
+        d = [sh(["g++", *v(*(f"v_{u}" for u in UNITS), "axis", "bv", f"r_{p}"), "-o", str(O / f"R{p}")]) for p in REVIEW]; return [x.stderr[-300:] for x in (a, b, c, *d) if x.returncode]
     def test(name):
         runs = []
         if name in ("controller.cpp", "monitor.cpp", "trajectory.cpp"): runs.append(("core", ["TC"]))
         if name in ("stabiliser.cpp", "estimator.cpp", "kinematics.cpp", "vehicle_aid.cpp", "stock_pid.h", "sensor_guard.cpp"): runs.append(("stabiliser", ["TS"]))
         if name != "trajectory.cpp": runs += [(c, ["TP", c]) for c in ("directions", "refusals", "losses", "hold-mavlink-upright", "reach", "hold-siyi-inverted", "hold-mavlink-inverted", "hold-siyi-upright")]
+        runs += [(p, [f"R{p}", *a]) for p, a in REVIEW.items()]
         for label, c in runs:
             r = sh([str(O / c[0]), *c[1:]], 150)
             if r is None or r.returncode or '"fail"' in r.stdout: return label
