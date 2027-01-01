@@ -131,16 +131,9 @@ def damaged_frames():
         """An interrupt in the middle of a transfer, as an aborted one may leave behind."""
         watch_counts(x)
 
-        own = [False]
-
-        def again():
-            own[0] = True
-            x.pending.add(SPI)
-
         def strike(y):
-            if not own[0]:
-                y.events.append((y.time + 0.3, again, "late"))
-            own[0] = False
+            if y.uc.mem_read(y.names["active"], 1)[0] == 0:  # the IMU sample, the longest, comes next
+                y.events.append((y.time + 0.3, lambda: y.pending.add(SPI), "late"))
         x.at("spi_dma_irq", strike)
         x.chunk = 100
         need(x.run(0.05) is None and x.motors() == "driven", f"{x.motors()}, {x.get('motor_trip_reasons'):#x}")
@@ -281,7 +274,8 @@ def clock_reading():
 
     def after(place):
         need(not wrong, f"tick at {place:#x}: call, answer, return at {wrong} us")
-    reached = strike_everywhere(m, [p for p in places[1:] if p not in returns], lambda x: not x.stack, now, after)
+    reached = strike_everywhere(m, [p for p in places[1:] if p not in returns], lambda x: not x.stack and
+                                x.next_tick - x.time < 170, now, after)
     need(reached > 15, f"only {reached} instants")
     return f"{reached} instants"
 

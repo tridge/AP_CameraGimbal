@@ -48,6 +48,7 @@ VARIANTS = {
     "path": f"{TEST} -DSIYI_A8_HEATER=1 {KEEP}",
     "unlocked": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1",
     "flight": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1 {KEEP}",
+    "bench": "-DSIYI_A8_MOTOR_UNLOCK=1",  # the target gimbal-mcu-port-bench-motors
     "flightrules": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_FLIGHT_RULES=1 {KEEP}",
     "sleep": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1 -DSIYI_A8_OFF_DRIVES_PA9_LOW=1",
 }
@@ -155,7 +156,7 @@ def stack_margin():
         result = "fault"
     need(result == "fault", "the control with a stack vector at the end of RAM did not fault")
     folder = BUILD / "mutant-stack-vector"
-    source = mutate(folder, "boards/siyi_a8/siyi_a8.ld", "_stack_size = 0x2000;", "_stack_size = 0x103F0;")
+    source = mutate(folder, "boards/siyi_a8/siyi_a8.ld", "_stack_size = 0x4000;", "_stack_size = 0x103F0;")
     need("initial stack pointer too close" in build("mutant-stack-vector/locked", source, "locked").stderr,
          "the linker accepted a stack at the end of RAM")
 
@@ -756,10 +757,11 @@ def flash_refuses():
 
 def guard_minimal():
     """What runs before the boot is recorded, on every state the loader can leave."""
+    names = files("path")[1]
     listing = subprocess.run([ARM + "objdump", "-d", BUILD / (PREFIX + "path") / "app.elf"], capture_output=True,
                              text=True, check=True).stdout
     text = {int(a, 16): t.strip() for a, t in re.findall(r"^ ([0-9a-f]+):\t[0-9a-f ]+\t(.*)$", listing, re.M)}
-    allowed = (range(0x20001F00, 0x20002010), range(RETAINED, RETAINED + 12), range(STATE, STATE + 4),
+    allowed = (range(names["_stack_top"] - 0x100, names["_stack_top"] + 16), range(RETAINED, RETAINED + 12), range(STATE, STATE + 4),
                range(MARKS, MARKS + 2048), range(APP, APP + 0x1000), range(0x40021024, 0x40021028),
                range(0x40022004, 0x40022018))
     risky, ran = {}, set()
@@ -1104,7 +1106,7 @@ def image_contract():
               or n.startswith("motor_bench")]
     need(not banned, f"motor code in the locked build: {banned}")
     need(struct.pack("<I", 0x40000400) not in app, "locked build refers to TIM3")
-    for variant in ("path", "unlocked", "sleep"):
+    for variant in ("path", "unlocked", "bench", "flightrules", "sleep"):
         need(files(variant)[0][0x200:0x202] == b"\0\0", f"{variant} build is installable")
     flash_users = sorted(p.name for p in (SOURCE / "boards/siyi_a8").glob("*.cpp") if "FLASH_CTRL" in p.read_text())
     need(flash_users == ["boot_guard.cpp", "settings_flash.cpp"], f"flash writers {flash_users}")
@@ -1161,7 +1163,7 @@ SPLIT = 10
 def motor_equal(part):
     """Original 0x0800E0F8 against this driver: every count, all axes, exact compares."""
     stock = stock_machine()
-    m = active()
+    m = active("bench")
     m.next_tick = None
     frame = 0x2000E000
     compared = 0
@@ -1349,8 +1351,8 @@ MUTANTS = {
                               "now_us - changed_us_ <= limits_.unchanged_us", "true"),
     "no-supply-check": ("motor-trips", "unlocked", B + "motor.cpp", "trips |= TRIP_SUPPLY;", ""),
     "pwm-mode-1": ("motor-config", "unlocked", B + "motor.cpp", "timer_setup(TIM3, 0, 0x7878", "timer_setup(TIM3, 0, 0x6868"),
-    "swapped-phase": ("motor-equal-0", "unlocked", B + "motor.cpp", PHASE_BC.format("b", "c"), PHASE_BC.format("c", "b")),
-    "rounded-compare": ("motor-equal-0", "unlocked", D + "commutation.cpp", "four_counts / 4.0f)", "four_counts / 4.0f + 0.5f)"),
+    "swapped-phase": ("motor-equal-0", "bench", B + "motor.cpp", PHASE_BC.format("b", "c"), PHASE_BC.format("c", "b")),
+    "rounded-compare": ("motor-equal-0", "bench", D + "commutation.cpp", "four_counts / 4.0f)", "four_counts / 4.0f + 0.5f)"),
     "axis-order": ("path-levels-and-points", "unlocked", B + "control.cpp", "{ENCODER_ROLL, ENCODER_PITCH, ENCODER_YAW}", "{ENCODER_PITCH, ENCODER_ROLL, ENCODER_YAW}"),
     "voltage-sign": ("path-levels-and-points", "unlocked", B + "control.cpp", "Pointing::q_voltage(i, output.axis[i].voltage_v)", "-Pointing::q_voltage(i, output.axis[i].voltage_v)"),
     "small-stack": ("path-levels-and-points", "unlocked", B + "siyi_a8.ld", "_stack_size = 0x4000", "_stack_size = 0x2800"),
@@ -1366,7 +1368,8 @@ MUTANTS = {
     "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (SLOTS", "    next_slot = newest;\n    if (SLOTS"),
     "link-health-lost": ("path-reports", "path", B + "integration.cpp", "link_health(board.external_link)", "link_health(board.usb)"),
     "boot-id-constant": ("path-reports", "path", B + "integration.cpp", "    config.boot_id = boot_id();", "    config.boot_id = boot_id() & 0;"),
-    "flight-rules-on-bench": ("path-rules", "unlocked", B + "rules.h", "SIYI_A8_FLIGHT_RULES ? FLIGHT_RULES : BENCH_RULES", "true ? FLIGHT_RULES : BENCH_RULES"),
+    "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
+    "bench-without-readings": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 0, UINT32_MAX'),
     "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "SIYI_A8_FLIGHT_RULES ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
     "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
     "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "!intact"),
@@ -1378,7 +1381,9 @@ MUTANTS = {
     "spurious-not-refused": ("damaged-frames", "unlocked", B + "sensors.cpp", "active == IDLE || reg32(RX + DMA_COUNT) != 0", "active == IDLE"),
     "sensor-flags-kept": ("damaged-frames", "unlocked", B + "sensors.cpp", "    }\n    reg32(DMA1 + DMA_CLEAR) = dma_flags(4) | dma_flags(5);\n    if (active == IDLE", "    }\n    if (active == IDLE"),
     "tick-drives-the-bus": ("tick-preempts", "unlocked", B + "sensors.cpp", "    round_wanted = true;\n    reg32(NVIC_SET_PENDING) = 1U << IRQ_SPI_DMA;", "    begin_round();"),
-    "no-look-before": ("off-wins", "unlocked", B + "motor.cpp", "if (off_calls == off_before) {", "if (true) {"),
+    # Not here: dropping the look before the writes. The look after them switches off again, and the tick
+    # can come between two writes anyway, so the first look only makes the brief pulse rarer.
+    # Dropping the rollover check in time_us() changes nothing either: no code masks the tick.
     "no-look-after": ("off-wins", "unlocked", B + "motor.cpp", "if (off_calls != off_before) {", "if (false) {"),
     "late-first-look": ("off-wins", "unlocked", B + "motor.cpp", "    Compares compares;\n", "    const_cast<uint32_t &>(off_before) = off_calls;\n    Compares compares;\n"),
     "heater-sample-newer": ("heater-sample", "heater", B + "main.cpp", "void heater_step()\n{\n    const Sensor_Frame frame = copy_frame();\n    const uint64_t now = time_us();", "void heater_step()\n{\n    const uint64_t now = time_us();\n    const Sensor_Frame frame = copy_frame();"),

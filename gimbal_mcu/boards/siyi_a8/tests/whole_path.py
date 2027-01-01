@@ -543,6 +543,12 @@ def settings_power_cuts():
     prepare(full)
     need(stored() == record(41), "record lost in the move")
     attempt(image(), saving(42), (record(41), record(42)))
+    need(stored() == record(41), "unexpected start")
+    saving(42)()
+    at = SETTINGS + 0x800 if m.r32(m.names["page"]) else SETTINGS
+    newest = at + 36 * (m.r32(m.names["next_slot"]) - 1)
+    m.w32(newest + 8, m.r32(newest + 8) ^ 16)
+    need(stored() == record(41), "a damaged record was used")
     return f"{trials} cuts"
 
 
