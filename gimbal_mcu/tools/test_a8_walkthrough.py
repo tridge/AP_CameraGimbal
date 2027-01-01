@@ -226,8 +226,14 @@ def real_bench_test():
     step(0, ["healthy", "board: ok", "crashes: 0"], "a8_status", "status")
     for number in range(10):            # step 8
         desk.bus.power_cycle()
-        text = step(0, ["healthy", "board: ok", "crashes: 0"], "a8_status", "status")
-        need(re.search(r"unfinished_boots: [01]\n", text), f"restart {number + 1}\n{text}")
+        text, end = "", time.monotonic() + 300
+        while int((re.findall(r"uptime_ms: (\d+)", text) or [0])[0]) < 10000:       # ten seconds of its own time
+            need(time.monotonic() < end, f"restart {number + 1}: too slow\n{text}")
+            text = step(0, ["board: ok", "crashes: 0"], "a8_status", "status")
+        need("healthy" in text and re.search(r"unfinished_boots: [01]\n", text), f"restart {number + 1}\n{text}")
+        boots = int(re.search(r"  boots: (\d+)", text)[1])
+        need(not number or boots == last + 1, f"restart {number + 1}: {boots} starts after {last}")
+        last = boots
     step(0, ["HEALTHY", "motors are locked"], "a8_update", "identify")
     step(0, ["SUCCESS. The gimbal runs stock"], "a8_update", "restore", stock, "--write")
     desk.finish()
