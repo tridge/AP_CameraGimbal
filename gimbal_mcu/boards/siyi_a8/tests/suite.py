@@ -816,18 +816,17 @@ def bad_proof_word():
             need(m.r32(STATE) != READY, "an image that cannot be counted runs")
             continue
         need(m.marks().count(HEALTHY) == 1, f"{bad}: {m.marks()}")
+        if len(bad) == 510:     # room for the proof, but not for one start after it
+            need(not guard_boot(m, True) and m.r32(STATE) != READY, "a start without a record runs")
+            continue
         for start in range(2 * UNPROVEN_LIMIT):
             need(guard_boot(m, True), f"{bad}: the proof does not count at start {start}")
     m = machine("path", marks=[identity("path")])
     m.bad_words = range(2, 512)
-    for start in range(UNPROVEN_LIMIT):     # motors run, so no erase: every start stays unproven
-        need(guard_boot(m, True), f"start {start}")
-        before = m.flash_log.count("erase-marks")
-        m.call("boot_guard_mark_healthy", 0)
-        need(m.flash_log.count("erase-marks") == before and HEALTHY not in m.marks(), "erased, or proof invented")
-        if m.marks()[1:] and start == 0:
-            continue
-        break
+    need(guard_boot(m, True), "first start")
+    m.call("boot_guard_mark_healthy", 0)    # motors run, so no erase and no proof
+    need("erase-marks" not in m.flash_log and m.marks() == [identity("path"), COLD], "erased, or proof invented")
+    need(not guard_boot(m, True) and m.r32(STATE) != READY, "a start without a record runs")
 
 
 def refused_loader_entry():
