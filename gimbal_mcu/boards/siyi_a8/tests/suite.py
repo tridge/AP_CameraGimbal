@@ -1407,8 +1407,13 @@ def blocked_is_not_passed():
     for change in ({"A8_DUMP": "/nonexistent"}, {"A8_ARM": "/nonexistent/arm-"}):
         out = subprocess.run([sys.executable, "-B", __file__, "--results", os.devnull, "loader-ignores-marks"],
                              env={**os.environ, **change}, capture_output=True, text=True)
-        need(out.returncode == 2 and "BLOCKED" in out.stdout and out.stdout.splitlines()[-1].startswith("0 passed"),
+        need(out.returncode == 2 and "BLOCKED" in out.stdout and out.stdout.splitlines()[-2].startswith("0 passed")
+             and out.stdout.splitlines()[-1].startswith("Ran 0 of "),
              f"{change}: exit {out.returncode}, {out.stdout[-200:]}{out.stderr[-200:]}")
+    for program in ("suite", "usb_suite", "bench_suite", "usb_review", "review"):
+        out = subprocess.run([sys.executable, "-B", Path(__file__).with_name(program + ".py"), "host-logic-that-is-not-there"],
+                             capture_output=True, text=True)
+        need(out.returncode == 2 and "No case matches" in out.stdout, f"{program}: an unknown name passes")
 
 
 def host_logic():
