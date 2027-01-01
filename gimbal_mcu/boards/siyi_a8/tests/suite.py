@@ -362,6 +362,11 @@ def service(x, name, *args):
     return result
 
 
+def probe(x):
+    """The 40 bytes that checks write to a port. The protocol layer sends there as well."""
+    return bytes(x.uc.mem_read(0x2000E000, 40))
+
+
 def serial_faults(ports):
     """Any fault of one or both serial links stays in that link."""
     index = {3: 0, 5: 1}
@@ -378,7 +383,7 @@ def serial_faults(ports):
                 # a failed port accepts data only during one of its slow retries
                 need(accepted == 40 or FAILED in want and accepted == 0, f"port {port} took {accepted} bytes")
                 x.run(0.02)
-                need(len(x.transmitted[port]) - sent == accepted, f"port {port} did not send")
+                need(not accepted or probe(x) in x.transmitted[port][sent:], f"port {port} did not send")
         return check
 
     def busy(x, lines):
@@ -463,7 +468,7 @@ def long_serial_fault():
             sent = len(x.transmitted[port])
             need(service(x, "uart_write", i, 0x2000E000, 40) == 40, "write refused")
             x.run(0.02)
-            need(len(x.transmitted[port]) - sent == 40, "does not send")
+            need(probe(x) in x.transmitted[port][sent:], "does not send")
     return same_flight({"both links": (break_links, check, 12.5)}, 12.5)
 
 
@@ -1068,7 +1073,7 @@ def serial_and_adc():
         need(m.call("uart_write", index, buffer, 300) == 0, "overfull queue accepted data")
         for _ in range(8):
             m.call("uarts_poll")
-        need(m.transmitted[port] == data, "transmit data")
+        need(data in m.transmitted[port], "transmit data")
         m.time += 400000  # longer than a whole receive ring
         m.next_tick = None
         m.uc.mem_write(m.names["base_us"], struct.pack("<Q", int(m.time)))

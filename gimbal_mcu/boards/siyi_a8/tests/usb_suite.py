@@ -1056,7 +1056,7 @@ SEND = "    if (configuration == 0 || !transmit.push(data, length)) {"
 MUTANTS = {
     "wrong-vendor": ("identity-matches-stock", "locked", U, "64, 0x83, 0x04", "64, 0x84, 0x04"),
     "ready-word-kept": ("no-second-transfer-hazard", "locked", "boards/siyi_a8/boot_guard.cpp", "    erase_page(STATE_PAGE);\n    if (word(STATE_PAGE, 0) == READY_WORD) {\n        program(STATE_PAGE, 0, 0);\n    }\n    if (word(STATE_PAGE, 0) != READY_WORD) {", "    if (true) {"),
-    "wrong-build-reply": ("installer-contract", "locked", R, "out.put(_build_id[i], 1);\n    }\n    out.put(installer", "out.put(_build_id[i + 1], 1);\n    }\n    out.put(installer"),
+    "wrong-build-reply": ("installer-contract", "locked", R, "out.put(_build_id[i], 1);\n    }\n    out.put(unit", "out.put(_build_id[i + 1], 1);\n    }\n    out.put(unit"),
     "wrong-clock": ("registers-match-stock", "locked", U, "CFG_USB_DIV3 = 3U << 22", "CFG_USB_DIV3 = 1U << 22"),
     "no-pull-up": ("registers-match-stock", "locked", U, "PULL_UP_ON = 1U << 28", "PULL_UP_ON = 1U << 25"),
     "early-address": ("identity-matches-stock", "locked", U, "        new_address = static_cast<uint8_t>(setup.value);",

@@ -160,7 +160,7 @@ late transfer. It also needs its own decision on lost current readings. Do not c
 
 **A reset in flight.** All phases go to 50 percent within about 2 ms of a control stall, so the axes
 brake. At the reset the motor pins float and the axes are free; what the drivers do with a floating
-NSLEEP is unknown. Control runs again 552 ms after the reset in the emulator. Of that, 550 ms are fixed
+NSLEEP is unknown. Control runs again 555 ms after the reset in the emulator. Of that, 550 ms are fixed
 sensor start-up waits. Loader run time and crystal start-up come on top and are not modelled. Motors
 then stay released: the bench build needs a new permit and request.
 
