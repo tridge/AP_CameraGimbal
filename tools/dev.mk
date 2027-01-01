@@ -693,3 +693,11 @@ gimbal-mcu-test: build/gimbal_mcu/axis_pid.so
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
+
+# Each target writes build/gimbal_mcu/<run_id>/<task>/report.json. Set GIMBAL_RUN_ID to choose the run.
+.PHONY: gimbal-mcu-core-test gimbal-mcu-profiles-test gimbal-mcu-closed-loop-test
+gimbal-mcu-core-test:
+	python3 -B -m gimbal_mcu.tests.run_task core
+
+gimbal-mcu-profiles-test:
+	python3 -B -m gimbal_mcu.tests.run_task profiles
