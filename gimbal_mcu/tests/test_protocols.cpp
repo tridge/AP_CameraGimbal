@@ -1,0 +1,714 @@
+// Behaviour of the protocol layer against bytes from independent encoders.
+#include "protocol_check.h"
+#include "protocol_vectors.h"
+
+namespace Protocol_Test {
+unsigned failures;
+unsigned checks;
+}  // namespace Protocol_Test
+
+using namespace Protocol_Test;
+namespace V = Vectors;
+
+// Published examples from the SIYI SDK manual.
+static const uint8_t manual_pose[] = {0x55, 0x66, 0x01, 0x00, 0x00, 0x00, 0x00, 0x0d, 0xe8, 0x05};
+static const uint8_t manual_center[] = {0x55, 0x66, 0x01, 0x01, 0x00, 0x00, 0x00, 0x08, 0x01, 0xd1, 0x12};
+static const uint8_t manual_rate[] = {0x55, 0x66, 0x01, 0x02, 0x00, 0x00, 0x00, 0x07, 0x64, 0x64, 0x3d, 0xcf};
+static const uint8_t manual_angle[] = {0x55, 0x66, 0x01, 0x04, 0x00, 0x00, 0x00, 0x0e,
+                                       0x00, 0x00, 0xff, 0xa6, 0x3b, 0x11};
+// Captured on an A8 external UART, camera_app/tests/test_a8_delegated.py.
+static const uint8_t captured_delegation[] = {0xaa, 0x09, 0x02, 0x0a, 0xd3, 0x24, 0x23, 0x2e,
+                                              0x2c, 0x6b, 0x35, 0x55, 0x66, 0x01, 0x00, 0x00,
+                                              0x02, 0x64, 0x0a, 0x81, 0xdc, 0x70, 0x03};
+
+static Mounting mounting_of(int direction) { return static_cast<Mounting>(direction); }
+
+static void silence(Rig &rig)
+{
+    rig.camera(V::private_0d_off);
+    rig.drain(true);
+}
+
+static void expect_motion(Rig &rig, const V::Motion &row, Link_Source source, uint32_t lifetime)
+{
+    Motion_Command command{};
+    CHECK(rig.motion(command));
+    CHECK(command.source == source);
+    CHECK(command.motion == (row.rate ? Motion::RATE : Motion::ANGLE));
+    CHECK(command.axes == POINTING_AXES && command.earth_axes == 0);
+    CHECK(command.receipt_us == rig.now_us && command.expiry_us == rig.now_us + lifetime);
+    // The simulator also applies A8 travel, which is the controller's job here.
+    const float *got = row.rate ? command.rate_rads : command.angle_rad;
+    double pitch = got[PITCH_AXIS];
+    if (!row.rate) {
+        pitch = fmax(rad(-90), fmin(rad(25), pitch));
+    }
+    if (!close_to(got[YAW_AXIS], rad(row.yaw_deg), 1e-5) || !close_to(pitch, rad(row.pitch_deg), 1e-5)) {
+        printf("  %s: yaw %f pitch %f\n", row.name, got[YAW_AXIS] / rad(1), pitch / rad(1));
+        CHECK(!"wire value decoded to the wrong joint target");
+    }
+    CHECK(rig.still());
+}
+
+static void test_motion_vectors()
+{
+    for (const V::Motion &row : V::motion) {
+        const uint32_t lifetime = row.rate ? 500000 : 5000000;
+        Rig camera(mounting_of(row.direction));
+        camera.camera(row.priv, row.priv_size);
+        expect_motion(camera, row, Link_Source::CAMERA, lifetime);
+        Rig external(mounting_of(row.direction));
+        external.external(row.sdk, row.sdk_size);
+        expect_motion(external, row, Link_Source::VEHICLE, lifetime);
+    }
+}
+
+static void test_manual_examples()
+{
+    Rig rig;
+    Motion_Command command;
+    rig.external(manual_rate);
+    CHECK(rig.motion(command) && command.motion == Motion::RATE);
+    CHECK(close_to(command.rate_rads[YAW_AXIS], rad(89), 1e-5));
+    CHECK(close_to(command.rate_rads[PITCH_AXIS], rad(74), 1e-5));
+    rig.external(manual_center);
+    CHECK(rig.motion(command) && command.motion == Motion::CENTER && command.axes == POINTING_AXES);
+    rig.external(manual_pose);
+    CHECK(rig.still());
+    // The manual's angle example holds -2278.5 degrees as documented, so it is refused.
+    const uint32_t malformed = rig.link.counters().malformed;
+    rig.external(manual_angle);
+    CHECK(rig.still() && rig.link.counters().malformed == malformed + 1);
+}
+
+static void test_replies()
+{
+    for (int direction = 1; direction <= 2; direction++) {
+        const bool up = direction == 1;
+        Rig rig(mounting_of(direction));
+        silence(rig);
+        rig.advance(1000);
+        rig.external(V::pose_request_sdk);
+        Bytes &sdk = rig.drain(false);
+        CHECK(up ? sdk.is(V::pose_1_sdk_reply) : sdk.is(V::pose_2_sdk_reply));
+        rig.status.pose_us = rig.now_us;
+        rig.link.update(rig.now_us, rig.status);
+        if (up) {
+            rig.external(V::angle_1_1_sdk);
+            CHECK(rig.drain(false).is(V::angle_1_reply));
+        } else {
+            rig.external(V::angle_2_1_sdk);
+            CHECK(rig.drain(false).is(V::angle_2_reply));
+        }
+    }
+    // First private reply of a new link, so the private sequence is 1 as in the vectors.
+    {
+        Config config;
+        config.pose_max_age_us = 1000000;
+        for (int direction = 1; direction <= 2; direction++) {
+            Rig rig(mounting_of(direction), config);
+            Bytes &stream = rig.drain(true);
+            CHECK(direction == 1 ? stream.is(V::pose_1_private_50) : stream.is(V::pose_2_private_50));
+        }
+    }
+    {
+        struct Case {
+            const uint8_t *request;
+            size_t request_size;
+            const uint8_t *reply;
+            size_t reply_size;
+            Mounting mounting;
+        };
+        const Case cases[] = {
+            {V::private_15, sizeof(V::private_15), V::reply_15_mode2, sizeof(V::reply_15_mode2), Mounting::UPRIGHT},
+            {V::private_17, sizeof(V::private_17), V::reply_17_0, sizeof(V::reply_17_0), Mounting::UNKNOWN},
+            {V::private_17, sizeof(V::private_17), V::reply_17_1, sizeof(V::reply_17_1), Mounting::UPRIGHT},
+            {V::private_17, sizeof(V::private_17), V::reply_17_2, sizeof(V::reply_17_2), Mounting::INVERTED},
+            {V::pose_request_private, sizeof(V::pose_request_private), V::pose_1_tunnel_reply,
+             sizeof(V::pose_1_tunnel_reply), Mounting::UPRIGHT},
+            {V::pose_request_private, sizeof(V::pose_request_private), V::pose_2_tunnel_reply,
+             sizeof(V::pose_2_tunnel_reply), Mounting::INVERTED},
+        };
+        for (const Case &entry : cases) {
+            Rig rig(Mounting::UNKNOWN);  // nothing streamed yet, so the sequence is unused
+            rig.camera(V::private_0d_off);
+            rig.status.mounting = entry.mounting;
+            rig.link.update(rig.now_us, rig.status);
+            rig.camera(entry.request, entry.request_size);
+            Bytes &out = rig.drain(true);
+            size_t expected = entry.reply_size;
+            CHECK(out.size == expected);
+            // The simulator numbers tunnel replies from 1 as well.
+            CHECK(memcmp(out.data, entry.reply, expected) == 0);
+        }
+    }
+    Rig rig;
+    rig.external(V::sdk_mode_request);
+    CHECK(rig.drain(false).is(V::sdk_mode_reply));
+    rig.external(V::sdk_set_mode);  // refused: the reply still states the actual mode
+    CHECK(rig.drain(false).is(V::sdk_mode_reply));
+    CHECK(rig.link.counters().delegated == 0);
+    rig.external(V::rate_1_0_sdk);
+    CHECK(rig.drain(false).is(V::rate_sdk_reply));
+    silence(rig);
+    rig.camera(V::private_14);  // no known reply
+    CHECK(rig.drain(true).none() && rig.link.counters().unsupported == 1);
+}
+
+static void test_presets()
+{
+    struct Expect {
+        Motion motion;
+        uint8_t axes;
+    };
+    const Expect expected[] = {{Motion::CENTER, POINTING_AXES},
+                               {Motion::ANGLE, POINTING_AXES},
+                               {Motion::CENTER, 1U << YAW_AXIS},
+                               {Motion::ANGLE, 1U << PITCH_AXIS}};
+    const uint8_t *priv[] = {V::preset_1_private, V::preset_2_private, V::preset_3_private, V::preset_4_private};
+    const uint8_t *sdk[] = {V::preset_1_sdk, V::preset_2_sdk, V::preset_3_sdk, V::preset_4_sdk};
+    for (int direction = 1; direction <= 2; direction++) {
+        Rig rig(mounting_of(direction));
+        for (int i = 0; i < 4; i++) {
+            for (int path = 0; path < 2; path++) {
+                Motion_Command command{};
+                if (path) {
+                    rig.camera(priv[i], sizeof(V::preset_1_private));
+                } else {
+                    rig.external(sdk[i], sizeof(V::preset_1_sdk));
+                }
+                CHECK(rig.motion(command));
+                CHECK(command.motion == expected[i].motion && command.axes == expected[i].axes);
+                if (command.motion == Motion::ANGLE) {
+                    CHECK(close_to(command.angle_rad[PITCH_AXIS], rad(-90), 1e-5) && command.angle_rad[YAW_AXIS] == 0);
+                }
+            }
+        }
+        rig.drain(false);
+        rig.camera(V::preset_0_private);
+        rig.camera(V::preset_5_private);
+        rig.external(V::preset_0_sdk);
+        rig.external(V::preset_5_sdk);
+        CHECK(rig.still() && rig.drain(false).none());
+        rig.external(V::preset_1_sdk);
+        CHECK(rig.drain(false).is(V::preset_sdk_reply));
+    }
+}
+
+template <size_t N> static void refuse(const uint8_t (&bytes)[N], bool to_camera)
+{
+    Rig rig;
+    silence(rig);
+    to_camera ? rig.camera(bytes) : rig.external(bytes);
+    CHECK(rig.still());
+    CHECK(rig.drain(true).none());
+    CHECK(rig.drain(false).none());
+    // The next valid frame is accepted straight after.
+    to_camera ? rig.camera(V::rate_1_0_private) : rig.external(V::rate_1_0_sdk);
+    CHECK(!rig.still());
+}
+
+static void test_refused_frames()
+{
+    refuse(V::bad_rate_range, true);
+    refuse(V::bad_rate_length, true);
+    refuse(V::bad_destination, true);
+    refuse(V::bad_source, true);
+    refuse(V::bad_link, true);
+    refuse(V::bad_flags, true);
+    refuse(V::bad_tunnel_trailing, true);
+    refuse(V::bad_sdk_ack, false);
+    refuse(V::bad_sdk_rate_length, false);
+    refuse(V::bad_sdk_rate_range, false);
+    refuse(V::bad_sdk_angle_length, false);
+    const uint8_t oversized[] = {0x55, 0x66, 0x01, 0xff, 0xff, 0x00, 0x00, 0x07, 0x64, 0x64};
+    refuse(oversized, false);
+}
+
+// Every single-bit error and every truncation, each followed at once by a valid frame.
+static void damage(const uint8_t *frame, size_t size, const uint8_t *next, size_t next_size, bool to_camera)
+{
+    uint8_t copy[300];
+    for (size_t bit = 0; bit < size * 8; bit++) {
+        memcpy(copy, frame, size);
+        copy[bit / 8] ^= static_cast<uint8_t>(1U << (bit % 8));
+        Rig rig;
+        to_camera ? rig.camera(copy, size) : rig.external(copy, size);
+        rig.advance(60000);
+        CHECK(rig.still());
+        to_camera ? rig.camera(copy, size) : rig.external(copy, size);
+        to_camera ? rig.camera(next, next_size) : rig.external(next, next_size);
+        rig.advance(60000);
+        Motion_Command command{};
+        CHECK(rig.motion(command) && command.motion == Motion::ANGLE && rig.still());
+    }
+    for (size_t length = 1; length < size; length++) {
+        Rig rig;
+        to_camera ? rig.camera(frame, length) : rig.external(frame, length);
+        rig.advance(60000);
+        CHECK(rig.still());
+        to_camera ? rig.camera(frame, length) : rig.external(frame, length);
+        to_camera ? rig.camera(next, next_size) : rig.external(next, next_size);
+        rig.advance(60000);
+        Motion_Command command{};
+        CHECK(rig.motion(command) && command.motion == Motion::ANGLE && rig.still());
+    }
+}
+
+static void test_damage()
+{
+    damage(V::rate_1_0_private, sizeof(V::rate_1_0_private), V::angle_1_1_private, sizeof(V::angle_1_1_private), true);
+    damage(V::rate_1_0_sdk, sizeof(V::rate_1_0_sdk), V::angle_1_1_sdk, sizeof(V::angle_1_1_sdk), false);
+}
+
+static void test_timeout()
+{
+    Rig rig;
+    const size_t half = sizeof(V::rate_1_0_private) / 2;
+    rig.camera(V::rate_1_0_private, half);
+    rig.now_us += 30000;  // longer than the allowed pause: the halves are unrelated
+    rig.camera(V::rate_1_0_private + half, sizeof(V::rate_1_0_private) - half);
+    rig.advance(100000);
+    CHECK(rig.still() && rig.link.camera_rx().timeouts >= 1);
+    for (size_t i = 0; i < sizeof(V::rate_1_0_private); i++) {
+        rig.link.receive_camera(V::rate_1_0_private[i], rig.now_us += 1000);
+    }
+    CHECK(!rig.still());
+}
+
+static void test_no_replay()
+{
+    Rig rig;
+    Motion_Command command;
+    rig.camera(V::rate_1_0_private);
+    CHECK(rig.motion(command) && rig.still());
+    rig.camera(V::rate_1_0_private);  // delivered twice
+    CHECK(rig.still() && rig.link.counters().duplicates == 1);
+    rig.camera(V::angle_1_1_private);
+    CHECK(rig.motion(command));
+    rig.camera(V::angle_1_1_private);
+    CHECK(rig.still() && rig.link.counters().duplicates == 2);
+    rig.camera(V::stop_private);
+    CHECK(rig.motion(command) && command.motion == Motion::HOLD);
+    rig.camera(V::stop_private);  // a stop is never filtered
+    CHECK(rig.motion(command) && command.motion == Motion::HOLD);
+    rig.external(V::stop_sdk);
+    CHECK(rig.motion(command) && command.motion == Motion::HOLD && command.source == Link_Source::VEHICLE);
+
+    // A request nobody took in time is gone, also after the link comes back.
+    rig.external(V::rate_1_0_sdk);
+    rig.advance(500000);
+    CHECK(rig.still() && rig.link.counters().expired >= 1);
+    rig.external(V::rate_1_0_sdk);
+    rig.now_us += 499999;
+    CHECK(rig.motion(command));
+
+    // Only the newest request survives, and a late stop beats the motion before it.
+    rig.external(V::rate_1_0_sdk);
+    rig.external(V::stop_sdk);
+    CHECK(rig.motion(command) && command.motion == Motion::HOLD && rig.still());
+    CHECK(rig.link.counters().superseded == 1);
+
+    // Two sources stay apart and arrive in order.
+    rig.external(V::rate_1_0_sdk);
+    rig.now_us += 10;
+    rig.camera(V::angle_1_2_private);
+    CHECK(rig.motion(command) && command.source == Link_Source::VEHICLE);
+    CHECK(rig.motion(command) && command.source == Link_Source::CAMERA);
+
+    // An unknown mounting has no angle mapping.
+    Rig lost(Mounting::UNKNOWN);
+    lost.camera(V::angle_1_1_private);
+    CHECK(lost.still());
+}
+
+static void test_keep_alive()
+{
+    Rig rig;
+    Motion_Command command;
+    rig.camera(V::private_17);
+    CHECK(rig.link.take_command(rig.now_us, command) && command.motion == Motion::KEEP_ALIVE);
+    rig.camera(V::private_17);
+    CHECK(!rig.link.take_command(rig.now_us, command));
+    rig.now_us += 100000;
+    rig.camera(V::bad_source);
+    CHECK(!rig.link.take_command(rig.now_us, command));
+    rig.camera(V::private_17);
+    CHECK(rig.link.take_command(rig.now_us, command) && command.axes == 0);
+}
+
+static void test_stale_pose()
+{
+    Rig rig;
+    silence(rig);
+    rig.fresh = false;
+    rig.now_us = rig.status.pose_us + 100001;
+    rig.external(V::pose_request_sdk);
+    CHECK(rig.drain(false).none());
+    rig.status.pose_us = rig.now_us;
+    rig.status.angle_rad[0] = NAN;
+    rig.link.update(rig.now_us, rig.status);
+    rig.external(V::pose_request_sdk);
+    CHECK(rig.drain(false).none());
+}
+
+static void test_delegation()
+{
+    {
+        Rig rig(Mounting::UNKNOWN);
+        rig.external(V::record_sdk);
+        rig.external(V::record_sdk);  // a duplicate must not stop the recording again
+        CHECK(rig.drain(true).is(V::record_private));
+        CHECK(rig.link.counters().delegated == 1 && rig.link.counters().duplicates == 1);
+        CHECK(rig.drain(false).none());
+    }
+    {
+        Rig rig(Mounting::UNKNOWN);
+        rig.external(V::query_0a_sdk);
+        Bytes &out = rig.drain(true);
+        CHECK(out.is(V::query_0a_private));
+        CHECK(memcmp(out.data + 11, captured_delegation + 11, 10) == 0 &&
+              memcmp(out.data, captured_delegation, 5) == 0 &&
+              memcmp(out.data + 7, captured_delegation + 7, 4) == 0);
+        rig.camera(V::answer_private);
+        CHECK(rig.drain(false).is(V::answer_sdk));
+        rig.camera(V::answer_private_wrong_flags);
+        rig.camera(V::loop_private);
+        CHECK(rig.drain(false).none());
+        CHECK(rig.drain(true).none());
+    }
+}
+
+static void learn(Rig &rig)
+{
+    rig.external(V::fc_heartbeat);
+    silence(rig);
+}
+
+static void test_camera_mavlink()
+{
+    Rig rig(Mounting::UNKNOWN);
+    rig.camera(V::camera_small_private);
+    CHECK(rig.drain(false).is(V::camera_small));
+    // Nothing leaves until both fragments are in, and then all of it does.
+    rig.camera(V::large_private_1);
+    CHECK(rig.drain(false).none());
+    rig.camera(V::large_private_2);
+    CHECK(rig.drain(false).is(V::large));
+    // A lost second fragment does not damage the next packet.
+    rig.camera(V::large_private_1);
+    rig.advance(300000);
+    rig.camera(V::camera_small_private);
+    CHECK(rig.drain(false).is(V::camera_small));
+    rig.camera(V::large_private_1);
+    rig.camera(V::camera_small_private);
+    rig.advance(300000);
+    CHECK(rig.drain(false).is(V::camera_small));
+    rig.camera(V::impostor_private);
+    CHECK(rig.drain(false).none());
+
+    Rig forward(Mounting::UNKNOWN);
+    forward.external(V::large);
+    CHECK(forward.drain(true).is(V::large_forward));
+    CHECK(forward.link.counters().forwarded == 1);
+    CHECK(forward.still());
+
+    // SDK bytes inside a valid MAVLink packet are data, not commands.
+    Rig hidden;
+    hidden.external(V::hidden_motion);
+    CHECK(hidden.still() && hidden.link.counters().forwarded == 1);
+}
+
+static void expect_attitude(const uint8_t *frame, size_t size, double roll, double pitch, double yaw, uint8_t earth)
+{
+    Rig rig;
+    learn(rig);
+    rig.external(frame, size);
+    Motion_Command command{};
+    CHECK(rig.motion(command) && command.motion == Motion::ANGLE && command.axes == ALL_AXES_MASK);
+    CHECK(close_to(command.angle_rad[0], rad(roll), 1e-5) && close_to(command.angle_rad[1], rad(pitch), 1e-5) &&
+          close_to(command.angle_rad[2], rad(yaw), 1e-5));
+    CHECK(command.earth_axes == earth && command.source == Link_Source::VEHICLE);
+    CHECK(rig.drain(true).none());  // not passed to the camera as well
+}
+
+template <size_t N> static void refuse_attitude(const uint8_t (&frame)[N])
+{
+    Rig rig;
+    learn(rig);
+    const Link_Counters before = rig.link.counters();
+    rig.external(frame);
+    CHECK(rig.still());
+    const Link_Counters &after = rig.link.counters();
+    CHECK(after.malformed + after.misaddressed == before.malformed + before.misaddressed + 1);
+}
+
+static void test_set_attitude()
+{
+    expect_attitude(V::sa_vehicle, sizeof(V::sa_vehicle), 3, -20, 30, 0);
+    expect_attitude(V::sa_broadcast, sizeof(V::sa_broadcast), 3, -20, 30, 0);
+    expect_attitude(V::sa_lock, sizeof(V::sa_lock), 0, -20, 30, 7);
+    expect_attitude(V::sa_follow, sizeof(V::sa_follow), 0, -20, 30, 3);
+
+    Rig rig;
+    rig.external(V::sa_vehicle);
+    CHECK(rig.still());  // no identity yet, so nothing can be addressed to us
+    learn(rig);
+    Motion_Command command{};
+    rig.external(V::sa_rates);
+    CHECK(rig.motion(command) && command.motion == Motion::RATE && command.axes == POINTING_AXES);
+    CHECK(command.rate_rads[1] == 0.25f && command.rate_rads[2] == -0.5f && command.rate_rads[0] == 0);
+    CHECK(command.expiry_us == command.receipt_us + 500000);
+    rig.external(V::sa_zero_rates);
+    CHECK(rig.motion(command) && command.motion == Motion::HOLD && command.axes == ALL_AXES_MASK);
+    rig.external(V::sa_retract_garbage);
+    CHECK(rig.motion(command) && command.motion == Motion::CENTER);
+    rig.external(V::sa_neutral);
+    CHECK(rig.motion(command) && command.motion == Motion::CENTER);
+
+    refuse_attitude(V::sa_bad_nothing);
+    refuse_attitude(V::sa_bad_partial);
+    refuse_attitude(V::sa_bad_norm);
+    refuse_attitude(V::sa_bad_zero);
+    refuse_attitude(V::sa_bad_inf);
+    refuse_attitude(V::sa_bad_both);
+    refuse_attitude(V::sa_bad_frames);
+    refuse_attitude(V::sa_bad_system);
+    refuse_attitude(V::sa_bad_component);
+}
+
+static Config fixed_identity()
+{
+    Config config;
+    config.system_id = 1;
+    config.firmware_version = 0x00010203;
+    config.hardware_version = 7;
+    config.uid = 0x0102030405060708;
+    return config;
+}
+
+// A link whose first MAVLink packet is the one under test, at 3000 ms.
+struct Quiet : Rig {
+    Quiet() : Rig(Mounting::UPRIGHT, automatic())
+    {
+        now_us = 3000000;
+    }
+    static Config automatic()
+    {
+        Config config = fixed_identity();
+        config.system_id = 0;
+        return config;
+    }
+    template <size_t N> void ask(const uint8_t (&request)[N])
+    {
+        // Learn the identity without update(), which would send a heartbeat first.
+        external(V::fc_heartbeat);
+        external(request);
+    }
+};
+
+template <size_t A> static bool begins(const Bytes &out, const uint8_t (&first)[A])
+{
+    return out.size >= A && memcmp(out.data, first, A) == 0;
+}
+
+static void test_device_messages()
+{
+    {
+        Quiet rig;
+        rig.ask(V::request_info);
+        Bytes &out = rig.drain(false);
+        CHECK(begins(out, V::out_info_0));
+        CHECK(out.size == sizeof(V::out_info_0) + sizeof(V::out_ack_512_ok_1) &&
+              memcmp(out.data + sizeof(V::out_info_0), V::out_ack_512_ok_1, sizeof(V::out_ack_512_ok_1)) == 0);
+    }
+    {
+        Quiet rig;
+        rig.ask(V::request_info_v1);
+        CHECK(begins(rig.drain(false), V::out_info_0));
+    }
+    {
+        Quiet rig;
+        rig.ask(V::request_info_broadcast);
+        CHECK(rig.drain(false).is(V::out_info_0));
+        CHECK(rig.link.counters().forwarded == 2);  // the camera hears broadcasts too
+    }
+    {
+        Quiet rig;
+        rig.ask(V::request_other);
+        CHECK(rig.drain(false).is(V::out_ack_512_unsupported_0));
+    }
+    {
+        Quiet rig;
+        rig.ask(V::command_other);
+        CHECK(rig.drain(false).is(V::out_ack_400_unsupported_0));
+    }
+    {
+        Quiet rig;
+        rig.ask(V::request_camera);
+        CHECK(rig.drain(false).none() && rig.link.counters().forwarded == 2);
+    }
+    {
+        Quiet rig;
+        rig.ask(V::interval_status_20hz);
+        CHECK(rig.drain(false).is(V::out_ack_511_ok_0));
+    }
+    {
+        Rig rig(Mounting::UPRIGHT, fixed_identity());
+        CHECK(begins(rig.drain(false), V::out_heartbeat_0));
+        Rig faulted(Mounting::UPRIGHT);
+        faulted.external(V::gcs_heartbeat);
+        faulted.advance(3000);
+        CHECK(faulted.drain(false).none());  // a ground station is not the vehicle
+        faulted.external(V::fc_heartbeat_v1);
+        faulted.status.faulted = true;
+        faulted.link.update(faulted.now_us, faulted.status);
+        CHECK(begins(faulted.drain(false), V::out_heartbeat_fault));
+    }
+}
+
+static unsigned count_messages(const Bytes &out, unsigned id)
+{
+    unsigned found = 0;
+    for (size_t at = 0; at + 12 <= out.size;) {
+        CHECK(out.data[at] == 0xfd);
+        found += (out.data[at + 7] | (out.data[at + 8] << 8)) == static_cast<int>(id);
+        at += 12U + out.data[at + 1];
+    }
+    return found;
+}
+
+static Bytes &run(Rig &rig, uint32_t ms)
+{
+    static Bytes all;
+    all.size = 0;
+    for (uint32_t i = 0; i < ms; i++) {
+        rig.advance(1000);
+        all.size += rig.link.pull_external(all.data + all.size, 32, rig.now_us);
+    }
+    return all;
+}
+
+static void test_telemetry()
+{
+    Rig rig(Mounting::UPRIGHT, fixed_identity());
+    Bytes &out = run(rig, 10000);
+    const unsigned beats = count_messages(out, 0);
+    CHECK(beats == 10 || beats == 11);
+    const unsigned poses = count_messages(out, 285);
+    CHECK(poses >= 99 && poses <= 101);
+    for (size_t at = 0; at + 12 <= out.size; at += 12U + out.data[at + 1]) {
+        if (out.data[at + 7] == (285 & 0xff) && out.data[at + 8] == 1) {
+            const uint8_t *payload = out.data + at + 10;
+            for (int i = 0; i < 4; i++) {
+                float q;
+                memcpy(&q, payload + 4 + 4 * i, 4);
+                CHECK(close_to(q, i == 1 ? q : V::status_q[i], 0.1));
+            }
+            CHECK(get_u16(payload + 36) == 32);
+            break;
+        }
+    }
+    rig.external(V::interval_status_off);
+    run(rig, 100);
+    CHECK(count_messages(run(rig, 3000), 285) == 0);
+    rig.external(V::interval_status_20hz);
+    run(rig, 100);
+    const unsigned faster = count_messages(run(rig, 2000), 285);
+    CHECK(faster >= 39 && faster <= 41);
+
+    // The quaternion, exactly, with all three angles set.
+    Status status{};
+    status.angle_rad[0] = static_cast<float>(rad(2));
+    status.angle_rad[1] = static_cast<float>(rad(-34));
+    status.angle_rad[2] = static_cast<float>(rad(12));
+    uint8_t payload[ATTITUDE_STATUS_SIZE];
+    encode_attitude_status(payload, status, 1);
+    for (int i = 0; i < 4; i++) {
+        CHECK(close_to(get_float(payload + 4 + 4 * i), V::status_q[i], 1e-6));
+    }
+
+    // The camera stream follows 6B/0D.
+    Rig camera;
+    silence(camera);
+    camera.advance(1000000);
+    CHECK(camera.drain(true).none());
+    camera.camera(V::private_0d_10hz);
+    unsigned frames = 0;
+    for (int i = 0; i < 1000; i++) {
+        uint8_t part[64];
+        camera.advance(1000);
+        frames += static_cast<unsigned>(camera.link.pull_camera(part, sizeof(part), camera.now_us));
+    }
+    CHECK(frames >= 9 * 19 && frames <= 11 * 19);
+}
+
+static void test_queues()
+{
+    Tx_Queue<64, 64, 64> queue(1000000, 1000000);
+    uint8_t a[20], b[20], c[20], out[100];
+    memset(a, 'a', sizeof(a));
+    memset(b, 'b', sizeof(b));
+    memset(c, 'c', sizeof(c));
+    uint64_t now = 1000000;
+    queue.pull(out, 0, now);
+    CHECK(queue.push(Priority::TELEMETRY, c, 20, now));
+    CHECK(queue.pull(out, 5, now += 1000) == 5);
+    CHECK(queue.push(Priority::FORWARD, b, 20, now) && queue.push(Priority::REPLY, a, 20, now));
+    // The open unit finishes first. Then replies overtake everything.
+    CHECK(queue.pull(out + 5, 55, now += 1000) == 55);
+    CHECK(memcmp(out, c, 20) == 0 && memcmp(out + 20, a, 20) == 0 && memcmp(out + 40, b, 20) == 0);
+    CHECK(queue.push(Priority::REPLY, a, 20, now) && queue.push(Priority::REPLY, b, 20, now));
+    CHECK(!queue.push(Priority::REPLY, c, 20, now));
+    CHECK(queue.counters().overflow[0] == 1);
+    CHECK(queue.pull(out, 100, now += 1000) == 40 && out[0] == 'a' && out[20] == 'b');
+    CHECK(queue.push(Priority::REPLY, a, 20, now));
+    CHECK(queue.pull(out, 100, now += 1000001) == 0 && queue.counters().expired[0] == 1);
+
+    // Paced to the line: one second of 11520 bytes/s, apart from the first burst.
+    Tx_Queue<8192, 64, 64> paced(11520, 60000000);
+    now = 1000000;
+    paced.pull(out, 0, now);
+    uint8_t unit[100] = {};
+    for (int i = 0; i < 74; i++) {
+        CHECK(paced.push(Priority::REPLY, unit, sizeof(unit), now));
+    }
+    size_t sent = 0;
+    for (int i = 0; i < 500; i++) {
+        sent += paced.pull(out, sizeof(out), now += 1000);
+    }
+    CHECK(sent <= 5760 + 64 && sent >= 5760);
+
+    // A camera that stops reading costs counters, never memory or motion.
+    Rig rig;
+    for (int i = 0; i < 200; i++) {
+        rig.external(V::large);
+    }
+    CHECK(rig.link.camera_tx().overflow[1] > 0 && rig.still());
+    rig.now_us += 2000000;
+    CHECK(rig.drain(true).size == 0 && rig.link.camera_tx().expired[1] > 0);
+}
+
+int main()
+{
+    struct {
+        const char *name;
+        void (*run)();
+    } const cases[] = {
+        {"motion vectors", test_motion_vectors}, {"manual examples", test_manual_examples},
+        {"replies", test_replies},               {"presets", test_presets},
+        {"refused frames", test_refused_frames}, {"damage", test_damage},
+        {"timeout", test_timeout},               {"no replay", test_no_replay},
+        {"keep alive", test_keep_alive},         {"stale pose", test_stale_pose},
+        {"delegation", test_delegation},         {"camera mavlink", test_camera_mavlink},
+        {"set attitude", test_set_attitude},     {"device messages", test_device_messages},
+        {"telemetry", test_telemetry},           {"queues", test_queues},
+    };
+    for (const auto &entry : cases) {
+        const unsigned before = Protocol_Test::failures;
+        entry.run();
+        printf("%s %s\n", Protocol_Test::failures == before ? "PASS" : "FAIL", entry.name);
+    }
+    printf("%u checks, %u failures\n", Protocol_Test::checks, Protocol_Test::failures);
+    return Protocol_Test::failures ? 1 : 0;
+}

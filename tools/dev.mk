@@ -690,6 +690,10 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 gimbal-mcu-test: build/gimbal_mcu/axis_pid.so
 	python3 -B -m unittest -v gimbal_mcu.test_simulation
 
+.PHONY: gimbal-mcu-protocol-test
+gimbal-mcu-protocol-test:
+	gimbal_mcu/tests/run_protocol_tests.sh
+
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
