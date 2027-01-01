@@ -12,24 +12,26 @@ __attribute__((used)) const Renode::Identity image_identity = {
 
 static Controller controller;
 
+// Records are copied through word arrays, since a direct cast would break aliasing rules.
 static bool receive(Mailbox::Request &request)
 {
     const auto source = reinterpret_cast<volatile const uint32_t *>(Mailbox::REQUEST);
-    const auto words = reinterpret_cast<uint32_t *>(&request);
-    constexpr size_t last = sizeof(request) / 4 - 1;
+    uint32_t words[sizeof(request) / 4];
+    constexpr size_t last = sizeof(words) / 4 - 1;
     const uint32_t before = source[last];
-    for (size_t i = 0; i < last; i++) {
+    for (size_t i = 0; i <= last; i++) {
         words[i] = source[i];
     }
-    words[last] = source[last];
+    __builtin_memcpy(&request, words, sizeof(request));
     return before == words[last];
 }
 
 static void send(const Mailbox::Response &response)
 {
     const auto target = reinterpret_cast<volatile uint32_t *>(Mailbox::RESPONSE);
-    const auto words = reinterpret_cast<const uint32_t *>(&response);
-    for (size_t i = 0; i < sizeof(response) / 4; i++) {
+    uint32_t words[sizeof(response) / 4];
+    __builtin_memcpy(words, &response, sizeof(response));
+    for (size_t i = 0; i < sizeof(words) / 4; i++) {
         target[i] = words[i];  // commit is the last word
     }
 }
