@@ -117,6 +117,7 @@ static void send_gimbal_status(int fd)
     static const char *const faults[] = {
         "config", "time_reversed", "time_early", "deadline_missed", "sample_future", "sample_reversed",
         "sample_stale", "axis_invalid", "non_finite", "out_of_travel", "overspeed", "drive", "control",
+        "opposed", "stalled", "tracking", "sensor_mismatch",
     };
     static const char *const controls[] = {"none", "web", "survey"};
     APC_StringBuffer json;

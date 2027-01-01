@@ -209,6 +209,23 @@ static size_t forge(uint8_t *out, bool camera)
         memcpy(out, sdk, 10 + n);
         return 10 + n;
     }
+    if (below(5) == 0) {  // settings, half with a real name and mostly the right length
+        uint8_t payload[24];
+        for (uint8_t &byte : payload) byte = static_cast<uint8_t>(below(3) ? 0 : rnd());
+        const bool write = below(2);
+        if (below(2)) memcpy(payload + (write ? 4 : 1), below(2) ? "first\0\0\0\0\0\0\0\0\0\0" : "second\0\0\0\0\0\0\0\0\0", 16);
+        if (!write && below(2)) payload[0] = 255;
+        const size_t length = below(8) ? (write ? 24 : 17) : below(25);
+        const uint8_t head_bytes[] = {0xaa, static_cast<uint8_t>(below(8) ? 9 : 8), 2, static_cast<uint8_t>(length), 0,
+                                      1, 2, 0x2c, 0x2e, 0x6b, static_cast<uint8_t>(write ? 0x62 : 0x61)};
+        memcpy(out, head_bytes, 11);
+        out[4] = static_cast<uint8_t>(ref_crc8(out, 4));
+        memcpy(out + 11, payload, length);
+        const unsigned sum = ref_crc16(out, 11 + length);
+        out[11 + length] = static_cast<uint8_t>(sum);
+        out[12 + length] = static_cast<uint8_t>(sum >> 8);
+        return 13 + length;
+    }
     static const uint8_t commands[] = {6, 7, 0x0d, 0x15, 0x16, 0x16, 0x16, 0x17, 0x35, 0x35};
     const uint8_t command = below(6) ? commands[below(sizeof(commands))] : static_cast<uint8_t>(rnd());
     const bool whole = command == 0x16 || command == 0x35;
@@ -362,8 +379,40 @@ static void fuzz_buffers()
     }
 }
 
+// Every write must come from a valid 6B/62 request that names the setting.
+static unsigned long long settings_written;
+struct Settings : Settings_Port {
+    const Buffer *input = nullptr;
+    uint8_t count() const override { return 2; }
+    bool read(uint8_t index, apcam_gmcu_param &out) const override
+    {
+        if (index > 1) return false;
+        out = apcam_gmcu_param{};
+        out.index = index;
+        strcpy(out.name, index ? "second" : "first");
+        return true;
+    }
+    apcam_gmcu_result write(uint8_t index, float value) override
+    {
+        REQUIRE(index < 2 && input);
+        bool found = false;
+        for (size_t at = 0; at < input->size && !found; at++) {
+            const uint8_t *p = input->data + at;
+            const size_t total = ref_a8(p, input->size - at);
+            found = total == 37 && p[1] == 9 && p[7] == 0x2c && p[8] == 0x2e && p[9] == 0x6b && p[10] == 0x62 &&
+                    !strncmp(reinterpret_cast<const char *>(p + 15), index ? "second" : "first", 16) &&
+                    !memcmp(p + 31, &value, 4);
+        }
+        REQUIRE(found);
+        settings_written++;
+        return APCAM_GMCU_STORED;
+    }
+    bool failed() const override { return false; }
+};
+
 struct World {
-    Link link{Config{}};
+    Settings settings{};
+    Link link{Config{}, &settings};
     Status status{};
     uint64_t now_us = 1000000;
     Buffer to_camera{}, to_external{};
@@ -388,6 +437,7 @@ static void fuzz_link(World &world, uint16_t serial)
     Buffer in{};
     Motion_Command command{};
     for (uint32_t pieces = 1 + below(6); pieces; pieces--) piece(in, camera);
+    world.settings.input = camera ? &in : nullptr;
 
     const auto feed = [&](const uint8_t *data, size_t size) {
         for (size_t i = 0; i < size; i++) {
@@ -479,8 +529,8 @@ int main(int argc, char **argv)
         fuzz_buffers();
     }
     delete world;
-    printf("PASS fuzz seed %lu: %lu rounds, %llu valid frames among the damage, %lu checksum collisions\n",
-           seed_used, iterations, bytes, collisions);
+    printf("PASS fuzz seed %lu: %lu rounds, %llu valid frames among the damage, %llu settings written, "
+           "%lu checksum collisions\n", seed_used, iterations, bytes, settings_written, collisions);
     // Far more than chance allows would mean that valid frames are being lost.
     return collisions > 5 + iterations / 2000;
 }

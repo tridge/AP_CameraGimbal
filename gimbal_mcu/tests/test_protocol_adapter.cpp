@@ -2,6 +2,7 @@
 #include "../core/controller.h"
 #include "../protocols/adapter.h"
 #include "../boards/sim_a8/profile.h"
+#include "model_motor.h"
 #include "protocol_check.h"
 #include "protocol_vectors.h"
 
@@ -26,14 +27,7 @@ int main()
     const auto tick = [&]() {
         now_us += 1000;
         sample.time_us = now_us;
-        for (uint8_t i = 0; i < AXES; i++) {  // an ideal motor, so that no protection trips
-            if (output.state == Gimbal::State::ACTIVE) {
-                sample.angle_rad[i] = output.setpoint_rad[i];
-                sample.rate_rads[i] = output.setpoint_rads[i];
-            } else {
-                sample.rate_rads[i] = 0.0f;
-            }
-        }
+        move_joints(Motor::WORKING, output, sample);
         Motion_Command request;
         Gimbal::Command command{};
         const bool any = link.take_command(now_us, request);

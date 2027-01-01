@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build and run the protocol tests. Independent parts run in parallel, and every part
 # must pass. A missing prerequisite reports BLOCKED and exits with 3, never as a pass.
-set -u
+set -u -o pipefail
 cd "$(dirname "$0")/../.."
 build=${BUILD:-build/gimbal_mcu/protocols}
 arm=${ARM_PREFIX:-/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-}
@@ -55,7 +55,9 @@ behaviour() {
 linux_pair() {
     host test_linux_pair -Icamera_app/include -DAPCAM_TARGET=APCAM_TARGET_A8 -Wno-missing-field-initializers \
         gimbal_mcu/tests/test_linux_pair.cpp camera_app/src/backends/siyi/control.cpp \
-        camera_app/src/protocol/siyi.cpp && "$build/test_linux_pair"
+        camera_app/src/protocol/siyi.cpp camera_app/src/protocol/private_uart.cpp &&
+        "$build/test_linux_pair" &&
+        "$build/test_linux_pair" --settings | python3 -B gimbal_mcu/tests/check_sim_settings.py
 }
 
 fuzz() {
