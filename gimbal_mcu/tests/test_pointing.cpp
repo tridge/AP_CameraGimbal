@@ -85,6 +85,7 @@ struct Flight {
     static P::Config config()
     {
         P::Config c;
+        c.listen_us = 0;  // one vehicle, and targets sooner than any autopilot sends them
         c.stabilised = true;
         return c;
     }
