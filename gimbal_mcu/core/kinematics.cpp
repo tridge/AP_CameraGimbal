@@ -57,10 +57,11 @@ bool joint_rates(const Joint_Trig &trig, const Vector3 &camera_rads, float joint
     return usable;
 }
 
-Vector3 camera_rates(float sin_pitch, float cos_pitch, float roll_rads, float pitch_rads, float yaw_rads)
+Vector3 camera_rates(const Camera_Trig &t, float roll_rads, float pitch_rads, float yaw_rads)
 {
-    return {pitch_rads, cos_pitch * roll_rads + sin_pitch * yaw_rads,
-            cos_pitch * yaw_rads - sin_pitch * roll_rads};
+    const float turn = t.cos_roll * yaw_rads;
+    return {pitch_rads - t.sin_roll * yaw_rads, t.cos_pitch * roll_rads + t.sin_pitch * turn,
+            t.cos_pitch * turn - t.sin_pitch * roll_rads};
 }
 
 Matrix3 joint_rotation(const Joint_Trig &t)

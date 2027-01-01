@@ -35,6 +35,9 @@ constexpr uint8_t SDK_POSE = 0x0D;
 constexpr uint8_t SDK_ANGLE = 0x0E;
 constexpr uint8_t SDK_MODE = 0x19;
 
+constexpr uint8_t SDK_VEHICLE_ATTITUDE = 0x22;
+constexpr uint64_t ATTITUDE_SWITCH_US = 250000;
+
 constexpr uint8_t SDK_IS_REPLY = 0x02;
 
 constexpr uint32_t REPEAT_WINDOW_US = 1000000;
@@ -449,6 +452,7 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
             count(counters_.malformed);
             return;
         }
+        add_horizon(command);
         submit(command);
         uint8_t pose[12];
         if (pose_fresh(now_us) && sdk_pose(status_, pose)) {
@@ -494,10 +498,26 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
         return;
     case SDK_FUNCTION:
         if (length == 1 && payload[0] >= 3 && payload[0] <= 5) {
-            reply_siyi(source, sequence, SDK_MODE, &status_.motion_mode, 1, now_us);
+            // 3 locks the heading and 4 follows the vehicle from the next rate or stop on.
+            // 5 is FPV, which a stabilised gimbal does not offer: the reply shows that.
+            if (config_.stabilised && payload[0] != 5) {
+                yaw_lock_ = payload[0] == 3;
+            }
+            const uint8_t mode = config_.stabilised ? (yaw_lock_ ? 0 : 1) : status_.motion_mode;
+            reply_siyi(source, sequence, SDK_MODE, &mode, 1, now_us);
             return;
         }
         break;
+    case SDK_VEHICLE_ATTITUDE: {
+        float q[4];
+        if (length == EULER_ATTITUDE_SIZE && attitude_from_euler(payload, q)) {
+            vehicle_attitude(source == Link_Source::VEHICLE ? Attitude_Source::VEHICLE : Attitude_Source::CAMERA, q, now_us);
+            if (source != Link_Source::VEHICLE || !camera_opcode(opcode)) {
+                return;
+            }
+        }
+        break;
+    }
     default:
         break;
     }
@@ -570,11 +590,14 @@ void Link::mavlink_frame(const Frame &frame)
         } else if (!decode_set_attitude(payload, command)) {
             count(counters_.malformed);
         } else {
+            add_horizon(command);
             if (command.motion == Motion::RATE) {
                 command.expiry_us = now_us + config_.rate_lifetime_us;
             }
             submit(command);
         }
+    } else if (view.message_id == Mavlink_Id::ATTITUDE || view.message_id == Mavlink_Id::AUTOPILOT_STATE_FOR_GIMBAL_DEVICE) {
+        mavlink_attitude(view, now_us);
     } else if (view.message_id == Mavlink_Id::COMMAND_LONG || view.message_id == Mavlink_Id::COMMAND_INT) {
         uint8_t payload[35];
         const size_t size = view.message_id == Mavlink_Id::COMMAND_LONG ? 33 : 35;
@@ -585,6 +608,55 @@ void Link::mavlink_frame(const Frame &frame)
     if (!for_gimbal_only) {
         count(counters_.forwarded);
         send_private(Priority::FORWARD, FLAG_REQUEST, A8_EXTERNAL, frame.data, frame.size, now_us);
+    }
+}
+
+// The dedicated message wins over ATTITUDE, which may be on the link as well.
+void Link::mavlink_attitude(const Mavlink_View &view, uint64_t now_us)
+{
+    uint8_t payload[AUTOPILOT_STATE_SIZE];
+    float q[4];
+    if (system_id_ == 0 || view.system != system_id_ || view.component != 1) {
+        return;
+    }
+    if (view.message_id == Mavlink_Id::ATTITUDE) {
+        if (expand_payload(view, payload, EULER_ATTITUDE_SIZE) && attitude_from_euler(payload, q)) {
+            vehicle_attitude(Attitude_Source::VEHICLE, q, now_us);
+        }
+        return;
+    }
+    // Byte 51 and 52 address the gimbal, zero meaning everyone.
+    if (expand_payload(view, payload, sizeof(payload)) && (!payload[51] || payload[51] == system_id_) &&
+        (!payload[52] || payload[52] == config_.component_id)) {
+        for (uint8_t i = 0; i < 4; i++) {
+            q[i] = get_float(payload + 8 + 4 * i);
+        }
+        vehicle_attitude(Attitude_Source::DEDICATED, q, now_us);
+    }
+}
+
+// One source at a time: a better one takes over at once, a lesser one after a silence.
+void Link::vehicle_attitude(Attitude_Source source, const float q[4], uint64_t now_us)
+{
+    float squared = 0.0f;
+    for (uint8_t i = 0; i < 4; i++) {
+        squared += q[i] * q[i];
+    }
+    if (!(squared > 0.98f && squared < 1.02f) ||
+        (attitude_.valid && source < attitude_source_ && since(now_us, attitude_.receipt_us) <= ATTITUDE_SWITCH_US)) {
+        return;
+    }
+    attitude_source_ = source;
+    attitude_.receipt_us = now_us;
+    attitude_.valid = true;
+    memcpy(attitude_.quaternion_wxyz, q, sizeof(attitude_.quaternion_wxyz));
+}
+
+// A stabilised gimbal measures roll and pitch from the horizon whoever asks.
+void Link::add_horizon(Motion_Command &command) const
+{
+    if (config_.stabilised) {
+        command.earth_axes |= command.axes & ((1U << ROLL_AXIS) | (1U << PITCH_AXIS));
     }
 }
 
@@ -703,6 +775,10 @@ bool Link::rate_request(const uint8_t *payload, size_t size, Link_Source source,
         command = make_command(Motion::HOLD, source, now_us);
         command.axes = POINTING_AXES;
     }
+    add_horizon(command);
+    if (config_.stabilised && yaw_lock_) {
+        command.earth_axes |= 1U << YAW_AXIS;  // SIYI lock mode: rates and stops hold the heading
+    }
     submit(command);
     return true;
 }
@@ -717,6 +793,9 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
     const bool down = payload[0] == 2 || payload[0] == 4;
     Motion_Command command = make_command(down ? Motion::ANGLE : Motion::CENTER, source, now_us);
     command.axes = payload[0] == 3 ? 1U << YAW_AXIS : payload[0] == 4 ? 1U << PITCH_AXIS : POINTING_AXES;
+    if (down) {
+        add_horizon(command);
+    }
     command.angle_rad[PITCH_AXIS] = down ? config_.angle_min_rad[PITCH_AXIS] : 0.0f;
     submit(command);
     return true;

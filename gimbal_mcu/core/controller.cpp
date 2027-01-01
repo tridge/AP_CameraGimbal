@@ -205,7 +205,7 @@ uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
         if (present_axes_ & axis_bit(i)) {
             const float angle = sample.angle_rad[i];
             faults |= axis_[i].monitor.check(now_us, sample.time_us, angle, sample.rate_rads[i],
-                                             axis_[i].trajectory.error_rad(angle));
+                                             pointing_ ? pointing_->error_rad[i] : axis_[i].trajectory.error_rad(angle));
         }
     }
     return faults;
@@ -263,8 +263,8 @@ Command_Result Controller::check_command(uint64_t now_us, const Command &command
     if (command.mode == Mode::KEEP_ALIVE) {
         return Command_Result::ACCEPTED;
     }
-    if (command.frame != Frame::JOINT) {
-        return Command_Result::BAD_FRAME;
+    if (pointing_ ? pointing_->frame_result != Command_Result::ACCEPTED : command.earth_axes != 0) {
+        return pointing_ ? pointing_->frame_result : Command_Result::BAD_FRAME;
     }
     if (command.axes == 0 || (command.axes & ~present_axes_)) {
         return Command_Result::BAD_AXES;
@@ -329,7 +329,15 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
         Axis_State &axis = axis_[i];
         axis.trajectory.advance(dt_s);
         bool saturated = false;
-        if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
+        if (pointing_) {
+            const float limit = axis.monitor.demand_limit(), wanted = pointing_->voltage_v[i];
+            if (profile_.axis[i].drive != Drive_Kind::VOLTAGE || !__builtin_isfinite(wanted)) {
+                return false;
+            }
+            saturated = wanted > limit || wanted < -limit;
+            demand[i].kind = Drive_Kind::VOLTAGE;
+            demand[i].voltage_v = wanted > limit ? limit : wanted < -limit ? -limit : wanted;
+        } else if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
                                  axis.trajectory.error_rad(sample.angle_rad[i]), sample.rate_rads[i],
                                  dt_s, axis.monitor.demand_limit(), demand[i], saturated)) {
             return false;
@@ -359,17 +367,19 @@ void Controller::publish(Output &output) const
     output.stop_reason = stop_reason_;
     output.lease_source = lease_source_;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        output.setpoint_rad[i] = axis_[i].trajectory.setpoint_rad();
-        output.setpoint_rads[i] = axis_[i].trajectory.setpoint_rads();
+        output.setpoint_rad[i] = pointing_ ? pointing_->setpoint_rad[i] : axis_[i].trajectory.setpoint_rad();
+        output.setpoint_rads[i] = pointing_ ? 0.0f : axis_[i].trajectory.setpoint_rads();
         if (state_ == State::ACTIVE && (present_axes_ & axis_bit(i)) && !axis_[i].monitor.proven()) {
             output.unproven_axes |= axis_bit(i);
         }
     }
 }
 
-void Controller::step(uint64_t now_us, const Sample &input, const Command *request, Output &output)
+void Controller::step(uint64_t now_us, const Sample &input, const Command *request, Output &output,
+                      const Pointing_Demand *pointing)
 {
     output = Output{};
+    pointing_ = pointing;
     // The caller may share these records with an interrupt or reuse them.
     const Sample sample = input;
     const Command command = request ? *request : Command{};
@@ -406,6 +416,10 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
             accept(command, sample);
         } else {
             count(counters_.rejected_commands);
+            if (pointing_ && output.command_result == pointing_->frame_result) {
+                lease_start_us_ = command.receipt_us;  // the owner is there, only its target is refused
+                last_receipt_us_ = command.receipt_us;
+            }
         }
     }
 
@@ -425,6 +439,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
         }
     }
     publish(output);
+    pointing_ = nullptr;
 }
 
 }  // namespace Gimbal

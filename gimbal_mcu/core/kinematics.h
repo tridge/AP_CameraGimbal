@@ -41,8 +41,11 @@ Joint_Trig joint_trig(const float angle_rad[AXIS_COUNT]);
 // Returns false when the roll joint is inside the guarded region.
 bool joint_rates(const Joint_Trig &trig, const Vector3 &camera_rads, float joint_rads[AXIS_COUNT]);
 
-// Level-frame roll, pitch and yaw rates to camera body rates, with camera roll taken as 0.
-Vector3 camera_rates(float sin_pitch, float cos_pitch, float roll_rads, float pitch_rads, float yaw_rads);
+// Level-frame roll, pitch and yaw rates to camera body rates at the given camera attitude.
+struct Camera_Trig {
+    float sin_pitch, cos_pitch, sin_roll, cos_roll;
+};
+Vector3 camera_rates(const Camera_Trig &trig, float roll_rads, float pitch_rads, float yaw_rads);
 
 // Joint rotation: camera coordinates to gimbal base coordinates.
 Matrix3 joint_rotation(const Joint_Trig &trig);

@@ -18,13 +18,18 @@ from gimbal_mcu.tests.evidence import Blocked, run_task
 
 MCU = build.MCU
 CORE = ("kinematics", "imu", "estimator", "sensor_guard", "vehicle_aid", "stabiliser")
+# Everything from ArduPilot's bytes to the motor voltage.
+CHAIN = ("controller", "monitor", "pid_voltage", "profile", "trajectory", "pointing")
+POINTING_CASES = ("hold-mavlink-upright", "hold-mavlink-inverted", "hold-siyi-upright", "hold-siyi-inverted",
+                  "directions", "refusals", "losses", "reach")
+VOLTAGE = "-DGIMBAL_ALGORITHM_PID_VOLTAGE"
 CASES = ("kinematics", "rates", "imu", "estimator", "aiding", "modes", "follow", "still", "faults", "stuck", "limits")
 REPLAY_PYTHON = Path(os.environ.get("GIMBAL_REPLAY_PYTHON", Path.home() / "gimble/.venv/bin/python"))
 SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1"}}
 TICK_BUDGET_US = 100.0  # of the 250 us tick, which also holds sensors, commutation and links
 # Declared plant range: joint acceleration per volt, rad/s^2 per V. SYNTHETIC, see sweep_stabiliser.cpp.
 DECLARED = {"pitch": (50, 400), "roll": (20, 200), "yaw": (20, 200)}
-ALLOWED_UNDEFINED = re.compile(r"(sin|cos|tan|asin|atan2|fmin|fmax|fabs|copysign|sqrt)f|mem(cpy|set|move)|__aeabi_(mem\w+|uldivmod|ul2f)|_ZNK?6Gimbal.*")
+ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|copysign|sqrt)f|mem(cpy|set|move)|__aeabi_(mem\w+|uldivmod|ul2f)|_ZNK?6Gimbal.*|axis_pid_\w+|sim_a8_\w+")
 
 # name, file, old text, new text, scenario that must differ from stock, test case that must fail
 MUTATIONS = (
@@ -41,6 +46,13 @@ MUTATIONS = (
     ("no stuck IMU check", "sensor_guard.h", "IMU_FROZEN_MS = 50", "IMU_FROZEN_MS = 5000", None, "faults"),
     ("no encoder jump check", "sensor_guard.h", "JUMP_COUNTS = 64", "JUMP_COUNTS = 2048", None, "faults"),
     ("limit ignored by integral", "stock_pid.h", "external_limit < gains_.integral_limit ? external_limit : ", "", None, "limits"),
+    ("horizon bits dropped by the adapter", "../protocols/adapter.h", "out.earth_axes = in.earth_axes;", "out.earth_axes = 0;", None, "directions"),
+    ("earth target taken as joint target", "pointing.cpp", "return Command_Result::BAD_FRAME;", "return Command_Result::ACCEPTED;", None, "refusals"),
+    ("heading accepted without a vehicle", "pointing.cpp", "return Command_Result::NO_HEADING;", "return Command_Result::ACCEPTED;", None, "refusals"),
+    ("attitude not checked", "pointing.cpp", "return Command_Result::NO_ATTITUDE;", "return Command_Result::ACCEPTED;", None, "refusals"),
+    ("heading sign", "pointing.cpp", "goal.yaw_rad = -side * command", "goal.yaw_rad = side * command", None, "directions"),
+    ("no joint limits", "stabiliser.cpp", "return feedback_rad + (wanted < low ? low : high) - joint;", "return target_rad;", None, "reach"),
+    ("lease lost by refusals", "controller.cpp", "pointing_ && output.command_result == pointing_->frame_result", "false", None, "losses"),
 )
 
 
@@ -62,9 +74,26 @@ def stabiliser(evidence):
         evidence.run([gxx, "-std=gnu++17", "-Wall", "-Wextra", "-Werror", *flags, *objects, *tail, "-lm", "-o", target])
         return target
 
+    def link_chain(name, flags, mcu, strict=True):
+        """Links, controller, stabiliser and plant in one program."""
+        place = out / f"{name}.d"
+        place.mkdir()
+        gcc = evidence.tool("gcc")
+        objects = [place / "axis_pid.o"]
+        evidence.run([gcc, "-std=c11", *flags, "-c", mcu / "axis_pid.c", "-o", objects[0]])
+        checked = [mcu / "core" / f"{unit}.cpp" for unit in (*CORE, *CHAIN)] + [mcu / "boards/sim_a8_voltage/profile.cpp"]
+        others = [*sorted((mcu / "protocols").glob("*.cpp")), mcu / "sim/gimbal_plant.cpp", mcu / "tests/test_pointing.cpp"]
+        for source in [*checked, *others]:
+            objects.append(place / f"{source.parent.name}-{source.stem}.o")
+            warnings = [*build.CXX_FLAGS, *build.WARNINGS] if strict and source in checked else ["-std=gnu++17", "-Wall", "-Wextra"]
+            evidence.run([gxx, *warnings, *flags, VOLTAGE, "-I", MCU.parent / "include", "-c", source, "-o", objects[-1]])
+        evidence.run([gxx, *flags, *objects, "-lm", "-o", out / name])
+        return out / name
+
     shared = ["-O2", "-fPIC", "-shared"]
     jobs = {mode: workers.submit(link, f"test-{mode}", flags, ["tests/test_stabiliser.cpp"])
             for mode, flags in build.HOST_MODES.items()}
+    chain_jobs = {mode: workers.submit(link_chain, f"pointing-{mode}", flags, MCU) for mode, flags in build.HOST_MODES.items()}
     sweep_job = workers.submit(link, "sweep", ["-O2"], ["tests/sweep_stabiliser.cpp"])
     library_job = workers.submit(link, "stabiliser.so", shared, ["tests/stabiliser_abi.cpp"])
 
@@ -80,6 +109,8 @@ def stabiliser(evidence):
         # Warnings are not the subject here, so the edited copy is built without them.
         everything = [copy / "core" / f"{unit}.cpp" for unit in CORE] + [copy / "sim/gimbal_plant.cpp"]
         built = {}
+        if case in POINTING_CASES:
+            return {"test": link_chain(f"mutant-{index}", ["-O2"], copy, strict=False)}
         for kind, flags, source in (("library", shared, "stabiliser_abi.cpp"), ("test", ["-O2"], "test_stabiliser.cpp")):
             if (scenario if kind == "library" else case) is None:
                 continue
@@ -92,6 +123,8 @@ def stabiliser(evidence):
     # Unit and closed-loop cases in both builds.
     runs = {(mode, case): workers.submit(lambda m, c: evidence.run([jobs[m].result(), c], check=False, **SANITIZER), mode, case)
             for mode in jobs for case in CASES}
+    runs.update({(mode, case): workers.submit(lambda m, c: evidence.run([chain_jobs[m].result(), c], check=False, **SANITIZER), mode, case)
+                 for mode in chain_jobs for case in POINTING_CASES})
     replay_ready = REPLAY_PYTHON.is_file() and (EVIDENCE / "claude-control/replay.py").is_file()
 
     def compare(library, scenario, *options):
@@ -156,9 +189,11 @@ def arm(evidence, can_count):
     out.mkdir()
     gxx = build.arm_tool(evidence, "g++")
     objects = []
-    for source in [*(MCU / "core" / f"{unit}.cpp" for unit in CORE), MCU / "tests/stabiliser_fixture.cpp"]:
-        objects.append(out / f"{source.stem}.o")
-        evidence.run([gxx, *build.CXX_FLAGS, *build.WARNINGS, *build.ARM_FLAGS, "-c", source, "-o", objects[-1]])
+    evidence.run([build.arm_tool(evidence, "gcc"), "-std=c11", *build.ARM_FLAGS, "-c", MCU / "axis_pid.c", "-o", out / "axis_pid.o"])
+    objects.append(out / "axis_pid.o")
+    for source in [*(MCU / "core" / f"{unit}.cpp" for unit in (*CORE, *CHAIN)), MCU / "boards/sim_a8_voltage/profile.cpp", MCU / "tests/stabiliser_fixture.cpp"]:
+        objects.append(out / f"{source.parent.name}-{source.stem}.o")
+        evidence.run([gxx, *build.CXX_FLAGS, *build.WARNINGS, *build.ARM_FLAGS, VOLTAGE, "-c", source, "-o", objects[-1]])
     undefined = {line.split()[-1] for obj in objects[:-1]
                  for line in evidence.run([build.arm_tool(evidence, "nm"), "-u", obj]).stdout.splitlines()}
     extra = sorted(name for name in undefined if not ALLOWED_UNDEFINED.fullmatch(name))
@@ -180,4 +215,5 @@ def arm(evidence, can_count):
 if __name__ == "__main__":
     sys.exit(run_task("stabiliser", ("STAB-KINEMATICS", "STAB-RATES", "STAB-IMU", "STAB-ESTIMATOR", "STAB-AIDING",
                                      "STAB-MODES", "STAB-FALSE-TRIP", "STAB-FAULT", "STAB-LIMIT", "STAB-BUILD", "STAB-SWEEP",
-                                     "STAB-MARGIN", "STAB-NEGATIVE", "STAB-PORTABLE", "STAB-STOCK", "STAB-TIME"), stabiliser))
+                                     "STAB-MARGIN", "STAB-NEGATIVE", "STAB-PORTABLE", "STAB-STOCK", "STAB-TIME", "POINT-RI-02", "POINT-FRAME",
+                                     "POINT-REFUSE", "POINT-LOSS", "POINT-LIMIT"), stabiliser))

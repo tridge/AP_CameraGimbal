@@ -1,14 +1,16 @@
 // Cortex-M4F image for size and instruction counts only. Never flashed.
 // count_instructions.py writes `input`, then calls fixture_step once per tick.
-#include "../core/stabiliser.h"
+#include "../boards/sim_a8_voltage/profile.h"
+#include "../core/pointing.h"
 
 using namespace Gimbal;
 
 extern "C" {
 extern uint32_t _stack_top;
-Stabiliser fixture_stabiliser;
-Stabiliser_Input fixture_input;
-Stabiliser_Output fixture_output;
+Pointing fixture_pointing;
+Pointing_Input fixture_input;
+Output fixture_output;
+uint8_t fixture_state;
 
 __attribute__((used, noinline)) int fixture_init()
 {
@@ -19,13 +21,9 @@ __attribute__((used, noinline)) int fixture_init()
     config.neutral_count[YAW] = 1080;
     config.imu.accel_scale = {1.0f, 1.0f, 1.0f};
     config.imu.gyro_alignment = gyro_alignment(0.0f, 0.0f);
-    fixture_input.enable = true;
     fixture_input.imu_valid = true;
     fixture_input.encoder.valid_axes = ALL_AXES;
-    for (float &limit : fixture_input.voltage_limit_v) {
-        limit = 5.0f;
-    }
-    return fixture_stabiliser.init(config) ? 1 : 0;
+    return fixture_pointing.init(sim_a8_voltage_profile, sim_a8_voltage_gains, config) ? 1 : 0;
 }
 
 __attribute__((used, noinline)) void fixture_step(uint32_t tick, uint32_t noise)
@@ -42,11 +40,23 @@ __attribute__((used, noinline)) void fixture_step(uint32_t tick, uint32_t noise)
     if (tick % 80 == 0) {
         fixture_input.aircraft = {fixture_input.time_us, {1.0f, 0.0f, 0.0f, 0.0f}, true};
     }
-    fixture_input.yaw_mode = tick > 8000 ? Yaw_Mode::LOCK : Yaw_Mode::FOLLOW;
-    if (tick == 9000) {
-        fixture_stabiliser.command_angle(-0.3f, 0.2f);
+    if (tick == 40) {
+        fixture_pointing.arm(Source::VEHICLE);
     }
-    fixture_stabiliser.step(fixture_input, fixture_output);
+    // ArduPilot's rate of targets: horizon with vehicle yaw first, then a fixed heading.
+    Command command{};
+    const bool send = tick % 400 == 0;
+    if (send) {
+        command.receipt_us = fixture_input.time_us;
+        command.expiry_us = fixture_input.time_us + 1000000U;
+        command.source = Source::VEHICLE;
+        command.mode = Mode::ANGLE;
+        command.axes = ALL_AXES;
+        command.earth_axes = tick > 8000 ? uint8_t{7} : uint8_t{3};
+        command.angle_rad[PITCH] = tick > 9000 ? 0.05f : 0.0f;
+    }
+    fixture_pointing.step(fixture_input, send ? &command : nullptr, fixture_output);
+    fixture_state = static_cast<uint8_t>(fixture_pointing.status().state);
 }
 
 __attribute__((used)) void Reset_Handler()

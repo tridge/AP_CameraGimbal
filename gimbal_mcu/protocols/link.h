@@ -31,6 +31,7 @@ public:
     size_t pull_camera(uint8_t *out, size_t capacity, uint64_t now_us);
     size_t pull_external(uint8_t *out, size_t capacity, uint64_t now_us);
 
+    const Vehicle_Attitude &attitude() const { return attitude_; }
     const Link_Counters &counters() const { return counters_; }
     const Scanner_Counters &camera_rx() const { return camera_scanner_.counters(); }
     const Scanner_Counters &external_rx() const { return external_scanner_.counters(); }
@@ -55,6 +56,10 @@ private:
     void siyi_request(const uint8_t *data, size_t size, Link_Source source, uint64_t now_us);
     void delegate(const uint8_t *data, size_t size, uint64_t now_us);
     void mavlink_frame(const Frame &frame);
+    void mavlink_attitude(const Mavlink_View &view, uint64_t now_us);
+    enum class Attitude_Source : uint8_t { CAMERA, VEHICLE, DEDICATED };  // rising preference
+    void vehicle_attitude(Attitude_Source source, const float q[4], uint64_t now_us);
+    void add_horizon(Motion_Command &command) const;
     void mavlink_command(const Mavlink_View &view, uint64_t now_us);
     Mav_Result run_command(uint16_t command, const uint8_t *payload, uint64_t now_us);
 
@@ -89,6 +94,9 @@ private:
     Tx_Queue<1024, 2048, 256> external_tx_;
     Motion_Command pending_[LINK_SOURCE_COUNT]{};
     bool has_pending_[LINK_SOURCE_COUNT]{};
+    Vehicle_Attitude attitude_{};
+    Attitude_Source attitude_source_{Attitude_Source::CAMERA};
+    bool yaw_lock_{};  // SIYI motion mode, follow until told otherwise
     uint64_t alive_us_[LINK_SOURCE_COUNT]{};
     Recent recent_motion_{};
     Recent recent_delegated_{};

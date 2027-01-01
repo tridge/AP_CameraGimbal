@@ -83,7 +83,7 @@ def main(image, objdump):
     call("fixture_init")
     if not u.reg_read(UC_ARM_REG_R0):
         raise SystemExit("the fixture configuration was rejected")
-    state_at = symbol["fixture_output"] + 12
+    state_at = symbol["fixture_state"]
     ticks, states, aided = [], {}, 0
     for tick in range(1, 12001):
         ticks.append(call("fixture_step", tick, tick * 2654435761))

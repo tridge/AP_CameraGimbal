@@ -28,6 +28,7 @@ public:
 
     // Heading filter at 1 kHz: gyro yaw with a slow limited correction to the vehicle.
     void update_yaw(bool aided, float camera_yaw_rad, float dt_s);
+    bool heading_ready(uint32_t ms) const { return settle_ >= ms; }  // the yaw filter has caught up
     void resync() { resync_ = true; }
     float yaw_rad() const { return yaw_out_; }  // continuous across +-pi
 
