@@ -12,12 +12,33 @@ HOLD, ANGLE, RATE, RECENTER, KEEP_ALIVE = range(5)
 S_NONE, S_DISARMED, S_LEASE, S_FAULT, S_UPDATE = range(5)
 SOURCES = (1, 2, 3, 4)
 
+# Added after the first comparison. The specification leaves these open, or the public header
+# settles them, so the controller's behaviour is accepted. --raw turns them off.
+CHOICES = {
+    "first_tick": "the first tick only establishes time; its sample is not judged",
+    "rearm_replaces": "a second arm call before the tick replaces the first",
+    "result_order": "which reason is given when a command breaks several rules",
+    "keep_alive_takeover": "KEEP_ALIVE never takes a lease, as the header says",
+    "target_bound": "a finite target beyond 1000 is refused instead of clamped",
+    "sample_clock": "clear and update exit forget the last sample time; a reversed sample does not replace it",
+    "update_from_boot": "update entry is refused in BOOT",
+}
+
+# Confirmed differences where the controller is wrong or the specification must decide. --known
+# reproduces them so that a long run can look past them for anything else.
+FINDINGS = {
+    "update_without_profile": "with a rejected profile update entry succeeds, then the next step cancels it",
+    "update_ignores_faults": "no fault is recorded while UPDATE_PENDING",
+    "update_stop_reason": "FAULT entered from UPDATE_PENDING keeps the stop reason UPDATE",
+}
+
 
 class Model:
     """profile: dict with period_min, period_max, age, lifetime, lease and axis, a list of None or
     (continuous, lo, hi, margin, overspeed or None)."""
 
-    def __init__(self, profile, valid=True):
+    def __init__(self, profile, valid=True, choices=frozenset()):
+        self.choices = choices
         self.p, self.valid = profile, valid
         self.present = sum(1 << n for n, axis in enumerate(profile["axis"]) if axis)
         self.state, self.faults, self.stop = BOOT, 0, S_NONE
@@ -30,7 +51,8 @@ class Model:
         self.pending = self.lease = 0
 
     def arm(self, source):
-        if not self.valid or self.state != READY or source not in SOURCES or self.pending:
+        if not self.valid or self.state != READY or source not in SOURCES or (
+                self.pending and "rearm_replaces" not in self.choices):
             return False
         self.pending = source
         return True
@@ -43,11 +65,15 @@ class Model:
     def clear(self):
         if not self.valid or self.state != FAULT:
             return False
-        self.state, self.faults, self.stop = CHECKS, 0, S_NONE
+        self.state, self.faults = CHECKS, 0
+        if "sample_clock" in self.choices:
+            self.last_sample = None
         return True
 
     def enter_update(self):
-        if not self.valid or self.state in (ACTIVE, UPDATE):
+        if self.state in (ACTIVE, UPDATE) or (not self.valid and "update_without_profile" not in self.choices):
+            return False
+        if self.state == BOOT and "update_from_boot" in self.choices:
             return False
         self._inhibit(UPDATE, S_UPDATE)
         return True
@@ -56,6 +82,8 @@ class Model:
         if self.state != UPDATE:
             return False
         self.state = FAULT if self.faults else CHECKS
+        if "sample_clock" in self.choices:
+            self.last_sample = None
         return True
 
     def _time(self, now):
@@ -73,11 +101,13 @@ class Model:
         if s["time"] > now:
             out |= F_FUTURE
         else:
-            if self.last_sample is not None and s["time"] < self.last_sample:
+            previous = self.last_sample
+            if previous is not None and s["time"] < previous:
                 out |= F_SREV
             if now - s["time"] > self.p["age"]:
                 out |= F_STALE
-            self.last_sample = s["time"]
+            if not out & F_SREV or "sample_clock" not in self.choices:
+                self.last_sample = s["time"]
         for n, axis in enumerate(self.p["axis"]):
             if not axis:
                 continue
@@ -87,56 +117,69 @@ class Model:
                 out |= F_AXIS
             if s["drive"] >> n & 1:
                 out |= F_DRIVE
-            if not math.isfinite(angle) or (overspeed is not None and not math.isfinite(rate)):
+            if not math.isfinite(angle):
                 out |= F_NONFINITE
-                continue
-            if not axis[0] and not lo - margin <= angle <= hi + margin:
+            elif not lo - margin <= angle <= hi + margin:
                 out |= F_TRAVEL
-            if overspeed is not None and abs(rate) > overspeed:
+            if overspeed is not None and not math.isfinite(rate):
+                out |= F_NONFINITE
+            elif overspeed is not None and abs(rate) > overspeed:
                 out |= F_SPEED
         return out
 
     def _command(self, now, c):
         if self.state != ACTIVE:
             return C_INACTIVE
+        keep = c["mode"] == KEEP_ALIVE
+        reasons = []
         if c["source"] not in SOURCES:
-            return C_SOURCE
+            reasons.append(C_SOURCE)
         if c["receipt"] > now:
-            return C_FUTURE
+            reasons.append(C_FUTURE)
         if c["expiry"] <= now:
-            return C_EXPIRED
+            reasons.append(C_EXPIRED)
         if c["receipt"] < self.last_receipt:
-            return C_REPLAYED
+            reasons.append(C_REPLAYED)
         if c["expiry"] <= c["receipt"] or c["expiry"] - c["receipt"] > self.p["lifetime"]:
-            return C_LIFETIME
-        if c["source"] != self.lease and not c["takeover"]:
-            return C_LEASE
+            reasons.append(C_LIFETIME)
+        if c["source"] != self.lease and (not c["takeover"] or (keep and "keep_alive_takeover" in self.choices)):
+            reasons.append(C_LEASE)
         if c["mode"] not in range(5):
-            return C_MODE
-        if c["mode"] == KEEP_ALIVE:
-            return C_OK
-        if c["frame"] != 0:
-            return C_FRAME
-        if not c["axes"] or c["axes"] & ~self.present:
-            return C_AXES
-        key = {ANGLE: "angle", RATE: "rate"}.get(c["mode"])
-        if key and any(c["axes"] >> n & 1 and not math.isfinite(c[key][n]) for n in range(3)):
-            return C_TARGET
-        return C_OK
+            reasons.append(C_MODE)
+        if not keep:
+            if c["frame"] != 0:
+                reasons.append(C_FRAME)
+            if not c["axes"] or c["axes"] & ~self.present:
+                reasons.append(C_AXES)
+            key = {ANGLE: "angle", RATE: "rate"}.get(c["mode"])
+            bound = 1000.0 if "target_bound" in self.choices else 3.5e38
+            if key and any(c["axes"] >> n & 1 and not abs(c[key][n]) <= bound for n in range(3)):
+                reasons.append(C_TARGET)
+        if "result_order" in self.choices:
+            order = (C_SOURCE, C_FUTURE, C_REPLAYED, C_LIFETIME, C_EXPIRED, C_MODE, C_LEASE, C_FRAME, C_AXES, C_TARGET)
+            reasons.sort(key=order.index)
+        return reasons[0] if reasons else C_OK
 
     def step(self, now, sample, command):
         """Returns (state, enabled, faults, command result, lease source, stop reason)."""
         result = C_NONE
         if not self.valid:
             self.faults |= F_CONFIG
-            self.state = FAULT
-            return FAULT, 0, self.faults, C_INACTIVE if command else C_NONE, 0, S_FAULT
+            if self.state != FAULT:
+                self._inhibit(FAULT, S_FAULT)
+            return FAULT, 0, self.faults, C_INACTIVE if command else C_NONE, 0, self.stop
         first = self.last is None
         pending, self.pending = self.pending, 0
+        if self.state == UPDATE and "update_ignores_faults" in self.choices:
+            self.last = now
+            return UPDATE, 0, self.faults, C_INACTIVE if command else C_NONE, 0, self.stop
+        if first and "first_tick" in self.choices:
+            self.last, self.state = now, CHECKS
+            return CHECKS, 0, 0, C_INACTIVE if command else C_NONE, 0, self.stop
         faults = self._time(now) | self._sample(now, sample)
         if faults:
             self.faults |= faults
-            if self.state != UPDATE:
+            if self.state != UPDATE and not (self.state == FAULT and "update_stop_reason" in self.choices):
                 self._inhibit(FAULT, S_FAULT)
         elif first and self.state == BOOT:
             self.state = CHECKS
