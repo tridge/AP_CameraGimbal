@@ -282,7 +282,12 @@ uint32_t sensors_accepted()
 
 uint32_t sensors_timeouts()
 {
-    return timeouts + rejected;
+    return timeouts;
+}
+
+uint32_t sensors_rejected()
+{
+    return rejected;
 }
 
 bool imu_identified()

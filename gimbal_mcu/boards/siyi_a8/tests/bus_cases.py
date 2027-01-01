@@ -261,7 +261,13 @@ def clock_reading():
             offsets.append(value - x.time)
         elif not began[len(x.stack)] - steps <= value - offsets[25] <= x.time + steps:
             wrong.append((began[len(x.stack)], value - offsets[25], x.time))
-    m.at(places[0], lambda x: began.__setitem__(len(x.stack), x.time))
+    late = [False]
+
+    def enter(x):
+        if late[0] and not x.stack:  # late in the tick, where a mix of two ticks is far off
+            x.time = max(x.time, x.next_tick - 50)
+        began[len(x.stack)] = x.time
+    m.at(places[0], enter)
     for place in returns:
         m.at(place, compare)
     m.run(0.01)
@@ -269,13 +275,17 @@ def clock_reading():
     need(offsets[-1] - offsets[0] < 2 * steps, f"clock drifts {offsets[0]} {offsets[-1]}")
 
     def now(x):
+        late[0] = False
         x.time = x.next_tick  # as if the core had slept until just then
         x.uc.emu_stop()
 
+    def ready(x):
+        late[0] = True
+        return not x.stack and x.next_tick - x.time < 60
+
     def after(place):
         need(not wrong, f"tick at {place:#x}: call, answer, return at {wrong} us")
-    reached = strike_everywhere(m, [p for p in places[1:] if p not in returns], lambda x: not x.stack and
-                                x.next_tick - x.time < 170, now, after)
+    reached = strike_everywhere(m, [p for p in places[1:] if p not in returns], ready, now, after)
     need(reached > 15, f"only {reached} instants")
     return f"{reached} instants"
 

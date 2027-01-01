@@ -114,10 +114,10 @@ class Flight:
         need(self.m.run(seconds) is None, f"reset {self.m.reset_cause}")
         found = [p for port, command, p in self.read() if port == CAMERA and command == STATUS]
         need(found, "no STATUS on the camera link")
-        need(len(found[-1]) == 48, f"STATUS of {len(found[-1])} bytes")
-        v = struct.unpack("<8B3I24s4B", found[-1])
+        need(len(found[-1]) == 49, f"STATUS of {len(found[-1])} bytes")
+        v = struct.unpack("<8B3I24s5B", found[-1])
         keys = "layout state mode owner health params stop flags faults boot_id uptime build".split()
-        result = dict(zip(keys, v[:12]), links=v[12:])
+        result = dict(zip(keys, v[:12]), links=v[12:16], uncalibrated=v[16])
         self.boot_id = result["boot_id"]
         return result
 
@@ -230,6 +230,40 @@ def locked_never_arms():
     need(status["state"] == READY and status["links"] == (1, 1, 1, 0), status)
     need(m.heater_on() == 0, "heater")
     S.clean(m)
+
+
+def calibrated_axes():
+    """An axis counts as calibrated only if its own stored record passes, and the controller
+    waits in CHECKS and names the axes that do not. Without the IMU record none does. Stock
+    stores no checksum and nothing that ties a record to an encoder, so neither can be checked."""
+    def page(changes):
+        data = bytearray(records())
+        for at, value in changes:
+            data[at:at + len(value)] = value
+        return bytes(data)
+    cases = [("good", [], 0)]
+    for name, board_index, bit in (("yaw", 0, 4), ("roll", 1, 1), ("pitch", 2, 2)):
+        at = 0x80C + 16 * board_index
+        cases += [(f"{name} missing", [(at, b"\xff" * 5)], bit), (f"{name} mark wrong", [(at + 4, b"\x00")], bit),
+                  (f"{name} not a number", [(at, struct.pack("<f", float("nan")))], bit),
+                  (f"{name} negative", [(at, struct.pack("<f", -1))], bit),
+                  (f"{name} too large", [(at, struct.pack("<f", 4096))], bit)]
+    cases += [("motor page blank", [(0x800, b"\xff" * 0x800)], 7), ("motor version wrong", [(0x800, b"\x06")], 7),
+              ("IMU page blank", [(0x1000, b"\xff" * 0x800)], 7), ("IMU scale zero", [(0x1028, bytes(4))], 7),
+              ("IMU offset not a number", [(0x1004, struct.pack("<f", float("nan")))], 7)]
+    for name, changes, missing in cases:
+        m = board(records=page(changes))
+        flight = Flight(m)
+        flight.until(lambda: m.next_tick is not None, 1.5, "start")
+        m.run(0.05)
+        m.put("motor_bench_permits", 15)
+        m.put("motor_bench_request", CONTROLLER)
+        status = flight.status(0.4)
+        need(status["uncalibrated"] == missing, f"{name}: reported {status['uncalibrated']:#x}")
+        need(status["state"] == (CHECKS if missing else ACTIVE), f"{name}: state {status['state']}")
+        need(missing == 0 or m.motors() == "released", f"{name}: motors {m.motors()}")
+        S.clean(m)
+    return f"{len(cases)} records"
 
 
 def disarm():
@@ -542,7 +576,9 @@ def settings_power_cuts():
     attempt(full, stored, (record(41),))  # the next start moves it to the other page
     prepare(full)
     need(stored() == record(41), "record lost in the move")
-    attempt(image(), saving(42), (record(41), record(42)))
+    moved = image()
+    attempt(moved, saving(42), (record(41), record(42)))
+    prepare(moved)
     need(stored() == record(41), "unexpected start")
     saving(42)()
     at = SETTINGS + 0x800 if m.r32(m.names["page"]) else SETTINGS
@@ -768,7 +804,7 @@ def timing():
     return text
 
 
-CASES = {"path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
+CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
          "path-overrun": overrun, "path-shared-data": shared_data, "path-settings": settings,
          "path-settings-power-cuts": settings_power_cuts, "path-reports": reports, "path-rules": rules, "path-timing": timing,
          "imu-calibration-equal": calibration_equal}

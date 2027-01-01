@@ -32,6 +32,8 @@
  *      u8  link_health[4]  external serial, camera serial, ADC, USB. Values as health,
  *                          0 if not fitted. The first firmware ends before these, and
  *                          readers must accept both lengths.
+ *      u8  uncalibrated    bit per axis (0 roll, 1 pitch, 2 yaw) without a usable stored
+ *                          calibration. Such an axis keeps the state at checks.
  *
  * 61 PARAM_READ, Linux -> MCU, flags 09. Reads the stored value.
  *      u8 index (255: look up by name), char name[16]
@@ -100,8 +102,8 @@ enum apcam_gmcu_result : uint8_t {
 #define APCAM_GMCU_UNIT 8U
 #define APCAM_GMCU_VERSION 24U
 #define APCAM_GMCU_LINKS 4U
-#define APCAM_GMCU_STATUS_SHORT 44U /* without link_health */
-#define APCAM_GMCU_STATUS_SIZE 48U
+#define APCAM_GMCU_STATUS_SHORT 44U /* ends before link_health */
+#define APCAM_GMCU_STATUS_SIZE 49U
 #define APCAM_GMCU_READ_SIZE 17U
 #define APCAM_GMCU_READ_REPLY_SIZE 43U
 #define APCAM_GMCU_WRITE_SIZE 24U
@@ -113,7 +115,7 @@ struct apcam_gmcu_status {
     uint8_t state, mode, owner, health, param_count, stop_reason, flags;
     uint32_t faults, boot_id, uptime_ms;
     char version[APCAM_GMCU_VERSION + 1];
-    uint8_t link_health[APCAM_GMCU_LINKS];
+    uint8_t link_health[APCAM_GMCU_LINKS], uncalibrated;
 };
 struct apcam_gmcu_param {
     uint8_t index, type, writable;
@@ -160,7 +162,11 @@ static inline bool apcam_gmcu_parse_status(const uint8_t *p, size_t length, apca
     out->uptime_ms = apcam_gmcu_get_u32(p + 16);
     apcam_gmcu_get_text(out->version, p + 20, APCAM_GMCU_VERSION);
     memset(out->link_health, 0, APCAM_GMCU_LINKS);
-    if (length == APCAM_GMCU_STATUS_SIZE) memcpy(out->link_health, p + APCAM_GMCU_STATUS_SHORT, APCAM_GMCU_LINKS);
+    out->uncalibrated = 0;
+    if (length == APCAM_GMCU_STATUS_SIZE) {
+        memcpy(out->link_health, p + APCAM_GMCU_STATUS_SHORT, APCAM_GMCU_LINKS);
+        out->uncalibrated = p[APCAM_GMCU_STATUS_SHORT + APCAM_GMCU_LINKS];
+    }
     return true;
 }
 static inline bool apcam_gmcu_parse_param(const uint8_t *p, size_t length, apcam_gmcu_param *out)

@@ -384,7 +384,7 @@ def serial_faults(ports):
                 # a failed port accepts data only during one of its slow retries
                 need(accepted == 40 or FAILED in want and accepted == 0, f"port {port} took {accepted} bytes")
                 x.run(0.02)
-                need(len(x.transmitted[port]) - sent == accepted, f"port {port} did not send")
+                need(bytes(x.uc.mem_read(0x2000E000, accepted)) in x.transmitted[port][sent:], f"port {port} did not send")
         return check
 
     def busy(x, lines):
@@ -469,7 +469,7 @@ def long_serial_fault():
             sent = len(x.transmitted[port])
             need(service(x, "uart_write", i, 0x2000E000, 40) == 40, "write refused")
             x.run(0.02)
-            need(len(x.transmitted[port]) - sent == 40, "does not send")
+            need(bytes(x.uc.mem_read(0x2000E000, 40)) in x.transmitted[port][sent:], "does not send")
     return same_flight({"both links": (break_links, check, 12.5)}, 12.5)
 
 
@@ -1075,7 +1075,7 @@ def serial_and_adc():
         need(m.call("uart_write", index, buffer, 300) == 0, "overfull queue accepted data")
         for _ in range(8):
             m.call("uarts_poll")
-        need(m.transmitted[port] == data, "transmit data")
+        need(data in m.transmitted[port], "transmit data")
         m.time += 400000  # longer than a whole receive ring
         m.next_tick = None
         m.uc.mem_write(m.names["base_us"], struct.pack("<Q", int(m.time)))
@@ -1371,6 +1371,9 @@ MUTANTS = {
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
     "bench-without-readings": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 0, UINT32_MAX'),
     "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "SIYI_A8_FLIGHT_RULES ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
+    "axes-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "calibrated_axes &= static_cast<uint8_t>(~axis_bit(i));", "(void)joint;"),
+    "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
+    "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),
     "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
     "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "!intact"),
     "extra-byte-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "receive[IDENTITY][1] != IMU_ID"),

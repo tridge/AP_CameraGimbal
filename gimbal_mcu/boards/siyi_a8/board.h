@@ -109,7 +109,8 @@ bool sensors_running();
 const Sensor_Frame &sensors_latest();  // control tick, or under mask_shared()
 uint32_t sensors_completed();  // rounds, good or not
 uint32_t sensors_accepted();   // rounds that gave a frame
-uint32_t sensors_timeouts();   // rounds cut off late or rejected
+uint32_t sensors_timeouts();   // rounds cut off late
+uint32_t sensors_rejected();   // rounds that could not be trusted
 bool imu_identified();
 
 // Serial ports. A fault stays in its port: the port is restarted a few times, then marked

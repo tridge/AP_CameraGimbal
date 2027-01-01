@@ -118,6 +118,7 @@ void publish_status(uint64_t now_us, uint64_t sampled_us, const Command *answere
     const Sample sample{};  // the pose comes from the stabiliser
     published = reporter.report(now_us, sample, answered, output, Protocol::Mounting::UNKNOWN);
     Protocol::add_pointing(pointing.status(), sampled_us, published);
+    published.uncalibrated_axes = output.uncalibrated_axes;
     since_report = 0;
 }
 

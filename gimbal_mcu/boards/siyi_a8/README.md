@@ -178,8 +178,8 @@ These never reset, never withhold a feed and never count as a crash:
 | One late sensor transfer | The bench build stops its motors until a new request. Only the healthy mark is delayed |
 
 The red LED blinks while the board is degraded. `board_health_latest()` gives the overall, serial, ADC
-and USB health on the scale of the STATUS message `6B/60`. Its last four
-bytes are the single links. `boot_id` differs after every reset and `version` is the build ID.
+and USB health on the scale of the STATUS message `6B/60`. It ends with the
+single links and the axes that lack a usable calibration. `boot_id` differs after every reset and `version` is the build ID.
 
 **Bench and flight rules** are named in `rules.h`. Bench is the default.
 

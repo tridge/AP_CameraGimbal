@@ -106,7 +106,7 @@ uint8_t link_health(Status_Health health)
 
 Status status_now(uint64_t now_us)
 {
-    const uint32_t missed = control_overruns() + sensors_timeouts();
+    const uint32_t missed = control_overruns() + sensors_timeouts() + sensors_rejected();
     if (missed != last_missed) {
         last_missed = missed;
         missed_us = now_us;
