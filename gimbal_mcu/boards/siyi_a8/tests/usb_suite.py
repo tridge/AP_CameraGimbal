@@ -1058,7 +1058,7 @@ MUTANTS = {
     "no-pull-up": ("registers-match-stock", "locked", U, "PULL_UP_ON = 1U << 28", "PULL_UP_ON = 1U << 25"),
     "early-address": ("identity-matches-stock", "locked", U, "        new_address = static_cast<uint8_t>(setup.value);",
                       "        reg32(USB_ADDR) = 0x80U | setup.value;\n        new_address = 0xFF;"),
-    "reset-keeps-completions": ("reset-at-every-transaction-0", "locked", U, "endpoint(n) = type | n | (", "endpoint(n) = type | n | RX_DONE | TX_DONE | ("),
+    "reset-keeps-address": ("reset-at-every-transaction-0", "locked", U, "    new_address = 0xFF;\n    stage = Stage::IDLE;\n    reg32(USB_TABLE)", "    stage = Stage::IDLE;\n    reg32(USB_TABLE)"),
     "no-empty-packet": ("packets", "locked", U, "full_packet_last = length == PACKET;", "full_packet_last = false;"),
     "halt-keeps-toggle": ("stalls-and-recovery", "locked", U, "RX_STATE | RX_TOGGLE, rx(VALID));\n        requests_reset", "RX_STATE, rx(VALID));\n        requests_reset"),
     "masks-interrupts": ("time-bound", "locked", U, "    counters.interrupts++;", "    counters.interrupts++;\n    __asm volatile(\"cpsid i\\n nop\\n cpsie i\");"),
@@ -1068,7 +1068,7 @@ MUTANTS = {
     "no-pause-limit": ("cut-short-requests", "locked", R, "PAUSE_MS = 200", "PAUSE_MS = 200000"),
     "any-device": ("refuses-everything-else", "locked", D, "header_[8] == DEVICE", "true"),
     "motors-left-on": ("entry-while-armed", "armed", R, OFF, "    heater_output_kill();\n    for"),
-        "entry-keeps-ready": ("entry-states", "locked", R, "    request_loader(Request_Link::USB);", "    reg32(SCB_AIRCR) = AIRCR_RESET;"),
+    "entry-keeps-ready": ("entry-states", "locked", R, "    request_loader(Request_Link::USB);", "    reg32(SCB_AIRCR) = AIRCR_RESET;"),
     "constant-health": ("unhealthy-interrupt-off", "locked", U, "    if (serviced) {\n        usb_entry_report(now_us);\n    }", "    usb_entry_report(now_us);"),
     "health-needs-host": ("healthy-without-host", "locked", U, "    if (serviced) {", "    if (serviced && configuration != 0) {"),
 }
