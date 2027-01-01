@@ -1514,6 +1514,12 @@ void test_rearm_after_hold()
 // An axis that is being tested already goes on with its own test.
 void test_join_while_probing()
 {
+    Axis_Monitor late;  // armed long after power-up, away from its target at once
+    late.configure(Plant_Rig::plant_profile().axis[YAW]);
+    late.start(9000000, 9000000, 0.0f);
+    late.check(9001000, 9001000, 0.0f, 0.0f, 0.1f);
+    yes("a hold is timed from the arm", late.degraded() == Degraded::NONE);
+
     Axis_Monitor monitor;
     monitor.configure(Plant_Rig::plant_profile().axis[YAW]);
     monitor.start(0, 0, 0.0f);

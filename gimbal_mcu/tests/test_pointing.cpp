@@ -698,7 +698,9 @@ void lease()
         f.quiet = true;
         for (int i = 0; i < 20; i++) {  // and its refusals do not keep the camera's lease
             f.run(0.4);
-            f.send(f.message(V, Mode::ANGLE, HEADING, -0.5, 1));
+            Command c = f.message(V, Mode::ANGLE, HEADING, -0.5, 1);
+            c.takeover = i % 2;
+            f.send(c);
         }
         yes("lease of the silent camera ends", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
     }
