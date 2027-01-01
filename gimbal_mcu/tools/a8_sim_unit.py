@@ -13,6 +13,7 @@ import struct
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0
 
 import a8_loader_protocol as proto
+import a8_status
 import a8_update as up
 from a8_original import (APP, FLASH, LOADER_RX_RING, READY, READY_WORD, SAVED_HI, SAVED_LO, Loader,
                          StockApplication, load_image, patch)
@@ -155,9 +156,14 @@ class ReplacementModel:
                           build=self.build, faults=0)
             values.update(self.unit.model_changes)
             return reply(up.BUILD_REPLY.pack(1, *values.values()))
-        if command == proto.CMD_BEGIN:
+        if command == a8_status.COMMAND and not self.unit.mute_status:
+            values = [0] * len(a8_status.FIELDS)
+            values[0], values[1] = 2, self.build + bytes(4)
+            values[a8_status.FIELDS.index("health")] = 1 << 8 if self.unit.armed else 0
+            return reply(a8_status.LAYOUT.pack(*values))
+        if command == proto.CMD_BEGIN:      # as the firmware: motors that run are turned off
             size = int.from_bytes(payload[:4], "little")
-            if not proto.IMAGE_MIN <= size <= proto.FLASH_WINDOW_MAX or self.unit.armed:
+            if not proto.IMAGE_MIN <= size <= proto.FLASH_WINDOW_MAX:
                 return reply(b"\xf3\0")
             self._flash[READY - FLASH:READY - FLASH + 4] = b"\xff" * 4
             self.resets += 1

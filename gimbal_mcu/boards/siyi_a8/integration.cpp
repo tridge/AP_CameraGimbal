@@ -1,5 +1,8 @@
-// The only file that knows the portable controller and the protocols. Both are built on
-// other branches. Until gimbal_mcu/core is present the board runs its drivers alone.
+// The only file that knows the portable controller and the protocols. Without gimbal_mcu/core
+// the board runs its drivers alone.
+//
+// The protocols run on both serial links and report. Nothing they receive reaches a motor:
+// they refuse motion, and loader entry is not a request they know.
 #include "board.h"
 #include "boot_guard.h"
 #include "registers.h"
@@ -7,10 +10,17 @@
 #if __has_include("core/controller.h")
 #define HAVE_CONTROLLER 1
 #include "core/controller.h"
+#include <initializer_list>
+#include <new>
+
 #include "hal/hal.h"
+#include "protocols/adapter.h"
+#include "protocols/link.h"
 #else
 #define HAVE_CONTROLLER 0
 #endif
+
+extern "C" const uint8_t _build_id[20];
 
 namespace Siyi_A8 {
 
@@ -27,6 +37,81 @@ Calibration joints;
 volatile Gimbal::Config_Error config_error;  // for a debugger
 float last_angle[Gimbal::AXIS_COUNT];
 uint64_t last_time_us;
+Gimbal::Sample latest_sample;  // with output, written by the control tick
+
+alignas(Gimbal::Protocol::Link) uint8_t link_memory[sizeof(Gimbal::Protocol::Link)];
+Gimbal::Protocol::Link *link;
+Gimbal::Protocol::Reporter reporter;
+char build_text[APCAM_GMCU_VERSION + 1];
+uint64_t link_updated_us;
+
+// Version, kind and the start of the build ID, as the camera's web page shows it
+void make_build_text()
+{
+    const char *const KIND = SIYI_A8_MOTOR_UNLOCK ? "-bench-" : "-diag-";
+    constexpr char HEX[] = "0123456789abcdef";
+    size_t n = 0;
+    for (int shift = 16; shift >= 0; shift -= 8) {
+        uint32_t part = FIRMWARE_VERSION >> shift & 0xFF;
+        static_assert((FIRMWARE_VERSION & 0xFF) < 10 && (FIRMWARE_VERSION >> 8 & 0xFF) < 10 &&
+                          (FIRMWARE_VERSION >> 16 & 0xFF) < 10, "one digit each");
+        build_text[n++] = static_cast<char>('0' + part);
+        build_text[n++] = '.';
+    }
+    n--;
+    for (size_t i = 0; KIND[i] != 0; i++) {
+        build_text[n++] = KIND[i];
+    }
+    for (size_t i = 0; i < 6; i++) {
+        build_text[n++] = HEX[_build_id[i] >> 4];
+        build_text[n++] = HEX[_build_id[i] & 15];
+    }
+}
+
+// The controller's own health cannot be used: with locked motors it always refuses its
+// profile. State and fault bits still say so.
+uint8_t reported_health()
+{
+    return static_cast<uint8_t>(unit_faults() != 0 ? Status_Health::FAILED : board_health_latest().overall);
+}
+
+void link_service(uint64_t now_us)
+{
+    using Gimbal::Protocol::Link;
+    uint8_t data[64];
+    for (Port port : {PORT_EXTERNAL, PORT_CAMERA}) {
+        for (uint8_t round = 0; round < 4; round++) {
+            const size_t count = uart_read(port, data, sizeof(data));
+            for (size_t i = 0; i < count; i++) {
+                port == PORT_CAMERA ? link->receive_camera(data[i], now_us) : link->receive_external(data[i], now_us);
+            }
+            if (count < sizeof(data)) {
+                break;
+            }
+        }
+    }
+    if (now_us - link_updated_us >= 1000) {
+        link_updated_us = now_us;
+        const uint32_t mask = mask_shared();
+        const Gimbal::Sample sample = latest_sample;
+        const Gimbal::Output result = output;
+        unmask_shared(mask);
+        // How the camera is mounted is not known yet, so no pose goes to the camera.
+        Gimbal::Protocol::Status status =
+            reporter.report(now_us, sample, nullptr, result, Gimbal::Protocol::Mounting::UNKNOWN);
+        status.health = reported_health();
+        link->update(now_us, status);
+    }
+    for (Port port : {PORT_EXTERNAL, PORT_CAMERA}) {
+        size_t room = uart_space(port);
+        room = room < sizeof(data) ? room : sizeof(data);
+        const size_t count =
+            port == PORT_CAMERA ? link->pull_camera(data, room, now_us) : link->pull_external(data, room, now_us);
+        if (count != 0) {
+            uart_write(port, data, count);
+        }
+    }
+}
 
 // Travel for yaw and pitch is from [angle.limits_normal]. Roll travel, safe voltage, speed,
 // acceleration, protection thresholds and gains are unknown and stay zero. The controller
@@ -60,6 +145,16 @@ void integration_init(const Calibration &calibration)
 {
     joints = calibration;
     config_error = controller.init(board_profile(), Gimbal::Gain_Set{});
+
+    make_build_text();
+    Gimbal::Protocol::Config config;
+    config.accept_motion = false;  // the demand ends in integration_tick()
+    config.firmware_version = FIRMWARE_VERSION;
+    config.build_id = build_text;
+    // Differs from the start before it: the guard counts starts and the top half is the build.
+    config.boot_id = static_cast<uint32_t>(_build_id[0]) << 24 | static_cast<uint32_t>(_build_id[1]) << 16 |
+                     (boot_guard_counts().recorded & 0xFFFF);
+    link = new (link_memory) Gimbal::Protocol::Link(config);
 }
 
 void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
@@ -91,6 +186,7 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     }
     last_time_us = frame.time_us;
     controller.step(now_us, sample, nullptr, output);
+    latest_sample = sample;
     // The demand ends here. Connecting it to motor_tick() needs the bench facts that
     // motor.cpp lists as permits, and a profile that the controller accepts.
 }
@@ -100,11 +196,30 @@ Controller_Status integration_status()
     return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(config_error), output.fault_bits};
 }
 
+uint32_t link_frames(Port port)
+{
+    return link == nullptr ? 0 : (port == PORT_CAMERA ? link->camera_rx() : link->external_rx()).frames;
+}
+
 #else
 
 Controller_Status integration_status()
 {
     return {0xFF, 0, 0};
+}
+
+uint32_t link_frames(Port)
+{
+    return 0;
+}
+
+// Received bytes are discarded.
+void link_service(uint64_t)
+{
+    uint8_t unused[64];
+    for (uint8_t port = 0; port < PORT_COUNT; port++) {
+        uart_read(static_cast<Port>(port), unused, sizeof(unused));
+    }
 }
 
 void integration_init(const Calibration &)
@@ -144,17 +259,11 @@ bool usb_entry_alive()
     return usb_reported_us != 0 && time_us() - usb_reported_us < 100000;
 }
 
-// No serial protocol is linked yet. Received bytes are discarded.
 void integration_poll(uint64_t now_us)
 {
-    uint8_t unused[64];
-    for (uint8_t port = 0; port < PORT_COUNT; port++) {
-        uart_read(static_cast<Port>(port), unused, sizeof(unused));
-    }
+    link_service(now_us);
 #if SIYI_A8_USB_LOADER_ENTRY
     usb_loader_entry(now_us);
-#else
-    (void)now_us;
 #endif
 }
 

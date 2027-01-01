@@ -25,10 +25,23 @@ Gimbal::Supervisor supervisor;
 volatile uint32_t control_ticks;
 volatile uint32_t main_passes;
 uint32_t tick_divider;
+Tick_Timing timing;  // each field has one writer
 
 // Tick interrupt state
 uint32_t seen_control, seen_main, seen_sensors;
 uint32_t control_quiet_us, main_quiet_us, sensor_quiet_us;
+
+void keep_largest(uint16_t &largest, uint32_t value)
+{
+    value = value < 0xFFFF ? value : 0xFFFF;
+    largest = value > largest ? static_cast<uint16_t>(value) : largest;
+}
+
+// Cycles since the tick timer last wrapped.
+uint32_t since_wrap()
+{
+    return reg32(SYST_LOAD) - reg32(SYST_VAL);
+}
 
 // Time since a counter last moved.
 uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
@@ -75,6 +88,11 @@ bool board_healthy()
     return supervisor.healthy();
 }
 
+Tick_Timing tick_timing()
+{
+    return timing;
+}
+
 }  // namespace Siyi_A8
 
 using namespace Siyi_A8;
@@ -85,6 +103,7 @@ extern "C" {
 // stall is caught within milliseconds and not by the watchdog. Nothing masks it.
 void tick_irq()
 {
+    keep_largest(timing.tick_late_cycles, since_wrap());
     tick_advance();
     if (!stack_intact()) {
         fault_raise(CAUSE_STACK_OVERFLOW);
@@ -103,11 +122,13 @@ void tick_irq()
     if (quiet_time(main_passes, seen_main, main_quiet_us) >= MAIN_STALL_US) {
         fault_raise(CAUSE_MAIN_STALL);
     }
+    keep_largest(timing.main_gap_us, main_quiet_us);
 }
 
 // Above USB only, pended when all devices have been read.
 void control_irq()
 {
+    const uint32_t began = tick_count();
     const Sensor_Frame frame = copy_frame();
     const uint64_t now = time_us();
     motor_tick(frame, now - frame.time_us < 2 * clock_state.tick_us);
@@ -116,6 +137,8 @@ void control_irq()
         integration_tick(now, frame);
     }
     control_ticks = control_ticks + 1;
+    keep_largest(timing.control_done_us, (tick_count() - began) * clock_state.tick_us +
+                                             since_wrap() / (clock_state.core_hz / 1000000));
 }
 
 void main_loop()

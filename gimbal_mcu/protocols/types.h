@@ -87,6 +87,7 @@ struct Config {
     uint32_t firmware_version = 0;       // 0 leaves the SDK version request unanswered
     uint32_t hardware_version = 0;
     uint64_t uid = 0;
+    bool accept_motion = true;           // false drops motion requests and denies them where a reply exists
     uint32_t boot_id = 0;                // must differ after every reset
     const char *build_id = "";           // up to 24 characters, sent in 6B/60
     const char *vendor_name = "SIYI";
@@ -106,6 +107,7 @@ struct Link_Counters {
     uint32_t forwarded;
     uint32_t returned;     // camera packets sent to the external link
     uint32_t commands;
+    uint32_t refused;      // motion requests while accept_motion is false
     uint32_t superseded;   // replaced by a newer command before being taken
     uint32_t expired;
 };

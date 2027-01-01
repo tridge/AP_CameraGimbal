@@ -191,6 +191,11 @@ size_t uart_write(Port index, const uint8_t *data, size_t length)
     return length;
 }
 
+size_t uart_space(Port index)
+{
+    return ports[index].stopped ? 0 : ports[index].transmit.space();
+}
+
 const Port_Counters &uart_counters(Port index)
 {
     return ports[index].counters;

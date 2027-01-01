@@ -428,7 +428,7 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
     const uint8_t opcode = data[7];
     const uint8_t *payload = data + SIYI_HEADER_SIZE;
     const size_t length = size - SIYI_OVERHEAD;
-    const uint8_t received = 1;
+    const uint8_t received = config_.accept_motion ? 1 : 0;
 
     switch (opcode) {
     case SDK_RATE:
@@ -724,6 +724,10 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
 
 void Link::submit(const Motion_Command &command)
 {
+    if (!config_.accept_motion) {
+        count(counters_.refused);
+        return;
+    }
     const uint8_t slot = index(command.source);
     if (has_pending_[slot] && pending_[slot].motion != Motion::KEEP_ALIVE) {
         count(counters_.superseded);
@@ -737,7 +741,7 @@ void Link::submit(const Motion_Command &command)
 void Link::alive(Link_Source source, uint64_t now_us)
 {
     const uint8_t slot = index(source);
-    if (has_pending_[slot] || since(now_us, alive_us_[slot]) < ALIVE_INTERVAL_US) {
+    if (!config_.accept_motion || has_pending_[slot] || since(now_us, alive_us_[slot]) < ALIVE_INTERVAL_US) {
         return;
     }
     alive_us_[slot] = now_us;

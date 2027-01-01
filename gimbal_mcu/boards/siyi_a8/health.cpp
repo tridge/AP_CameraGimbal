@@ -1,5 +1,7 @@
 // Health of the services that stabilisation does not need, for status messages and the LED.
 #include "board.h"
+#include "boot_guard.h"
+#include "retained.h"
 
 namespace Siyi_A8 {
 
@@ -45,6 +47,24 @@ void board_health_update()
 const Board_Health &board_health_latest()
 {
     return board_health;
+}
+
+uint32_t unit_faults()
+{
+    const Sensor_Frame &frame = sensors_latest();
+    const bool settled = time_us() > 2000000;
+    const bool faults[] = {!clock_state.crystal_ok, !imu_identified(), settled && !frame.imu_valid,
+                           settled && !frame.encoder_valid[0], settled && !frame.encoder_valid[1],
+                           settled && !frame.encoder_valid[2], retained.fault_count != 0,
+                           retained.guard_status != static_cast<uint32_t>(Guard_Status::RECORDED)};
+    uint32_t bits = integration_status().fault_bits << 8;
+    if (!SIYI_A8_MOTOR_UNLOCK) {
+        bits &= ~(1U << 8);
+    }
+    for (uint32_t i = 0; i < sizeof(faults); i++) {
+        bits |= (faults[i] ? 1U : 0U) << i;
+    }
+    return bits;
 }
 
 }  // namespace Siyi_A8

@@ -37,6 +37,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import a8_loader_protocol as proto  # noqa: E402
+import a8_status  # noqa: E402
 
 USB_ID = (0x0483, 0x5740)       # generic ST serial port: many other devices use it too
 USB_PRODUCT = "N32G4FR"         # start of the product text in both the loader and stock firmware
@@ -56,6 +57,13 @@ BLOCK = struct.Struct("<8sBBBBI16sI")
 BUILD_REPLY = struct.Struct("<BBBBI16sI")
 HEALTH_PENDING, HEALTH_OK = 0, 1
 KINDS = {"release": 1, "diagnostic": 2, "simulation": 3, "bench": 4}
+
+NOT_RELEASES = {
+    "diagnostic": "Its motors are locked: the gimbal stays limp and does not hold the camera. It "
+                  "only reads the sensors and tests the links, on a bench.",
+    "simulation": "It is for the simulator and must not go on a gimbal.",
+    "bench": "It can drive the motors with unproven settings.",
+}
 
 # SHA-256 of the exact application images known to boot with the original loader.
 STOCK_IMAGES = {
@@ -205,14 +213,15 @@ def read_package(path):
 MANIFEST = {"schema": int, "product": str, "mcu": str, "kind": str, "motors_enabled": bool,
             "version": str, "build_id": str, "link_address": str, "bases": list,
             "file": str, "size": int, "sha256": str}
+OPTIONAL = {"source_revision": str}
 
 
 def load_package(path, allowed=()) -> Firmware:
     manifest, member = read_package(path)
-    if not isinstance(manifest, dict) or set(manifest) != set(MANIFEST):
+    if not isinstance(manifest, dict) or set(manifest) - set(OPTIONAL) != set(MANIFEST):
         raise Refused("manifest.json must contain exactly: " + ", ".join(MANIFEST))
-    for key, kind in MANIFEST.items():
-        if type(manifest[key]) is not kind:
+    for key, kind in {**MANIFEST, **OPTIONAL}.items():
+        if key in manifest and type(manifest[key]) is not kind:
             raise Refused(f"manifest: {key} has the wrong type")
     if manifest["schema"] != 1:
         raise Refused("this package needs a newer version of this tool")
@@ -249,8 +258,8 @@ def load_package(path, allowed=()) -> Firmware:
     if BLOCK.unpack_from(image, offset) != expected:
         raise Refused("the identity inside the image does not match the manifest")
     if kind != "release" and kind not in allowed:
-        raise Refused(f"this is a {kind} image, not a release. It is refused without "
-                      f"--allow-{kind}")
+        raise Refused(f"this is a {kind} image, not a release. {NOT_RELEASES[kind]} "
+                      f"It is refused without --allow-{kind}")
     return Firmware(image, manifest["version"], False, kind, motors, build,
                     tuple(manifest["bases"]))
 
@@ -306,7 +315,7 @@ class Link:
             end = i + 11 + data[i + 3]
             if data[i] == proto.FRAME_START and data[i + 2] == 2 and data[i + 4] == 0x55:
                 if end >= len(data):
-                    if data[i + 3] > 0x40:      # no reply is this long: a damaged length
+                    if data[i + 3] > 0x70:      # no reply is this long: a damaged length
                         i += 1
                         continue
                     break
@@ -513,6 +522,18 @@ class Updater:
                 self.connect(self.RETURN_S)
         raise Stop("The gimbal could not be restarted safely.")
 
+    def motors_on(self, info):
+        """Whether the running replacement drives its motors. None means it did not say.
+
+        The firmware does not refuse an update while motors run. It turns them off and restarts
+        into the loader, so the owner must be asked before the request is sent.
+        """
+        if info.mode != "replacement" or not info.build[2]:
+            return False                        # locked motors, or stock, which always goes limp
+        reply = self.link.ask(proto.build_frame(a8_status.COMMAND), a8_status.COMMAND,
+                              lambda p: len(p) == a8_status.LAYOUT.size)
+        return None if reply is None else "motors_active" in a8_status.unpack(reply)["health"]
+
     def wait_until_gone(self, timeout):
         deadline = self.bus.now() + timeout
         try:
@@ -535,8 +556,7 @@ class Updater:
             return
         if reply is not None and reply[0] != proto.ST_OK:
             self.state = before
-            raise Stop("The gimbal refused to start an update. Disarm the vehicle and stop the "
-                       "motors first.")
+            raise Stop(f"The gimbal refused to start an update (status 0x{reply[0]:02x}).")
 
     def write(self, firmware, info):
         """Transfer the image. Every loop is bounded."""
@@ -698,8 +718,16 @@ class Console:
     def power_cycle(self, text):
         self.say("DO THIS NOW: " + text)
 
+    def confirm_motors(self, state):
+        self.say(f"WARNING: {state}. The update turns them off at once and the camera drops. The "
+                 "gimbal does not refuse. Disarm the vehicle, stop the motors and hold the camera.")
+        self.type_exactly("turn the motors off")
+
     def confirm(self, description):
         self.say("This will replace the firmware on the gimbal. Support the camera: it goes limp.")
+        self.type_exactly(description)
+
+    def type_exactly(self, description):
         self.say("To continue, type exactly: " + description)
         try:
             answer = self.read("> ").strip()
@@ -754,9 +782,18 @@ def command_write(args, ui, updater, firmware):
         if base not in firmware.bases:
             raise Stop(f"This package does not support starting from {info.mode} {info.version}.")
     ui.say(f"Plan: replace it with {firmware.name}, {len(firmware.image)} bytes.")
+    motors = updater.motors_on(info)
+    if not firmware.stock and not firmware.motors:
+        ui.say("The new firmware keeps the motors off. The gimbal will stay limp until you restore "
+               "stock.")
     if not args.write:
+        if motors is not False:
+            ui.say("WARNING: the motors may be on. Installing would turn them off at once.")
         ui.say("Dry run. Nothing was written. Add --write to do it.")
         return
+    if motors is not False:
+        ui.confirm_motors("the motors are on" if motors else "the gimbal does not say whether its "
+                          "motors are on")
     ui.confirm(info.describe())
     updater.write(firmware, info)
     found = updater.verify(firmware)

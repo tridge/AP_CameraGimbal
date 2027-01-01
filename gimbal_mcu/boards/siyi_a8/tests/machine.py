@@ -100,6 +100,9 @@ class Machine:
         self.imu_noise = True
         self.temperature = 30.0
         self.encoders = [1000, 1200, 1400]
+        self.encoder_registers = [[(37 * r + 11 * e + 5) & 0xFF for r in range(32)] for e in range(3)]
+        self.encoder_words = set()  # every word sent to an encoder
+        self.encoder_latch = None
         self.adc = {(1, c): 2048 for c in range(18)} | {(2, c): 2048 for c in range(18)}
         self.adc[2, 13] = 1400
         self.hooks_at = {}
@@ -382,10 +385,25 @@ class Machine:
             else:
                 self.imu[self.spi_address] = out
         elif self.spi_selected:
-            if out:
-                self.violations.append(("non-zero byte sent to an encoder", out))
-            word = self.encoders[self.spi_selected - 1] << 4 if self.encoders else 0xFFFF
-            self.spi_rx = word >> (0 if step & 1 else 8) & 0xFF
+            # 0x0000 reads the angle, 0x4000 | register << 8 a register: its value is the high
+            # byte of the next word. 0x8000 would write, so any other word is a violation.
+            e = self.spi_selected - 1
+            if step == 0:
+                self.spi_high = out
+                word = self.encoders[e] << 4 if self.encoders else 0xFFFF
+                if self.encoder_latch and self.encoder_latch[0] == e and self.encoders:
+                    word = self.encoder_registers[e][self.encoder_latch[1]] << 8
+                self.encoder_latch, self.spi_word = None, word
+            elif step == 1:
+                sent = self.spi_high << 8 | out
+                self.encoder_words.add((e, sent))
+                if sent & 0xE0FF == 0x4000:
+                    self.encoder_latch = (e, sent >> 8 & 31)
+                elif sent:
+                    self.violations.append(("word other than a read sent to an encoder", hex(sent)))
+            else:
+                self.violations.append(("encoder transfer longer than one word", step))
+            self.spi_rx = self.spi_word >> (0 if step & 1 else 8) & 0xFF
 
     def _imu_sample(self):
         raw = round((self.temperature - 25) * 132.48)
