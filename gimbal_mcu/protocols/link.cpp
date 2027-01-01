@@ -40,6 +40,7 @@ constexpr uint8_t SDK_IS_REPLY = 0x02;
 constexpr uint32_t REPEAT_WINDOW_US = 1000000;
 constexpr uint32_t ALIVE_INTERVAL_US = 100000;
 constexpr uint32_t HEARTBEAT_INTERVAL_US = 1000000;
+constexpr uint32_t LINK_STATUS_INTERVAL_US = 200000;
 constexpr uint32_t STATUS_INTERVAL_DEFAULT_US = 100000;
 constexpr uint32_t STATUS_INTERVAL_MIN_US = 20000;
 constexpr uint32_t AUTOPILOT_LOST_US = 5000000;
@@ -104,8 +105,9 @@ bool private_motion(uint8_t command, const uint8_t *payload, size_t size)
 
 }  // namespace
 
-Link::Link(const Config &config)
+Link::Link(const Config &config, Settings_Port *settings)
     : config_(config),
+      settings_(settings),
       camera_scanner_(config.camera_gap_us),
       external_scanner_(config.external_gap_us),
       camera_stream_(config.reassembly_us),
@@ -142,6 +144,11 @@ void Link::update(uint64_t now_us, const Status &status)
     external_scanner_.poll(now_us, [this](const Frame &frame) { external_frame(frame); });
     camera_stream_.poll(now_us, [this](const Frame &frame) { camera_stream_frame(frame); });
 
+    if (!link_status_started_ || since(now_us, link_status_us_) >= LINK_STATUS_INTERVAL_US) {
+        link_status_started_ = true;
+        link_status_us_ = now_us;
+        send_status(now_us);
+    }
     uint8_t pose[6];
     if (pose_interval_us_ && since(now_us, pose_sent_us_) >= pose_interval_us_ && pose_fresh(now_us) &&
         private_pose(status_, pose)) {
@@ -264,11 +271,103 @@ void Link::camera_frame(const Frame &frame)
         siyi_request(payload, size, Link_Source::CAMERA, now_us);
         return;
     }
+    case APCAM_GMCU_PARAM_READ:
+    case APCAM_GMCU_PARAM_WRITE:
+        if (flags != FLAG_REQUEST) {
+            count(counters_.malformed);
+        } else if (command == APCAM_GMCU_PARAM_READ) {
+            read_setting(payload, size, now_us);
+        } else {
+            write_setting(payload, size, now_us);
+        }
+        return;
     case A8_STARTUP_14:  // meaning unknown, and the camera does not wait for a reply
     default:
         count(counters_.unsupported);
         return;
     }
+}
+
+// ---- Status and settings, apcam/gimbal_mcu_link.h ----
+
+void Link::send_status(uint64_t now_us)
+{
+    uint8_t out[APCAM_GMCU_STATUS_SIZE]{};
+    out[0] = APCAM_GMCU_LAYOUT;
+    out[1] = status_.state;
+    out[2] = status_.mode;
+    out[3] = status_.owner;
+    out[4] = status_.health;
+    out[5] = settings_ ? settings_->count() : 0;
+    put_u32(out + 8, status_.fault_bits);
+    put_u32(out + 12, config_.boot_id);
+    put_u32(out + 16, static_cast<uint32_t>(now_us / 1000));
+    for (size_t i = 0; i < APCAM_GMCU_VERSION && config_.build_id[i]; i++) {
+        out[20 + i] = static_cast<uint8_t>(config_.build_id[i]);
+    }
+    send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_STATUS, out, sizeof(out), now_us);
+}
+
+// Compares all 16 bytes, so an unpadded name matches nothing.
+bool Link::find_setting(const uint8_t name[APCAM_GMCU_NAME], apcam_gmcu_param &param) const
+{
+    const uint8_t count = settings_ ? settings_->count() : 0;
+    for (uint8_t i = 0; i < count; i++) {
+        if (settings_->read(i, param) && memcmp(param.name, name, APCAM_GMCU_NAME) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Link::read_setting(const uint8_t *payload, size_t size, uint64_t now_us)
+{
+    if (size != APCAM_GMCU_READ_SIZE) {
+        count(counters_.malformed);
+        return;
+    }
+    apcam_gmcu_param param{};
+    const bool found = payload[0] == APCAM_GMCU_BY_NAME ? find_setting(payload + 1, param)
+                                                       : settings_ && settings_->read(payload[0], param);
+    uint8_t out[APCAM_GMCU_READ_REPLY_SIZE]{};
+    out[0] = payload[0];
+    if (found) {
+        memcpy(out + 1, param.name, APCAM_GMCU_NAME);
+        out[17] = param.type;
+        out[18] = param.writable;
+        put_float(out + 19, param.value);
+        put_float(out + 23, param.minimum);
+        put_float(out + 27, param.maximum);
+        put_float(out + 31, param.default_value);
+        memcpy(out + 35, param.unit, APCAM_GMCU_UNIT);
+    } else {
+        memcpy(out + 1, payload + 1, APCAM_GMCU_NAME);
+        out[17] = 255;
+    }
+    send_private(Priority::REPLY, FLAG_REPLY, APCAM_GMCU_PARAM_READ, out, sizeof(out), now_us);
+}
+
+void Link::write_setting(const uint8_t *payload, size_t size, uint64_t now_us)
+{
+    if (size != APCAM_GMCU_WRITE_SIZE) {
+        count(counters_.malformed);
+        return;
+    }
+    if (has_write_reply_ && memcmp(write_reply_, payload, 4) == 0) {
+        count(counters_.duplicates);  // the last request again: only its reply is repeated
+    } else {
+        apcam_gmcu_param param{};
+        apcam_gmcu_result result = APCAM_GMCU_UNKNOWN;
+        if (find_setting(payload + 4, param)) {
+            result = settings_->write(param.index, get_float(payload + 20));
+            settings_->read(param.index, param);
+        }
+        memcpy(write_reply_, payload, 20);
+        write_reply_[20] = result;
+        put_float(write_reply_ + 21, param.value);
+        has_write_reply_ = true;
+    }
+    send_private(Priority::REPLY, FLAG_REPLY, APCAM_GMCU_PARAM_WRITE, write_reply_, sizeof(write_reply_), now_us);
 }
 
 // Whole packets from the camera, on their way to the external connector.

@@ -5,6 +5,8 @@
 
 #include <stdint.h>
 
+#include "apcam/gimbal_mcu_link.h"
+
 namespace Gimbal {
 namespace Protocol {
 
@@ -46,6 +48,24 @@ struct Status {
     uint8_t motion_mode;             // 0 lock, 1 follow, 2 FPV
     uint32_t mavlink_failure_flags;  // GIMBAL_DEVICE_ERROR_FLAGS
     uint32_t fault_bits;             // the controller's own codes, sent as HEARTBEAT.custom_mode
+    // The rest is for 6B/60, with the values defined in apcam/gimbal_mcu_link.h.
+    uint8_t state;
+    uint8_t mode;
+    uint8_t owner;
+    uint8_t health;
+};
+
+// Settings that the camera can list, read and write. Calls are made while receiving, in
+// the context of the protocol layer, and the port stores a value before it returns.
+class Settings_Port {
+public:
+    virtual uint8_t count() const = 0;
+    virtual bool read(uint8_t index, apcam_gmcu_param &out) const = 0;
+    virtual apcam_gmcu_result write(uint8_t index, float value) = 0;
+    virtual bool failed() const = 0;  // stored settings could not be used or saved
+
+protected:
+    ~Settings_Port() = default;
 };
 
 struct Config {
@@ -67,6 +87,8 @@ struct Config {
     uint32_t firmware_version = 0;       // 0 leaves the SDK version request unanswered
     uint32_t hardware_version = 0;
     uint64_t uid = 0;
+    uint32_t boot_id = 0;                // must differ after every reset
+    const char *build_id = "";           // up to 24 characters, sent in 6B/60
     const char *vendor_name = "SIYI";
     const char *model_name = "A8 mini";
     const char *siyi_hardware_id = nullptr;  // up to 12 characters, null leaves 02 unanswered

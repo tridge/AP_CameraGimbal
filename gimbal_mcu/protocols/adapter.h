@@ -1,4 +1,4 @@
-// The only file that knows both the protocol records and the controller's records.
+// Translates between the protocol records and the controller's records.
 #pragma once
 
 #include "../core/types.h"
@@ -35,7 +35,60 @@ inline Gimbal::Command controller_command(const Motion_Command &in)
     return out;
 }
 
-inline Status link_status(const Sample &sample, const Output &output, Mounting mounting)
+static_assert(static_cast<uint8_t>(State::UPDATE_PENDING) == APCAM_GMCU_UPDATE_PENDING &&
+                  static_cast<uint8_t>(Source::DIAGNOSTIC) == APCAM_GMCU_OWNER_DIAGNOSTIC &&
+                  static_cast<uint8_t>(Mode::RECENTER) == 3,
+              "6B/60 uses the controller's own numbers");
+
+// Describes the controller after each step. It remembers the accepted motion mode, which
+// the controller's output does not carry.
+class Reporter {
+public:
+    // command is the one given to the same step, or null.
+    Status report(uint64_t now_us, const Sample &sample, const Command *command, const Output &output,
+                  Mounting mounting, bool settings_failed = false)
+    {
+        Status out = basic(sample, output, mounting);
+        if (output.state != State::ACTIVE) {
+            mode_ = Mode::HOLD;
+            out.mode = MODE_NONE;
+        } else {
+            if (command && output.command_result == Command_Result::ACCEPTED && command->mode != Mode::KEEP_ALIVE) {
+                mode_ = command->mode;
+                expiry_us_ = command->expiry_us;
+            }
+            if (now_us >= expiry_us_) {
+                mode_ = Mode::HOLD;
+            }
+            out.mode = static_cast<uint8_t>(mode_);
+        }
+        out.state = static_cast<uint8_t>(output.state);
+        out.owner = static_cast<uint8_t>(output.lease_source);
+        out.health = HEALTH_OK;
+        if (output.state == State::FAULT) {
+            out.health = HEALTH_FAILED;
+        } else if (output.state == State::BOOT || output.state == State::CHECKS) {
+            out.health = HEALTH_UNKNOWN;
+        } else if (output.unproven_axes || settings_failed) {
+            out.health = HEALTH_DEGRADED;
+        }
+        return out;
+    }
+
+private:
+    static constexpr uint8_t MODE_NONE = 255;
+    static constexpr uint8_t HEALTH_UNKNOWN = 0;
+    static constexpr uint8_t HEALTH_OK = 1;
+    static constexpr uint8_t HEALTH_DEGRADED = 2;
+    static constexpr uint8_t HEALTH_FAILED = 3;
+
+    static Status basic(const Sample &sample, const Output &output, Mounting mounting);
+
+    Mode mode_{Mode::HOLD};
+    uint64_t expiry_us_{};
+};
+
+inline Status Reporter::basic(const Sample &sample, const Output &output, Mounting mounting)
 {
     Status out{};
     out.pose_us = sample.time_us;

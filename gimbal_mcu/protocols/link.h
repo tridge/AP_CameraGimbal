@@ -15,7 +15,7 @@ namespace Protocol {
 
 class Link {
 public:
-    explicit Link(const Config &config);
+    explicit Link(const Config &config, Settings_Port *settings = nullptr);
 
     void receive_camera(uint8_t byte, uint64_t now_us);
     void receive_external(uint8_t byte, uint64_t now_us);
@@ -65,6 +65,11 @@ private:
     Motion_Command make_command(Motion motion, Link_Source source, uint64_t now_us) const;
     static bool repeated(Recent &recent, uint32_t key, uint64_t now_us);
 
+    void send_status(uint64_t now_us);
+    void read_setting(const uint8_t *payload, size_t size, uint64_t now_us);
+    void write_setting(const uint8_t *payload, size_t size, uint64_t now_us);
+    bool find_setting(const uint8_t name[APCAM_GMCU_NAME], apcam_gmcu_param &param) const;
+
     bool pose_fresh(uint64_t now_us) const;
     void send_private(Priority priority, uint8_t flags, uint8_t command, const uint8_t *payload,
                       size_t size, uint64_t now_us);
@@ -75,11 +80,12 @@ private:
     void send_attitude_status(Priority priority, uint64_t now_us);
 
     Config config_;
+    Settings_Port *settings_;
     Status status_{};
     Scanner<scan_a8, A8_FRAME_MAX> camera_scanner_;
     Scanner<scan_external, MAVLINK_FRAME_MAX> external_scanner_;
     Scanner<scan_camera_stream, MAVLINK_FRAME_MAX> camera_stream_;
-    Tx_Queue<1024, 2048, 128> camera_tx_;
+    Tx_Queue<1024, 2048, 256> camera_tx_;
     Tx_Queue<1024, 2048, 256> external_tx_;
     Motion_Command pending_[LINK_SOURCE_COUNT]{};
     bool has_pending_[LINK_SOURCE_COUNT]{};
@@ -87,6 +93,10 @@ private:
     Recent recent_motion_{};
     Recent recent_delegated_{};
     Link_Counters counters_{};
+    uint8_t write_reply_[APCAM_GMCU_WRITE_REPLY_SIZE]{};
+    bool has_write_reply_{};
+    uint64_t link_status_us_{};
+    bool link_status_started_{};
     uint64_t pose_sent_us_{};
     uint64_t heartbeat_us_{};
     uint64_t status_sent_us_{};

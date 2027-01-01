@@ -21,10 +21,19 @@ int main()
     Config config;
     config.system_id = 1;
     Link link(config);
+    Reporter reporter;
     uint64_t now_us = 1000000;
     const auto tick = [&]() {
         now_us += 1000;
         sample.time_us = now_us;
+        for (uint8_t i = 0; i < AXES; i++) {  // an ideal motor, so that no protection trips
+            if (output.state == Gimbal::State::ACTIVE) {
+                sample.angle_rad[i] = output.setpoint_rad[i];
+                sample.rate_rads[i] = output.setpoint_rads[i];
+            } else {
+                sample.rate_rads[i] = 0.0f;
+            }
+        }
         Motion_Command request;
         Gimbal::Command command{};
         const bool any = link.take_command(now_us, request);
@@ -32,7 +41,7 @@ int main()
             command = controller_command(request);
         }
         controller.step(now_us, sample, any ? &command : nullptr, output);
-        link.update(now_us, link_status(sample, output, Mounting::UPRIGHT));
+        link.update(now_us, reporter.report(now_us, sample, any ? &command : nullptr, output, Mounting::UPRIGHT));
     };
     const auto camera = [&](const uint8_t *data, size_t size) {
         for (size_t i = 0; i < size; i++) link.receive_camera(data[i], now_us);
@@ -53,6 +62,7 @@ int main()
     CHECK(output.setpoint_rads[Gimbal::YAW] > 0.05f);
     for (int i = 0; i < 1000; i++) tick();
     CHECK(output.setpoint_rads[Gimbal::YAW] == 0.0f);  // both native stops lost
+    CHECK(output.state == Gimbal::State::ACTIVE && output.fault_bits == 0);
 
     // The camera owns the lease, so the vehicle is refused. Earth-frame targets too.
     for (uint8_t byte : Vectors::sa_vehicle) link.receive_external(byte, now_us);
@@ -78,7 +88,8 @@ int main()
     for (uint8_t i = 0; i <= static_cast<uint8_t>(Gimbal::Fault::LAST); i++) {
         const Gimbal::Fault fault = static_cast<Gimbal::Fault>(i);
         output.fault_bits = Gimbal::fault_bit(fault);
-        const Status status = link_status(sample, output, Mounting::UPRIGHT);
+        const Status status = reporter.report(now_us, sample, nullptr, output, Mounting::UPRIGHT);
+        CHECK(status.health == 3 && status.state == APCAM_GMCU_FAULT && status.mode == 255);
         uint32_t flag = 64;  // software
         switch (fault) {
         case Gimbal::Fault::DRIVE:

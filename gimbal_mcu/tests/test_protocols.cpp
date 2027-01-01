@@ -637,13 +637,41 @@ static void test_telemetry()
     camera.advance(1000000);
     CHECK(camera.drain(true).none());
     camera.camera(V::private_0d_10hz);
-    unsigned frames = 0;
+    static Bytes sent;
+    sent.size = 0;
     for (int i = 0; i < 1000; i++) {
-        uint8_t part[64];
         camera.advance(1000);
-        frames += static_cast<unsigned>(camera.link.pull_camera(part, sizeof(part), camera.now_us));
+        sent.size += camera.link.pull_camera(sent.data + sent.size, 64, camera.now_us);
     }
-    CHECK(frames >= 9 * 19 && frames <= 11 * 19);
+    unsigned poses_sent = 0, statuses = 0;
+    for (size_t at = 0; at + 13 <= sent.size; at += 13U + sent.data[at + 3]) {
+        poses_sent += sent.data[at + 10] == 0x50;
+        statuses += sent.data[at + 10] == 0x60;
+    }
+    CHECK(poses_sent >= 9 && poses_sent <= 11);
+    CHECK(statuses >= 4 && statuses <= 6);
+}
+
+static void test_sequence()
+{
+    Rig rig;
+    static Bytes out;
+    for (int i = 0; i < 20; i++) {
+        rig.camera(V::private_17);
+        rig.advance(50000);
+    }
+    rig.raw(true, out, 500000);
+    unsigned expected = 1;
+    for (size_t at = 0; at + 13 <= out.size; at += 13U + out.data[at + 3]) {
+        // Replies overtake telemetry, so numbers may arrive out of order but never repeat.
+        unsigned same = 0;
+        for (size_t other = 0; other + 13 <= out.size; other += 13U + out.data[other + 3]) {
+            same += get_u16(out.data + other + 5) == get_u16(out.data + at + 5);
+        }
+        CHECK(same == 1);
+        expected++;
+    }
+    CHECK(expected > 20);
 }
 
 static void test_queues()
@@ -830,7 +858,7 @@ int main()
         {"keep alive", test_keep_alive},         {"stale pose", test_stale_pose},
         {"delegation", test_delegation},         {"camera mavlink", test_camera_mavlink},
         {"set attitude", test_set_attitude},     {"device messages", test_device_messages},
-        {"telemetry", test_telemetry},           {"queues", test_queues},
+        {"telemetry", test_telemetry},           {"queues", test_queues}, {"sequence", test_sequence},
         {"no loader entry", test_no_loader_entry},
     };
     for (const auto &entry : cases) {
