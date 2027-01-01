@@ -77,6 +77,18 @@ struct Axis_Profile {
     Axis_Protection protection;
 };
 
+// What a late tick means. The board's own watchdogs follow the same setting.
+enum class Timing_Rule : uint8_t {
+    BENCH,   // any tick outside period_min_us to period_max_us is a fault
+    FLIGHT,  // up to FLIGHT_LATE_MAX_US is only counted. A longer pause turns the drives off until
+             // ticks were good for FLIGHT_GOOD_US. A pause beyond FLIGHT_PAUSE_MAX_US, or more lost
+             // time than FLIGHT_LOST_MAX_US, which drains at a hundredth of real time, is a fault.
+};
+constexpr uint32_t FLIGHT_LATE_MAX_US = 5000;
+constexpr uint32_t FLIGHT_PAUSE_MAX_US = 50000;
+constexpr uint32_t FLIGHT_GOOD_US = 20000;
+constexpr uint32_t FLIGHT_LOST_MAX_US = 100000;
+
 struct Profile {
     const char *name;
     uint32_t revision;
@@ -88,6 +100,7 @@ struct Profile {
     uint32_t command_lifetime_max_us;
     uint32_t lease_us;         // counted from arm or the last accepted command's receipt
     Axis_Profile axis[AXIS_COUNT];
+    Timing_Rule timing = Timing_Rule::BENCH;
 };
 
 struct Axis_Gains {

@@ -78,6 +78,7 @@ bool Controller::clear_fault()
     primary_fault_ = Fault::NONE;
     fault_time_us_ = 0;
     drive_fault_time_us_ = 0;
+    lost_us_ = pause_left_us_ = 0;
     has_sample_ = false;  // the sensor clock may have restarted
     state_ = State::CHECKS;
     return true;
@@ -139,9 +140,22 @@ uint32_t Controller::check_time(uint64_t now_us)
     if (elapsed_us < profile_.period_min_us) {
         return fault_bit(Fault::TIME_EARLY);
     }
-    if (elapsed_us > profile_.period_max_us) {
+    const bool late = elapsed_us > profile_.period_max_us;
+    if (late) {
         count_up(counters_.missed_deadlines);
+        if (profile_.timing == Timing_Rule::BENCH || elapsed_us > FLIGHT_PAUSE_MAX_US) {
+            return fault_bit(Fault::DEADLINE_MISSED);
+        }
+    }
+    const uint32_t step_us = static_cast<uint32_t>(elapsed_us);
+    lost_us_ = late ? lost_us_ + step_us : lost_us_ - (lost_us_ < step_us / 100U ? lost_us_ : step_us / 100U);
+    if (lost_us_ > FLIGHT_LOST_MAX_US) {
         return fault_bit(Fault::DEADLINE_MISSED);
+    }
+    if (step_us > FLIGHT_LATE_MAX_US) {
+        pause_left_us_ = FLIGHT_GOOD_US;
+    } else {
+        pause_left_us_ = late ? pause_left_us_ : pause_left_us_ - (pause_left_us_ < step_us ? pause_left_us_ : step_us);
     }
     return 0;
 }
@@ -359,9 +373,16 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
         }
     }
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (pausing()) {
+            const Drive_Kind kind = demand[i].kind;
+            demand[i] = Axis_Output{};
+            demand[i].kind = kind;
+            axis_[i].monitor.idle();
+            axis_[i].algorithm.reset();
+        }
         output.axis[i] = demand[i];
     }
-    output.enabled_axes = present_axes_;
+    output.enabled_axes = pausing() ? uint8_t{0} : present_axes_;
     output.saturated_axes = saturated_axes;
     if (saturated_axes) {
         count_up(counters_.saturated_ticks);

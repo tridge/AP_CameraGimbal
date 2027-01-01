@@ -54,6 +54,8 @@ public:
     void shape(Axis_Output &demand);
     bool probing() const { return probing_; }
     bool testing() const { return probing_ || limit_test_us_; }
+    // The drive is off for now, so the last demand moved nothing.
+    void idle() { demand_ = 0.0f; probing_ = false; }
     // Another axis starts a probe. Take part if this joint moves against its demand too, as
     // it does when two motors are swapped and each joint answers to the other's demand.
     void join_probe(uint64_t now_us, float angle_rad, float rate_rads);
