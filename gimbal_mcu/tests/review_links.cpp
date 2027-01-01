@@ -269,6 +269,53 @@ static void second_mavlink_sender()
     CHECK(m.accepted == before);
 }
 
+// ArduPilot forwards heartbeats of other vehicles to this port. If one comes first, the
+// gimbal adopts that system and never returns while both keep sending.
+static void other_vehicle_first()
+{
+    Config config;
+    config.system_id = 0;
+    Link link(config);
+    Status status{};
+    uint64_t now_us = 1000000;
+    unsigned mine = 0;
+    const auto send = [&](uint8_t system, uint32_t id, const uint8_t *p, size_t n) {
+        uint8_t f[300];
+        const size_t size = build_mavlink2(f, sizeof(f), 0, system, 1, id, p, n);
+        for (size_t i = 0; i < size; i++) link.receive_external(f[i], now_us);
+    };
+    const uint8_t beat[9] = {0, 0, 0, 0, 2, 3, 81, 4, 3};
+    uint8_t set[32]{};
+    for (int i = 0; i < 4; i++) put_float(set + 4 * i, NAN);
+    put_float(set + 20, 0.1f);
+    set[30] = 1; set[31] = 154;
+    for (int second = 0; second < 120; second++) {
+        send(2, 0, beat, 9);
+        now_us += 500000;
+        send(1, 0, beat, 9);
+        send(1, 284, set, 32);
+        Motion_Command c;
+        while (link.take_command(now_us, c)) mine += c.motion == Motion::RATE;
+        now_us += 500000;
+        link.update(now_us, status);
+    }
+    printf("  %u of 120 requests from our own autopilot were understood\n", mine);
+    CHECK(mine > 0);
+}
+
+// An unknown MAVLink message is searched for SDK packets inside it.
+static void sdk_inside_unknown_mavlink()
+{
+    Mcu m;
+    m.arm(Gimbal::Source::VEHICLE);
+    uint8_t f[64] = {0xFD, 20, 0, 0, 1, 1, 1, 0x39, 0x30, 0};  // message 12345
+    const uint8_t centre = 1;
+    build_siyi(f + 10, 40, 1, 9, 0x08, &centre, 1);
+    for (int i = 0; i < 32; i++) m.link.receive_external(f[i], m.now_us);
+    m.run(100);
+    CHECK(m.accepted == 0);
+}
+
 // Roll is the middle joint (yaw, roll, pitch: AP_Mount_Siyi uses from_vector312).
 static void attitude_order()
 {
@@ -439,6 +486,7 @@ int main(int argc, char **argv)
 #define C(name) {#name, name}
         C(camera_lockout), C(vehicle_lockout), C(echo_keeps_lease), C(ardupilot_version), C(ardupilot_mode),
         C(ardupilot_angles), C(ardupilot_mavlink), C(second_mavlink_sender), C(attitude_order),
+        C(other_vehicle_first), C(sdk_inside_unknown_mavlink),
         C(replay_after_eight), C(reorder_after_stop), C(write_number_reuse), C(write_number_reuse_linux), C(write_retry_refused),
         C(write_after_corruption), C(write_after_failure), C(stop_from_other_source),
     };
