@@ -685,6 +685,11 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 	@mkdir -p $(@D)
 	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
 
+# Synthetic Cortex-M4 only. No device access.
+.PHONY: gimbal-mcu-renode-test
+gimbal-mcu-renode-test:
+	python3 -B gimbal_mcu/sim/renode/run.py
+
 # Standalone, host-only controller tests. Never linked into a camera release.
 .PHONY: gimbal-mcu-test
 gimbal-mcu-test: build/gimbal_mcu/axis_pid.so
