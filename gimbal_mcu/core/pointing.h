@@ -60,6 +60,7 @@ public:
     // The motor drive's q voltage, positive towards lower encoder counts.
     static float q_voltage(uint8_t axis, float voltage_v) { return axis == PITCH ? -voltage_v : voltage_v; }
 
+    // Refreshed with the controller, once per millisecond.
     const Pointing_Status &status() const { return status_; }
     const Controller &controller() const { return controller_; }
     const Stabiliser &stabiliser() const { return stabiliser_; }
@@ -69,7 +70,7 @@ private:
     Command_Result frame_result(const Command &command) const;
     void apply(const Command &command);
     void supervise(uint64_t now_us, Output &output);
-    void measure(const Pointing_Input &input);
+    void measure(uint64_t now_us);
     void report(const Output &output);
 
     Controller controller_{};

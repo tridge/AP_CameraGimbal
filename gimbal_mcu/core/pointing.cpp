@@ -111,18 +111,18 @@ void Pointing::apply(const Command &command)
 }
 
 // Joint speed from the encoders. The gyro cannot tell it from the vehicle's own turning.
-void Pointing::measure(const Pointing_Input &input)
+void Pointing::measure(uint64_t now_us)
 {
     constexpr float FILTER_S = 0.01f;
-    const float dt_s = input.time_us > last_us_ ? static_cast<float>(input.time_us - last_us_) * 1.0e-6f : 0.0f;
+    const float dt_s = now_us > last_us_ ? static_cast<float>(static_cast<uint32_t>(now_us - last_us_)) * 1.0e-6f : 0.0f;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float turned = stabilised_.joint_rad[i] - last_joint_rad_[i];
-        if (tick_ > 1 && dt_s > 0.0f) {
+        if (last_us_ && dt_s > 0.0f) {
             joint_rads_[i] += (turned / dt_s - joint_rads_[i]) * dt_s / (FILTER_S + dt_s);
         }
         last_joint_rad_[i] = stabilised_.joint_rad[i];
     }
-    last_us_ = input.time_us;
+    last_us_ = now_us;
 }
 
 void Pointing::supervise(uint64_t now_us, Output &output)
@@ -197,7 +197,6 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     input_.aircraft = input.aircraft;
     tick_++;
     stabiliser_.step(input_, stabilised_);
-    measure(input);
     if (command) {
         pending_ = *command;
         has_pending_ = true;
@@ -205,7 +204,9 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     held_.command_result = Command_Result::NONE;
     // Half a millisecond from the estimator, to spread the work over the ticks.
     if (tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U) {
+        measure(input.time_us);
         supervise(input.time_us, held_);
+        report(held_);
     }
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         if ((held_.enabled_axes & axis_bit(i)) && !stabilised_.faults) {
@@ -218,7 +219,6 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     if (stabilised_.faults) {
         held_.enabled_axes = 0;
     }
-    report(held_);
     output = held_;
 }
 
