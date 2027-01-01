@@ -1,0 +1,26 @@
+mach create
+machine LoadPlatformDescription $platform
+emulation SetGlobalQuantum "0.000010"
+python """
+machine = monitor.Machine
+bus = machine.SystemBus
+print('QUANTUM %d' % machine.LocalTimeSource.Quantum.TotalMicroseconds)
+tx_count = [0]
+def receive(value):
+    machine['sysbus.cpu'].InfoLog('TX %02x byte %d' % (value, tx_count[0]))
+    tx_count[0] += 1
+machine['sysbus.uart'].CharReceived += receive
+for base in (0x50000000, 0x51000000):
+    for offset in range(0, 16, 4):
+        print('COVER %08x %08x' % (base + offset, bus.ReadDoubleWord(base + offset)))
+"""
+sysbus.cpu AddHookAtInterruptBegin "self.InfoLog('INTERRUPT_BEGIN %d' % self.GetMachine().ElapsedVirtualTime.TimeElapsed.TotalMicroseconds)"
+sysbus AddWatchpointHook 0x40004000 DoubleWord Write "bus = cpu.GetMachine().SystemBus; cpu.InfoLog('TICK ' + ''.join('%02x' % b for b in bus.ReadBytes(value, 108)) + ' %d' % cpu.GetMachine().ElapsedVirtualTime.TimeElapsed.TotalMicroseconds); cpu.InfoLog('MEMORY ' + ''.join('%02x' % b for b in bus.ReadBytes(bus.ReadDoubleWord(value + 100), bus.ReadDoubleWord(value + 104))))"
+sysbus LoadELF $elf
+sysbus LoadBinary $poison 0x20000000
+sysbus.cpu VectorTableOffset 0x08000000
+sysbus.cpu AddHook `sysbus GetSymbolAddress "systick_handler"` "self.InfoLog('IRQ %d' % (self.GetMachine().SystemBus.ReadDoubleWord(0xe000ed04) & 511))"
+macro reset
+"""
+    sysbus.cpu VectorTableOffset 0x08000000
+"""

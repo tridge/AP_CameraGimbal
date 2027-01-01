@@ -1,0 +1,5 @@
+// Simulation-only exchange, added to platform.repl for the plant image alone.
+request: Memory.ArrayMemory @ sysbus 0x60000000
+    size: 0x1000
+response: Memory.ArrayMemory @ sysbus 0x60001000
+    size: 0x1000

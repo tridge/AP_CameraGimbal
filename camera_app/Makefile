@@ -1077,6 +1077,15 @@ manual-control-test: tests/test_manual_control build/c11/test_manual_control
 	./tests/test_manual_control
 	./build/c11/test_manual_control
 
+.PHONY: gimbal-mcu-link-test
+gimbal-mcu-link-test: build/a8/test_gimbal_mcu_link
+	./build/a8/test_gimbal_mcu_link
+manual-control-test: gimbal-mcu-link-test
+
+build/a8/test_gimbal_mcu_link: tests/test_gimbal_mcu_link.cpp src/protocol/manual_control.cpp include/camera_app/manual_control.h include/camera_app/gimbal_mcu_link.h include/camera_app/backend.h ../include/apcam/manual_control.h ../include/apcam/gimbal_mcu_link.h
+	mkdir -p $(@D)
+	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -I../include -Iinclude -o $@ $< -lm
+
 .PHONY: mavlink-components-test
 mavlink-components-test: host
 	$(PYTHON) tests/test_mavlink_components.py ./$(HOST_TARGET) ../sitl/gimbal_sim.py

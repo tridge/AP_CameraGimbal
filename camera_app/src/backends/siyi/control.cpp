@@ -24,6 +24,9 @@
 #include "camera_app/log.h"
 #include "camera_app/private_uart.h"
 #include "camera_app/siyi.h"
+#if APCAM_HAVE_GIMBAL_MCU
+#include "camera_app/gimbal_mcu_link.h"
+#endif
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -82,6 +85,9 @@
 
 struct ca_backend {
     const bool *manual_control, *manual_command;
+#if APCAM_HAVE_GIMBAL_MCU
+    ca_gimbal_mcu_link gimbal_mcu;
+#endif
     int uart_fd;
     bool datagram_transport;
     bool reply_to_mcu;
@@ -712,6 +718,14 @@ static void handle_frame(struct ca_backend *backend, const uint8_t *frame,
 #endif
         }
         break;
+#if APCAM_HAVE_GIMBAL_MCU
+    case APCAM_GMCU_STATUS:
+    case APCAM_GMCU_PARAM_READ:
+    case APCAM_GMCU_PARAM_WRITE:
+        if (frame[8] == A8_LINK_CAMERA)
+            backend->gimbal_mcu.receive(sub, payload, payload_length, monotonic_ms());
+        break;
+#endif
     case A8_SUB_MOTION_MODE:
         if (payload_length == 1U && payload[0] <= 2U) {
             backend->gimbal_mode = payload[0];
@@ -1429,6 +1443,18 @@ void ca_backend_periodic(struct ca_backend *backend)
     backend->mounting_query_ms = now;
     (void)send_link(backend, A8_LINK_FLAG_REQUEST, A8_SUB_MOUNTING, NULL, 0U);
 }
+
+#if APCAM_HAVE_GIMBAL_MCU
+ca_gimbal_mcu_link *ca_backend_gimbal_mcu(struct ca_backend *backend)
+{
+    return &backend->gimbal_mcu;
+}
+
+int ca_backend_send_gimbal_mcu(void *backend, uint8_t command, const uint8_t *payload, size_t length)
+{
+    return send_link(static_cast<ca_backend *>(backend), A8_LINK_FLAG_REQUEST, command, payload, length);
+}
+#endif
 
 int ca_backend_request_gimbal_attitude(struct ca_backend *backend)
 {

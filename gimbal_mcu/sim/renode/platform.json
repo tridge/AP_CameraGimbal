@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "profile": "siyi_a8_diag",
+  "protocol": 1,
+  "algorithm": "pid_min_v1",
+  "source": "docs/gimbal-mcu.md sections 2-4 and 6, synthetic fixture only. No N32G4FR mappings.",
+  "cpu": {"type": "cortex-m4", "abi": "AAPCS soft", "endian": "little", "fpu": "unused", "synthetic_mips": 100, "vector_base": "0x08000000"},
+  "memory": {
+    "flash": {"base": "0x08000000", "bytes": 65536},
+    "ram": {"base": "0x20000000", "bytes": 28672},
+    "reserved": {"base": "0x20007000", "bytes": 4096},
+    "stack_bytes": 4096
+  },
+  "mechanism": {"axes": ["roll", "pitch", "yaw"], "orientation": "upright", "feedback": "synthetic zero joint angles (rad) and rates (rad/s)", "travel_rad": [0,0], "drive": "inhibit_only", "enabled_axes": 0, "limit_nm": 0},
+  "timing": {"quantum_us": 10, "period_us": 1000, "max_interval_us": 1500, "max_age_us": 2000, "uart_timeout_us": 3000, "reserved_us": 200},
+  "peripherals": {
+    "nvic": {"base": "0xe000e000", "bytes": 4096, "status": "modeled", "source": "Renode IRQControllers.NVIC, SysTick exception 15", "exception": 15, "systick_hz": 1000000},
+    "uart": {"base": "0x40001000", "bytes": 4096, "status": "substituted", "source": "Renode PL011, polled byte FIFO without line timing. camera_app/src/backends/siyi/control.cpp", "irq": null, "clock_hz": 24000000, "baud": 230400, "format": "8N1"},
+    "clock": {"base": "0x40002000", "bytes": 4, "status": "substituted", "source": "Renode virtual time in microseconds"},
+    "sensor": {"base": "0x40003000", "bytes": 16, "status": "stubbed", "source": "fixture age_us, valid axes, cold boot ID, reserved"},
+    "trace": {"base": "0x40004000", "bytes": 4, "status": "substituted", "source": "fixture tick completion pointer"},
+    "outputs": {"base": "0x50000000", "bytes": 16, "status": "stubbed", "source": "write traps in platform.repl"},
+    "aliases": {"base": "0x51000000", "bytes": 16, "status": "stubbed", "source": "only declared mirror of outputs, identical traps"},
+    "imu": {"status": "missing"},
+    "storage": {"status": "missing"},
+    "physical_drives": {"status": "missing"}
+  },
+  "forbidden_offsets": {"enable": 0, "pwm": 4, "gpio": 8, "dma": 12}
+}

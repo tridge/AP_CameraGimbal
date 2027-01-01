@@ -134,20 +134,40 @@ These never reset, never withhold a feed and never count as a crash:
 
 | Fault | In flight |
 | --- | --- |
-| Serial port stopped: receiver, transmitter or DMA | That port restarts up to 6 times in 1.3 s, then `uart_health()` is `FAILED`. Nothing else changes, and the last command expires as usual |
+| Serial port stopped: receiver, transmitter or DMA | That port restarts up to 6 times in 1.3 s, then reports `FAILED` and retries once a second. One second without a fault makes it healthy again. Nothing else changes, and the last command expires as usual |
 | Overrun, noise, cable unplugged or shorted | Counted in `uart_counters()`. The port is not restarted |
 | USB dead | The driver restarts itself once a second. Nothing else changes |
 | Heater or temperature fault | Heater off until the next power-up |
 | ADC stops | Converters restart the same way, which the axes do not notice. If readings stay away for 0.2 s the bench build **stops its motors**, because supply and current are then unguarded |
 | One late sensor transfer | The bench build stops its motors until a new request. Only the healthy mark is delayed |
 
-The red LED blinks while any link is not `WORKING`.
+The red LED blinks while the board is degraded. `board_health_latest()` gives the overall, serial, ADC
+and USB health on the scale of the STATUS message `6B/60`. That message carries the overall byte only;
+reporting single links needs a new layout.
+
+**Bench rules, not flight rules.** Stopping the motors after one late sensor transfer, and after 0.2 s
+without ADC readings, protects an unproven drive on a bench. A flight build must ride through a single
+late transfer. It also needs its own decision on lost current readings. Do not copy these two rules.
 
 **A reset in flight.** All phases go to 50 percent within about 2 ms of a control stall, so the axes
 brake. At the reset the motor pins float and the axes are free; what the drivers do with a floating
 NSLEEP is unknown. Control runs again 552 ms after the reset in the emulator. Of that, 550 ms are fixed
 sensor start-up waits. Loader run time and crystal start-up come on top and are not modelled. Motors
-then stay released: the bench build needs a new permit and request, and no flight build exists yet.
+then stay released: the bench build needs a new permit and request.
+
+**Still needed for flight after such a reset.** Nothing here re-arms by itself, and none of this exists:
+
+* A rule for when motors may start again without a request, and how often, so a crash loop cannot drive.
+* Proof from the retained RAM that motion was active and permitted just before the reset.
+* Measured electrical offsets and winding order from storage in place of the bench permits.
+* A check that encoders, IMU, supply and currents are good again, and that the joints are within travel.
+* A start from the angle the axes have swung to, with a limited rate and no jump.
+* A safe target until a new command arrives, since the old one has expired. STATUS `boot_id` tells
+  Linux that a reset happened.
+* Shorter sensor start-up waits after a reset that kept power, if the parts allow it.
+* The state of the drivers while NSLEEP floats, measured.
+* A higher crash limit or another rule in flight: three crashes without five healthy seconds in a row
+  enter the loader, which does not stabilise.
 
 ## Inhibited because a fact is unknown
 

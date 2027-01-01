@@ -596,6 +596,10 @@ class Machine:
         equal = all(len(set(values[i:i + 3])) == 1 for i in (0, 3, 6))
         return "off" if equal and all(p == 0xB for p in pins) else "driven"
 
+    def status(self):
+        """Board health as last published: overall, external link, camera link, ADC, USB."""
+        return tuple(self.uc.mem_read(self.names["board_health"], 5))
+
     def heater_on(self):
         """Counts of on-time the pin sees: 0 off, 1200 full."""
         config, level = self.pin("B", 6)
