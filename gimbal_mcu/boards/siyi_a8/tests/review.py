@@ -232,12 +232,13 @@ CASES["blank-mark-word-no-usb"] = (blank_mark_word, "locked", True)
 
 
 def main():
+    chosen = suite.select(list(CASES), sys.argv[1:])
     for variant in suite.VARIANTS:
         result = suite.build(variant)
         need(result.returncode == 0, result.stderr)
     failed = 0
     for name, (function, *arguments) in CASES.items():
-        if sys.argv[1:] and not any(a in name for a in sys.argv[1:]):
+        if name not in chosen:
             continue
         try:
             print("passed", name, function(*arguments) or "", flush=True)
@@ -247,6 +248,7 @@ def main():
         except Exception:
             failed += 1
             print("ERROR", name, traceback.format_exc(limit=-3), flush=True)
+    suite.ran(len(chosen), CASES)
     return 1 if failed else 0
 
 

@@ -1554,6 +1554,20 @@ def run(name):
         return name, "failed", traceback.format_exc(limit=-3), time.time() - began
 
 
+def select(names, wanted):
+    """The names that contain any of the wanted texts, or all. Ends the program with status 2 if a
+    text matches nothing, so that a renamed case never looks like a pass."""
+    unknown = [w for w in wanted if not any(w in n for n in names)]
+    if unknown or not names:
+        print(f"{Path(sys.argv[0]).name}: BLOCKED, nothing was run. No case matches: {' '.join(unknown)}")
+        sys.exit(2)
+    return [n for n in names if not wanted or any(w in n for w in wanted)]
+
+
+def ran(count, names):
+    print(f"Ran {count} of {len(names)} cases")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="substrings of the cases to run")
@@ -1561,13 +1575,11 @@ def main():
     parser.add_argument("--results", type=Path, default=BUILD / "results.json")
     parser.add_argument("--list", action="store_true")
     options = parser.parse_args()
-    names = [*("not-" + n for n in MUTANTS), *CASES]
-    if options.names:
-        names = [n for n in names if any(s in n for s in options.names)]
+    known = [*("not-" + n for n in MUTANTS), *CASES]
+    names = select(known, options.names)
     if options.list:
         print("\n".join(names))
         return 0
-    need(names, "no such case")
     missing = [f"{what} not found: {path}" for what, path in (
         ("factory image (A8_DUMP)", DUMP), ("Arm compiler (A8_ARM)", Path(ARM + "g++")),
         ("portable controller", SOURCE / "core/controller.h")) if not path.is_file()]
@@ -1590,6 +1602,7 @@ def main():
     options.results.write_text(json.dumps(sorted(results, key=lambda r: r["case"]), indent=1) + "\n")
     print(f"{len(count['passed'])} passed, {len(count['failed'])} failed {count['failed']}, "
           f"{len(count['blocked'])} blocked {count['blocked']}")
+    ran(len(results) - len(count["blocked"]), known)
     return 1 if count["failed"] else 2 if count["blocked"] else 0
 
 

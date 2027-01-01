@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent review cases for the USB driver and loader entry. Needs the builds of usb_suite.py.
 
-    usb_review.py [substring ...]     exit 1 if a case fails
+    usb_review.py [substring ...]     exit 1 if a case fails, 2 if a name matches none
 
 A failing case is a defect found by the review. The first and third case failed when written.
 """
@@ -125,17 +125,19 @@ CASES = [f for n, f in list(globals().items()) if callable(f) and getattr(f, "__
 
 
 def main():
-    failed = 0
+    failed, names = 0, [case.__name__ for case in CASES]
+    chosen = us.suite.select(names, sys.argv[1:])
     for case in CASES:
         name = case.__name__
-        if sys.argv[1:] and not any(s in name for s in sys.argv[1:]):
+        if name not in chosen:
             continue
         try:
             print("ok  ", name, case() or "", flush=True)
         except Exception:
             failed += 1
             print("FAIL", name, traceback.format_exc(limit=-2), flush=True)
-    return bool(failed)
+    us.suite.ran(len(chosen), names)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

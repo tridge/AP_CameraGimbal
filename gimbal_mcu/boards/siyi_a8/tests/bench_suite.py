@@ -519,6 +519,8 @@ def main():
     parser.add_argument("--power-ups", action="store_true", help="prepare the input of the 1,000 power-ups and stop")
     parser.add_argument("--collect", help="file with the JSON lines of all parts")
     options = parser.parse_args()
+    names = [*CASES, *("not-" + n for n in MUTANTS)]
+    chosen = suite.select(names, options.names)
     missing = [str(p) for p in (suite.DUMP, usb.VENDOR) if not p.is_file()]
     if missing or not prepare():
         print(f"gimbal-mcu-bench-test: BLOCKED, nothing was tested. Missing: {missing or 'the package'}")
@@ -529,13 +531,12 @@ def main():
     if options.collect:
         lines = [json.loads(x) for x in Path(options.collect).read_text().splitlines() if x.startswith('{"part"')]
         POWER_UP_RESULT.write_text(json.dumps(sorted(lines, key=lambda r: r["part"]), indent=1))
-    names = [*CASES, *("not-" + n for n in MUTANTS)]
-    chosen = [n for n in names if any(s in n for s in options.names)] if options.names else names
     results = usb.verdicts(chosen, options.jobs, run)
     blocked = [r for r in results if "Blocked: " in r["detail"] and r["state"] != "ok"]
     failed = [r["case"] for r in results if r["state"] != "ok" and r not in blocked]
     (suite.BUILD / "results.json").write_text(json.dumps(sorted(results, key=lambda r: r["case"]), indent=1) + "\n")
     print(f"{len(results) - len(failed) - len(blocked)} passed, {len(failed)} failed {failed}")
+    suite.ran(len(results) - len(blocked), names)
     print("gimbal-mcu-bench-test: BLOCKED. Not run or not shown:")
     import serial_pty
     for text in (*(f"{r['case']}: {r['detail'].strip().splitlines()[-1]}" for r in blocked),
