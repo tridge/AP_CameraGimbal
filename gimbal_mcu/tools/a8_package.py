@@ -35,23 +35,26 @@ def stamp(elf: bytes) -> bytes:
     return elf[:block] + up.BLOCK.pack(*values) + elf[block + up.BLOCK.size:]
 
 
-def manifest(image: bytes) -> dict:
+def manifest(image: bytes, **more) -> dict:
     """Describes the image from its own identity block."""
     block = find_once(image, up.BLOCK_MAGIC, "identity block")
     _, _, kind, motors, _, word, build, _ = up.BLOCK.unpack_from(image, block)
+    over = up.proto.APP_LINK_ADDR + len(image) - up.proto.IMAGE_END
+    if over > 0:
+        raise SystemExit(f"a8_package: the image is {over} bytes too long, it would reach its saved settings")
     return dict(schema=1, product="SIYI A8 mini", mcu="N32G4FR",
                 kind={v: k for k, v in up.KINDS.items()}[kind], motors_enabled=bool(motors),
                 version=up.version_text(word), build_id=build.hex(), link_address="0x08003800",
                 bases=["0.4.9", "0.4.12", "replacement"], file="gimbal.bin", size=len(image),
-                sha256=hashlib.sha256(image).hexdigest())
+                sha256=hashlib.sha256(image).hexdigest(), **more)
 
 
-def make(image: bytes, folder: str) -> str:
+def make(image: bytes, folder: str, **more) -> str:
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "gimbal.bin"), "wb") as handle:
         handle.write(image)
     with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as handle:
-        json.dump(manifest(image), handle, indent=1)
+        json.dump(manifest(image, **more), handle, indent=1)
     return folder
 
 

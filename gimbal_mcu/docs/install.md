@@ -5,6 +5,17 @@ simulation or has not run at all. Do not use it on a gimbal you cannot afford to
 
 This changes the gimbal firmware only. The camera has its own firmware, installed from microSD.
 
+## Order
+
+1. **Camera first**, from microSD. The new camera firmware works with stock gimbal firmware.
+2. **Then the gimbal**, over USB, as below.
+
+Returning to stock goes the other way: the gimbal first, then the camera.
+
+With new gimbal firmware and an old camera build the gimbal stays limp. Its motors stay off until the camera
+has shown that it knows this firmware, and no request moves anything. Install the new camera firmware and
+restart. Nothing is damaged. *(simulation only)*
+
 ## What you need
 
 * An A8 mini with stock gimbal firmware 0.4.9 or 0.4.12, and its normal power supply.
@@ -66,7 +77,18 @@ leaves out the unit's identifier.
    If it says that the gimbal kept its power, one of the two cables was still connected. Repeat.
 
 7. **Wait for `SUCCESS`** *(untried)*. The gimbal has then reported the right version and build three
-   times in a row, and no faults. Any other ending is not a success. Follow the `NEXT` line.
+   times in a row, no faults, and that it recorded that USB can reach it. Any other ending is not a
+   success. Follow the `NEXT` line.
+
+**If USB never works with the new firmware** *(untried)*, the gimbal goes back to its factory loader by
+itself: switch it on nine times, for two seconds or longer. Once `SUCCESS` was shown, normal use without a
+cable does not count, and 33 starts of about two seconds in a row do the same.
+
+**Diagnostic packages.** A package whose motors are locked is refused without `--allow-diagnostic`. The
+gimbal stays limp with it until you restore stock. Use [first-bench-test.md](first-bench-test.md) for it.
+
+**Running motors.** The replacement firmware does not refuse an update while its motors run. It turns them
+off and restarts. The tool therefore asks first, and you must type `turn the motors off`.
 
 Success does not show that the motors are safe. Follow the separate bench test before powered movement.
 
@@ -81,7 +103,9 @@ python3 a8_update.py restore STOCK_FILE --write
 
 Follow steps 5 to 7 above. You should see `SUCCESS. The gimbal runs stock` and the version. Then
 check that the gimbal stabilizes as before. The tool never writes to the calibration pages, but it
-cannot read them back.
+cannot read them back. Settings saved by the replacement firmware also stay in the gimbal. Stock does not
+use them, and the replacement finds them again if you install it later. If they are ever damaged it uses
+its built-in values.
 
 ## If it stops
 
@@ -94,9 +118,11 @@ Every failure prints three lines: `STOPPED` (why), `STATE` (how the gimbal is no
 | 3 | In the factory loader. It does not stabilize. It is not damaged | Run the same command again, or restore stock |
 | 4 | Written or nearly written, but not confirmed. Do not fly | Restart it as in step 6, run `identify`, then restore stock if in doubt |
 
-* **Found in the factory loader.** The tool asks you to restart the gimbal before it writes. This
-  matters. Skipping it could leave a gimbal that USB cannot recover, so the tool checks that the
-  restart happened.
+* **Found in the factory loader.** The tool asks you to restart the gimbal before it writes, and checks
+  that it did. Skipping this could leave a gimbal that only SWD can recover. Never exchange gimbals while
+  the tool runs. In its loader a gimbal does not say which one it is.
+* **`Another run of this tool is active`.** Only one run is allowed at a time on a computer.
 * **`The new firmware did not start`.** Do not install that package again. Restore stock.
-* **Nothing is found after two restarts and a second cable.** This tool cannot help. Recovery needs
-  an SWD probe on the gimbal board.
+* **Nothing is found after two restarts and a second cable.** If a replacement was installed, switch the
+  power on for two seconds and off again, 9 times, or 33 times if `SUCCESS` was ever shown *(untried)*.
+  It should then wait in its loader, and `restore` works. If not, recovery needs an SWD probe on the gimbal board.

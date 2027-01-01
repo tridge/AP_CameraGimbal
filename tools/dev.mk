@@ -728,7 +728,8 @@ gimbal-mcu-port-test:
 # vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
 .PHONY: gimbal-mcu-usbdev-test
 gimbal-mcu-usbdev-test:
-	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE); first=$$?; \
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_review.py $(CASE) && exit $$first
 
 # Findings of the independent link review, each a case. CASE=name runs one.
 .PHONY: gimbal-mcu-links-review-test
@@ -811,3 +812,15 @@ gimbal-mcu-sd-test:
 .PHONY: gimbal-mcu-updater-test
 gimbal-mcu-updater-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py
+
+# Motor-locked bench package for the A8 gimbal MCU, from the committed sources, in
+# build/a8-mcu-bench. The test builds it, then runs the real tools, the original loader and both
+# stock applications in Unicorn 2, and the serial code on pseudo-terminals. It never opens a real
+# port. Needs A8_DUMP and A8_VENDOR_0412 as above. Exits nonzero while anything was not run,
+# which includes everything that only hardware can show.
+.PHONY: gimbal-mcu-bench-package gimbal-mcu-bench-test
+gimbal-mcu-bench-package:
+	python3 -B gimbal_mcu/tools/a8_bench_package.py
+
+gimbal-mcu-bench-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/bench_suite.py $(CASE)

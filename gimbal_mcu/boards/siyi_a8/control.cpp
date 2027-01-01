@@ -34,9 +34,11 @@ bool has_command, disarm_wanted, reserved;
 Output output;
 bool in_flight;     // the command has been passed on and has no result yet
 bool arm_wanted, asked, stopped_by_request;
-uint32_t since_report;
+uint32_t steps;       // since the stabiliser began, which spreads its own work over four
+Output answer;        // the one with the result of command, until it is reported
+bool answered;
 bool worked;         // ACTIVE since the last cleared fault or disarm
-uint32_t idle_fault_ticks;
+uint32_t idle_fault_ms;
 
 // Written by control
 Protocol::Status published;
@@ -75,15 +77,19 @@ Pointing_Input read_input(uint64_t now_us, const Sensor_Frame &frame)
     return in;
 }
 
+// The stabiliser spreads its own work over four steps, and this one has the least. Arming,
+// commands and the report wait for it, up to 1 ms, or the worst step would not fit its budget.
+constexpr uint32_t LIGHT_STEP = 3;
+
 // A fault that stopped the motors stays until a new request or a disarm. One that came while
 // nothing was driven, such as a sensor gap at start, goes away with its cause.
 void clear_idle_fault()
 {
     worked = worked || output.state == State::ACTIVE;
     if (output.state != State::FAULT || worked) {
-        idle_fault_ticks = 0;
-    } else if (++idle_fault_ticks >= 4000) {
-        idle_fault_ticks = 0;
+        idle_fault_ms = 0;
+    } else if (++idle_fault_ms >= 1000) {
+        idle_fault_ms = 0;
         pointing.clear_fault();
     }
 }
@@ -129,13 +135,16 @@ void publish_demand(uint32_t tick)
     motor_demand(demand);
 }
 
-void publish_status(uint64_t now_us, uint64_t sampled_us, const Command *answered)
+void publish_status(uint64_t now_us, uint64_t sampled_us)
 {
     const Sample sample{};  // the pose comes from the stabiliser
-    published = reporter.report(now_us, sample, answered, output, Protocol::Mounting::UNKNOWN);
+    published = reporter.report(now_us, sample, answered ? &command : nullptr, answered ? answer : output,
+                                Protocol::Mounting::UNKNOWN);
+    if (answered) {
+        answered = in_flight = has_command = false;
+    }
     Protocol::add_pointing(pointing.status(), sampled_us, published);
     published.uncalibrated_axes = output.uncalibrated_axes;
-    since_report = 0;
 }
 
 }  // namespace
@@ -170,6 +179,7 @@ void control_init(const Calibration &calibration, const Profile &profile)
         setup.imu.accel_scale = {imu.accel_scale[0], imu.accel_scale[1], imu.accel_scale[2]};
         setup.imu.gyro_alignment = gyro_alignment(imu.gyro_about_z_rad, imu.gyro_about_x_rad);
     }
+    steps = 0;
     accepted = pointing.init(profile, board_gains, setup);
 }
 
@@ -190,21 +200,25 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
         worked = false;
         stopped_by_request = true;
         has_command = false;
-        in_flight = false;
+        in_flight = answered = false;
     }
-    clear_idle_fault();
-    decide_arming();
-    const Pointing_Input input = read_input(now_us, frame);
-    const bool pass = has_command && !in_flight;
-    pointing.step(input, pass ? &command : nullptr, output);
+    steps++;
+    const bool light = (steps & 3) == LIGHT_STEP;
+    bool pass = false;
+    if (light) {
+        clear_idle_fault();
+        decide_arming();
+        pass = has_command && !in_flight;
+    }
+    pointing.step(read_input(now_us, frame), pass ? &command : nullptr, output);
     in_flight = in_flight || pass;
     publish_demand(tick);
     if (in_flight && output.command_result != Command_Result::NONE) {
-        publish_status(now_us, frame.time_us, &command);
-        in_flight = false;
-        has_command = false;
-    } else if (++since_report >= 4) {
-        publish_status(now_us, frame.time_us, nullptr);
+        answer = output;
+        answered = true;
+    }
+    if (light) {
+        publish_status(now_us, frame.time_us);
     }
 }
 
@@ -262,8 +276,9 @@ void control_apply(const Profile *changed)
 {
     const Hold hold;
     if (changed != nullptr) {
+        steps = 0;
         accepted = pointing.init(*changed, board_gains, setup);
-        in_flight = false;
+        in_flight = answered = false;
         has_command = false;
     }
     reserved = false;

@@ -186,23 +186,47 @@ static void test_parameters()
     assert(!link.known() && link.motion_error(m.now) == 0);
     status(m);
     assert(link.fresh(m.now));
-    // The first firmware sent no link health.
-    uint8_t good[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, APCAM_GMCU_ACTIVE};
-    good[APCAM_GMCU_STATUS_SHORT + APCAM_GMCU_LINK_ADC] = APCAM_GMCU_HEALTH_FAILED;
-    good[APCAM_GMCU_STATUS_SIZE - 1] = 2;
-    link.receive(APCAM_GMCU_STATUS, good, sizeof(good), m.now);
-    assert(link.status().uncalibrated == 2);
-    assert(link.status().link_health[APCAM_GMCU_LINK_ADC] == APCAM_GMCU_HEALTH_FAILED);
-    link.receive(APCAM_GMCU_STATUS, good, APCAM_GMCU_STATUS_SHORT, m.now);
-    assert(link.status().state == APCAM_GMCU_ACTIVE && link.status().link_health[APCAM_GMCU_LINK_ADC] == 0 &&
-           link.status().uncalibrated == 0);
-    good[1] = APCAM_GMCU_FAULT;
-    link.receive(APCAM_GMCU_STATUS, good, 46, m.now);
+    uint8_t good[APCAM_GMCU_STATUS_SIZE + 5] = {APCAM_GMCU_LAYOUT, APCAM_GMCU_ACTIVE};
+    link.receive(APCAM_GMCU_STATUS, good, APCAM_GMCU_STATUS_SIZE, m.now);
     assert(link.status().state == APCAM_GMCU_ACTIVE);
+    good[1] = APCAM_GMCU_FAULT;
+    link.receive(APCAM_GMCU_STATUS, good, sizeof(good), m.now);
+    link.receive(APCAM_GMCU_STATUS, good, APCAM_GMCU_STATUS_SIZE - 1, m.now);
     uint8_t bad[APCAM_GMCU_STATUS_SIZE] = {2, APCAM_GMCU_FAULT};
     link.receive(APCAM_GMCU_STATUS, bad, sizeof(bad), m.now);
     link.receive(APCAM_GMCU_STATUS, bad, 3, m.now);
     assert(link.status().state == APCAM_GMCU_ACTIVE);
+}
+
+// One answer for each 64, with the MCU's boot_id. Nothing to an MCU that never sends it.
+static void test_health()
+{
+    struct sent { unsigned count; uint8_t command, payload[8]; size_t length; } out{};
+    const auto send = [](void *opaque, uint8_t command, const uint8_t *p, size_t length) {
+        sent &s = *static_cast<sent *>(opaque);
+        assert(length <= sizeof(s.payload));
+        s.count++; s.command = command; s.length = length;
+        memcpy(s.payload, p, length);
+        return 0;
+    };
+    ca_gimbal_mcu_link link;
+    mcu m; m.link = &link;
+    status(m);
+    link.update(m.now, true, send, &out, nullptr, nullptr);
+    assert(!out.count && !link.health().uncalibrated);
+    uint8_t p[APCAM_GMCU_HEALTH_SIZE] = {APCAM_GMCU_LAYOUT, 1, 2, 3, 0, 5, 9, 8, 7, 6};
+    link.receive(APCAM_GMCU_HEALTH, p, sizeof(p) - 1, m.now);
+    p[0] = 2;
+    link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
+    link.update(m.now, true, send, &out, nullptr, nullptr);
+    assert(!out.count);
+    p[0] = APCAM_GMCU_LAYOUT;
+    link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
+    link.update(m.now, true, send, &out, nullptr, nullptr);
+    link.update(m.now, true, send, &out, nullptr, nullptr);
+    assert(out.count == 1 && out.command == APCAM_GMCU_HEALTH && out.length == APCAM_GMCU_HEALTH_ANSWER_SIZE);
+    assert(!memcmp(out.payload, p + 6, 4) && link.health().boot_id == 0x06070809);
+    assert(link.health().link_health[APCAM_GMCU_LINK_ADC] == APCAM_GMCU_HEALTH_FAILED && link.health().uncalibrated == 5);
 }
 
 static void test_flags()
@@ -308,6 +332,7 @@ int main()
 {
     test_parameters();
     test_flags();
+    test_health();
     test_lease();
     puts("PASS gimbal MCU settings, retries, freshness and web lease");
 }

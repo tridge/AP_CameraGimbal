@@ -27,11 +27,26 @@ volatile uint32_t main_passes;
 
 // Control runs: asked for by the interrupts, taken by control. Equal when it has finished.
 volatile uint32_t control_wanted, control_finished, overruns;
+volatile bool proof_recorded;
+Tick_Timing timing;  // each field has one writer. tick_timing() adds control_done_us
+volatile uint32_t control_done_cycles;
 
 // Tick interrupt state
 uint32_t seen_control, seen_main, seen_sensors;
 uint32_t control_quiet_us, main_quiet_us, sensor_quiet_us;
 uint32_t seen_frames, lost_frames;  // the second in a row
+
+void keep_largest(uint16_t &largest, uint32_t value)
+{
+    value = value < 0xFFFF ? value : 0xFFFF;
+    largest = value > largest ? static_cast<uint16_t>(value) : largest;
+}
+
+// Cycles since the tick timer last wrapped.
+uint32_t since_wrap()
+{
+    return reg32(SYST_LOAD) - reg32(SYST_VAL);
+}
 
 // Time since a counter last moved.
 uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
@@ -99,9 +114,21 @@ void sensors_ready_irq()
     request_control();
 }
 
+bool usb_proof_recorded()
+{
+    return proof_recorded;
+}
+
 bool board_healthy()
 {
     return supervisor.healthy();
+}
+
+Tick_Timing tick_timing()
+{
+    Tick_Timing result = timing;
+    keep_largest(result.control_done_us, control_done_cycles / (clock_state.core_hz / 1000000));
+    return result;
 }
 
 }  // namespace Siyi_A8
@@ -114,6 +141,7 @@ extern "C" {
 // stall is caught within milliseconds and not by the watchdog. Nothing masks it.
 void tick_irq()
 {
+    keep_largest(timing.tick_late_cycles, since_wrap());
     tick_advance();
     if (!stack_intact()) {
         fault_raise(CAUSE_STACK_OVERFLOW);
@@ -138,15 +166,19 @@ void tick_irq()
     if (quiet_time(main_passes, seen_main, main_quiet_us) >= MAIN_STALL_US) {
         fault_raise(CAUSE_MAIN_STALL);
     }
+    keep_largest(timing.main_gap_us, main_quiet_us);
 }
 
 // Above USB only. The tick, the sensor bus and the motors interrupt it at any point.
 void control_irq()
 {
     const uint32_t wanted = control_wanted;
+    const uint32_t began = tick_count();
     const Sensor_Frame frame = copy_frame();
     integration_tick(time_us(), frame);
     control_ticks = control_ticks + 1;
+    const uint32_t done = (tick_count() - began) * (reg32(SYST_LOAD) + 1) + since_wrap();
+    control_done_cycles = done > control_done_cycles ? done : control_done_cycles;
     control_finished = wanted;
 }
 
@@ -173,6 +205,9 @@ void main_loop()
     uint32_t blink = 0;
     uint32_t last_lost = 0;
     bool marked = false;
+#if SIYI_A8_USB_LOADER_ENTRY
+    proof_recorded = boot_guard_usb_proven();
+#endif
     supervisor.init({ticks_per_check / 2, ticks_per_check / 2, ALL_STEPS, HEALTHY_US},
                     progress(0), time_us());
 
@@ -203,12 +238,13 @@ void main_loop()
                 watchdog_feed();
             }
 #if SIYI_A8_USB_LOADER_ENTRY
-            // An image that no update could ever reach must not be trusted. Once this image
-            // has proved its USB path, a later USB fault does not count against it.
-            const bool recoverable = usb_entry_alive() || boot_guard_usb_proven();
+            // An image that no update could ever reach must not be trusted, and only a reply that
+            // a host received proves that one can. Later a USB fault does not count against it.
+            const bool recoverable = proof_recorded || (usb_entry_alive() && usb_host_served());
             if (verdict.feed && supervisor.healthy() && recoverable && !marked) {
                 marked = true;
                 boot_guard_mark_healthy(!motor_active() && supply_good(now));
+                proof_recorded = boot_guard_usb_proven();
             }
 #else
             (void)marked;

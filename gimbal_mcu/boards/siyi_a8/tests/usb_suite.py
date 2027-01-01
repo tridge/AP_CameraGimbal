@@ -48,6 +48,7 @@ os.environ["A8_MCU_IMAGE_0412"] = str(VENDOR)
 suite.BUILD = suite.ROOT / "build/siyi_a8_usb"
 suite.VARIANTS = {"locked": "", "armed": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1"}
 IDENTIFY, UPDATE, STATUS, BUILD = 0x0A, 0x20, 0x70, 0xB0
+MEASURE, ENCODERS = a8_status.MEASURE, a8_status.ENCODERS
 OK_SIZE = 0x3EA28
 
 
@@ -135,8 +136,7 @@ def registers_match_stock():
             "table": m.usb.table, "address": m.usb.address,
             "endpoint set-up": [v & 0x070F for v in m.usb.ep[:4]],
             "data endpoint states": [v & 0x3030 for v in m.usb.ep[1:4]],
-            "buffers": [m.usb.half(o) for o in (0, 4, 6, 8, 16, 28)],
-            "room": m.usb.half(30) >> 10,
+            "room": [m.usb.half(o) >> 10 for o in (6, 30)],     # packet_buffers() covers the addresses
             "interrupt mask": m.usb.ctrl}
     for m in (*reference.values(), mine):
         m.host.enumerate()
@@ -259,7 +259,7 @@ def refuses_everything_else():
     m = connected()
     for command in range(256):
         for payload in (b"", bytes(4), bytes(130)):
-            if command == IDENTIFY or (command in (STATUS, BUILD) and not payload):
+            if command == IDENTIFY or (command in (STATUS, MEASURE, ENCODERS, BUILD) and not payload):
                 continue
             expected = 0xF3 if command == UPDATE and payload else a8_status.REFUSED
             got = replies(ask(m, command, payload, 3))
@@ -607,13 +607,15 @@ def time_bound():
     m.host.step = lambda: (measure("control requests"), m.run(20e-6))
     m.host.enumerate()
     packets_ = {"status requests": proto.build_frame(STATUS) * 5, "identification": proto.build_frame(IDENTIFY) * 5,
+                "measurements": proto.build_frame(MEASURE) * 5, "encoder registers": proto.build_frame(ENCODERS) * 5,
                 "start bytes": b"\xaa" * 64, "near headers": (b"\xaa\0\0\0\x55\0\0\0" * 8), "refusals": proto.build_frame(0x55) * 5}
     for label, data in packets_.items():
         m.host.step = lambda: (measure(label), m.run(20e-6))
         for _ in range(8):
             m.host.send(data)
         m.host.collect(3)
-    need(max(longest.values()) < 20000, longest)
+    # About 0.2 ms at 144 MHz, for five long replies to one packet, which comes once a millisecond
+    need(max(longest.values()) < 30000, longest)
     worst = max(longest.values())
     return f"control delay 0 masked instructions, longest USB interrupt {worst} instructions: {longest}"
 
@@ -726,7 +728,9 @@ def entry_other_boots(name):
 
 
 def entry_when_healthy():
-    m = connected(seconds=6.2)
+    m = connected()
+    alive(m)
+    m.run(6.2)
     need("healthy" in alive(m)["health"] and HEALTHY in m.marks(), "not healthy")
     request_entry(m)
 
@@ -778,17 +782,138 @@ def flash_refuses():
 
 # Health report
 
-def healthy_without_host():
-    m = board()
+def proven(m):
+    """A host gets one reply, and the healthy mark follows."""
+    m.host.enumerate()
+    need(replies(ask(m, IDENTIFY)), "no reply")
+    need(m.run(6.4) is None and m.marks()[-1] == HEALTHY, "no mark after a reply")
+
+
+def starts_until_loader(m, limit, seconds=0.02):
+    """Exactly limit starts stay in the application, with the one that runs now."""
+    starts = 1
+    while m.boot(power_loss=True) == "application":
+        if m.run(seconds) != "software":
+            starts += 1
+        need(starts <= limit, f"still in the application at start {starts}")
+    need(starts == limit, f"in the loader after {starts} starts")
+
+
+def healthy_needs_a_host(label):
+    """USB dead from the start, or a host that never gets a reply: every start counts, long or short.
+    The two cases without a cable are one chain of eight long starts."""
+    earlier = 4 if label == "no-cable-last-starts" else 0
+    m = board(marks=[suite.identity("locked")] + [COLD] * earlier)
     m.boot(power_loss=True)
-    need(m.run(4.8) is None and HEALTHY not in m.marks(), "early mark")
-    need(m.run(1.6) is None and HEALTHY in m.marks(), "not healthy without a host")
-    need(not m.usb.address and m.get("counters") > 100, "evidence")
+    m.run(0.7)
+    if label == "bus-never-answered":
+        m.usb._find = lambda *_: None
+    elif label == "no-request":
+        m.host.enumerate()
+        m.host.send(b"AT\r")
+    need(m.run(6.4) is None and m.marks() == [suite.identity("locked")] + [COLD] * (earlier + 1), m.marks())
+    if label == "no-cable-first-starts":
+        for start in range(2, 5):
+            need(m.boot(power_loss=True) == "application" and m.run(6.4) is None, f"start {start}")
+        need(m.marks() == [suite.identity("locked")] + [COLD] * 4, m.marks())
+    else:
+        starts_until_loader(m, suite.UNPROVEN_LIMIT - earlier, 6.4 if earlier else 0.02)
     suite.clean(m)
 
 
+def proof_lasts(part):
+    """After one reply the unit works without a cable, even when USB dies later."""
+    m = board(marks=[suite.identity("locked"), COLD, HEALTHY] if part else [])
+    m.boot(power_loss=True)
+    m.run(0.7)
+    if part == 0:
+        proven(m)
+        need("usb_proof_recorded" in alive(m)["health"] and len(m.marks()) == 3, "not as the other parts begin")
+    if part == 2:
+        need(m.run(6.4) is None and m.marks()[-1] == HEALTHY, "not healthy")
+        m.boot(power_loss=True)
+        m.run(0.02)
+        return starts_until_loader(m, suite.UNFINISHED_LIMIT)
+    for start in range(5):
+        need(m.boot(power_loss=True) == "application", f"start {start}")
+        if part == 1:
+            m.usb._write = None
+            m.uc.hook_add(UC_HOOK_MEM_WRITE, lambda *_: setattr(m.usb, "ctrl", 3), begin=CTRL, end=CTRL)
+        need(m.run(6.4) is None and m.marks()[-1] == HEALTHY, f"not healthy without a cable at start {start}")
+
+
+def proof_of_another_build(which):
+    """A healthy mark of another image, or of this one before it was installed again, proves nothing."""
+    own = suite.identity("locked")
+    marks = ([own ^ 1, COLD, HEALTHY], [own, COLD, HEALTHY, own ^ 1, COLD, HEALTHY], [own, COLD, HEALTHY, own])[which]
+    m = board(marks=marks)
+    m.boot(power_loss=True)
+    need(m.run(6.5) is None and m.marks()[-1] == COLD, "old proof accepted")
+    starts_until_loader(m, suite.UNPROVEN_LIMIT)
+
+
+def proof_and_power_cuts(mode, seed):
+    """Cut power at the healthy mark: the proof is whole or absent, and the next reply records it."""
+    m = board(seed=seed)
+    m.boot(power_loss=True)
+    m.run(0.7)
+    m.host.enumerate()
+    need(replies(ask(m, IDENTIFY)), "no reply")
+    m.flash_ops, m.cut = 0, (1, mode)
+    try:
+        m.run(7)
+    except suite.PowerCut:
+        pass
+    else:
+        need(False, "no cut")
+    m.cut = None
+    whole = m.marks()[-1:] == [HEALTHY]
+    need(mode == "torn" or whole == (mode == "after"), f"{mode}: {m.marks()}")
+    need(m.boot(power_loss=True) == "application", "lost")
+    m.run(6.5)
+    need((m.marks()[-1] == HEALTHY) == whole, f"{mode}: trusted without a whole mark")
+    m.host.enumerate()
+    need(replies(ask(m, BUILD))[0][1][3] == (1 if whole else 2), "wrong report")
+    m.run(0.1)
+    need(replies(ask(m, BUILD))[0][1][3] == 1, "the reply was not recorded")
+
+
+def proof_cannot_be_written():
+    m = connected()
+    m.flash_refuses = True
+    need(replies(ask(m, IDENTIFY)), "no reply")
+    need(m.run(7) is None, f"reset: {m.reset_cause}")
+    need(replies(ask(m, BUILD))[0][1][3] == 2 and "usb_proof_recorded" not in alive(m)["health"], "claimed")
+
+
+def set_interface():
+    """USB 2.0 9.1.1.5: the data toggles of the interface start again. Stock forgets this."""
+    m = connected()
+    for interface, endpoints in ((1, (1, 3)), (0, (2,))):
+        m.host.send(proto.build_frame(IDENTIFY))
+        need(m.host.collect(), "no answer")
+        m.host.control(1, 11, 0, interface)
+        for n in endpoints:
+            m.host.in_toggle.pop(n, None)
+            m.host.out_toggle.pop(n, None)
+        need(replies(ask(m, IDENTIFY)), "the first request is lost")
+
+
+def packet_buffers():
+    """No buffer reaches another or the table, with the largest room the peripheral may give."""
+    m = connected()
+    spans = [(0, 64)]
+    for n, sending, receiving in ((0, 64, True), (1, 64, False), (2, 16, False), (3, 0, True)):
+        transmit, receive, room = (m.usb.half(8 * n + i) for i in (0, 4, 6))
+        spans += [(transmit, sending)] if sending else []
+        spans += [(receive, max(64, ((room >> 10 & 31) + 1) * 32))] if receiving else []
+    spans.sort()
+    need(all(a + size <= b for (a, size), (b, _) in zip(spans, spans[1:])) and sum(spans[-1]) <= 512, spans)
+    return str(spans)
+
+
 def unhealthy(name):
-    """USB cannot serve a request, everything else runs: no healthy mark, and the loader after 32 starts."""
+    """USB cannot serve a request, everything else runs: no healthy mark, and the loader after 8 starts."""
     def break_(m):
         if name == "no-crystal":
             m.crystal = False
@@ -804,7 +929,13 @@ def unhealthy(name):
             m.at("requests_self_test", lambda x: suite_return(x, 0))
     m = board()
     m.boot(power_loss=True)
-    break_(m)
+    if name not in ("interrupt-off", "requests-broken"):    # broken from the start
+        break_(m)
+    else:       # a host was served, so only the driver's own check can withhold the mark
+        m.run(0.7)
+        m.host.enumerate()
+        need(replies(ask(m, IDENTIFY)), "no reply")
+        break_(m)
     need(m.run(6.5) is None, f"reset: {m.reset_cause}")
     need(HEALTHY not in m.marks(), "marked healthy without working USB")
     need(len(m.feeds) > 200, "not running")
@@ -816,7 +947,7 @@ def unhealthy(name):
         if m.run(0.02) != "software":
             boots += 1
         need(boots < 40, "never in the loader")
-    need(boots == suite.UNFINISHED_LIMIT, boots)
+    need(boots == suite.UNPROVEN_LIMIT, boots)
 
 
 def suite_return(m, value):
@@ -1033,14 +1164,20 @@ def parser_on_host():
 
 
 PARTS = 4
+SLOW = ("proof-", "healthy-", "unhealthy-", "not-proof", "not-constant", "updater-")     # these start first
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     registers_match_stock, identity_matches_stock, control_requests_match_stock, link_matches_stock,
     refuses_everything_else, status_report, suspend_and_resume, plug_and_unplug, packets, stalls_and_recovery,
     cut_short_requests, floods, never_reads, time_bound, entry_states, entry_when_healthy, entry_while_armed,
-    entry_in_failing_units, flash_refuses, healthy_without_host, driver_recovers, full_chain, parser_on_host,
+    entry_in_failing_units, flash_refuses, proof_cannot_be_written, set_interface, packet_buffers, driver_recovers, full_chain, parser_on_host,
     no_second_transfer_hazard, installer_contract)}
 CASES.update({f"reset-at-every-transaction-{i}": (reset_at_every_transaction, i, PARTS) for i in range(PARTS)})
 CASES.update({f"updater-from-{s}": (updater, s) for s in ("stock", "replacement")})
+CASES.update({f"healthy-needs-a-host-{n}": (healthy_needs_a_host, n) for n in ("no-cable-first-starts", "no-cable-last-starts", "bus-never-answered", "no-request")})
+CASES.update({f"proof-lasts-{n}": (proof_lasts, i) for i, n in enumerate(("without-cable", "with-dead-usb", "short-starts"))})
+CASES.update({f"proof-of-another-build-{i}": (proof_of_another_build, i) for i in range(3)})
+CASES.update({f"proof-and-power-cuts-{m}-{s}": (proof_and_power_cuts, m, s)
+              for m, n in (("before", 1), ("torn", 5), ("after", 1)) for s in range(n)})
 CASES.update({f"garbage-{i}": (garbage, i) for i in range(3)})
 CASES.update({f"entry-{n}": (entry_other_boots, n) for n in (
     "no-imu", "blank-calibration", "full-mark-page", "foreign-mark-page", "foreign-ready-page", "after-two-crashes")})
@@ -1053,7 +1190,7 @@ SEND = "    if (configuration == 0 || !transmit.push(data, length)) {"
 MUTANTS = {
     "wrong-vendor": ("identity-matches-stock", "locked", U, "64, 0x83, 0x04", "64, 0x84, 0x04"),
     "ready-word-kept": ("no-second-transfer-hazard", "locked", "boards/siyi_a8/boot_guard.cpp", "    erase_page(STATE_PAGE);\n    if (word(STATE_PAGE, 0) == READY_WORD) {\n        program(STATE_PAGE, 0, 0);\n    }\n    if (word(STATE_PAGE, 0) != READY_WORD) {", "    if (true) {"),
-    "wrong-build-reply": ("installer-contract", "locked", R, "out.put(_build_id[i], 1);\n    }\n    out.put(installer", "out.put(_build_id[i + 1], 1);\n    }\n    out.put(installer"),
+    "wrong-build-reply": ("installer-contract", "locked", R, "out.put(_build_id[i], 1);\n    }\n    out.put(unit", "out.put(_build_id[i + 1], 1);\n    }\n    out.put(unit"),
     "wrong-clock": ("registers-match-stock", "locked", U, "CFG_USB_DIV3 = 3U << 22", "CFG_USB_DIV3 = 1U << 22"),
     "no-pull-up": ("registers-match-stock", "locked", U, "PULL_UP_ON = 1U << 28", "PULL_UP_ON = 1U << 25"),
     "early-address": ("identity-matches-stock", "locked", U, "        new_address = static_cast<uint8_t>(setup.value);",
@@ -1070,11 +1207,18 @@ MUTANTS = {
     "motors-left-on": ("entry-while-armed", "armed", R, OFF, "    heater_output_kill();\n    for"),
     "entry-keeps-ready": ("entry-states", "locked", R, "    request_loader(Request_Link::USB);", "    reg32(SCB_AIRCR) = AIRCR_RESET;"),
     "constant-health": ("unhealthy-interrupt-off", "locked", U, "    if (serviced) {\n        usb_entry_report(now_us);\n    }", "    usb_entry_report(now_us);"),
-    "health-needs-host": ("healthy-without-host", "locked", U, "    if (serviced) {", "    if (serviced && configuration != 0) {"),
+    "proof-without-host": ("healthy-needs-a-host-no-request", "locked", U, "    if (reply_taken) {", "    if (serviced) {"),
+    "proof-from-enumeration": ("healthy-needs-a-host-no-request", "locked", U, "    if (reply_taken) {", "    if (configuration != 0) {"),
+    "proof-forgotten": ("proof-lasts-without-cable", "locked", "boards/siyi_a8/main.cpp", "recoverable = proof_recorded ||", "recoverable ="),
+    "proof-of-any-build": ("proof-of-another-build-0", "locked", "boards/siyi_a8/boot_guard.cpp", "own = mark == identity;\n            proven = false;", "own = mark == identity || mark != 0;"),
+    "unproven-limit": ("healthy-needs-a-host-no-request", "locked", "boards/siyi_a8/boot_guard.cpp", "(scan.proven ? UNFINISHED_LIMIT : UNPROVEN_LIMIT)", "UNFINISHED_LIMIT"),
+    "proof-assumed": ("proof-cannot-be-written", "locked", "boards/siyi_a8/main.cpp", "proof_recorded = boot_guard_usb_proven();\n            }", "proof_recorded = true;\n            }"),
+    "toggles-kept": ("set-interface", "locked", U, "        // The endpoints of the interface start", "        if (setup.index < 2) {\n            return true;\n        }\n        // The endpoints of the interface start"),
+    "buffers-overlap": ("packet-buffers", "locked", U, "CONTROL_TX = 0xA0", "CONTROL_TX = 0x80"),
 }
 
 
-def verdicts(names, jobs):
+def verdicts(names, jobs, run):
     results = []
     with ProcessPoolExecutor(jobs, max_tasks_per_child=1) as pool:
         for future in as_completed([pool.submit(run, n) for n in names]):
@@ -1105,13 +1249,13 @@ def main():
     parser.add_argument("--list", action="store_true")
     options = parser.parse_args()
     names = [*("not-" + n for n in MUTANTS), *CASES]
-    chosen = [n for n in names if any(s in n for s in options.names)] if options.names else names
+    chosen = sorted(suite.select(names, options.names), key=lambda n: not n.startswith(SLOW))
     if options.list:
         print("\n".join(chosen))
         return 0
     missing = [str(p) for p in (DUMP, VENDOR) if not p.is_file()]
-    if missing or not chosen:
-        print(f"gimbal-mcu-usbdev-test: BLOCKED, nothing was run. Missing: {missing or 'matching case'}. "
+    if missing:
+        print(f"gimbal-mcu-usbdev-test: BLOCKED, nothing was run. Missing: {missing}. "
               "Set A8_DUMP and A8_VENDOR_0412.")
         return 2
     for variant in suite.VARIANTS:
@@ -1119,10 +1263,11 @@ def main():
         if result.returncode:
             print(f"gimbal-mcu-usbdev-test: BLOCKED, {variant} does not build\n{result.stderr}")
             return 2
-    results = verdicts(chosen, options.jobs)
+    results = verdicts(chosen, options.jobs, run)
     failed = sorted(r["case"] for r in results if r["state"] != "ok")
     (suite.BUILD / "results.json").write_text(json.dumps(sorted(results, key=lambda r: r["case"]), indent=1) + "\n")
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed {failed}")
+    suite.ran(len(results), names)
     left = len(names) - len(results)
     if left:
         print(f"BLOCKED: {left} cases were not run")

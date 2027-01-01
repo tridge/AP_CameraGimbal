@@ -89,7 +89,8 @@ class Machine:
         self.flash_ops = 0
         self.flash_log = []      # "program" or "erase", one per operation
         self.cut = None          # (operation index, "before" | "torn" | "after")
-        self.flash_refuses = False
+        self.flash_refuses = self.erase_refuses = False
+        self.bad_words = ()         # indexes of mark words that stay blank
         self.flash_busy = False
         self.transmit_hang = set()  # ports 3 and 5
         self.receive_dead = set()   # ports whose receive DMA cannot be enabled
@@ -106,6 +107,9 @@ class Machine:
         self.imu_raw = (0, 4096, 0, 0, 0, 0)  # level and still
         self.sense = None        # called before each IMU read, to set imu_raw and encoders
         self.encoders = [1000, 1200, 1400]
+        self.encoder_registers = [[(37 * r + 11 * e + 5) & 0xFF for r in range(32)] for e in range(3)]
+        self.encoder_words = set()  # every word sent to an encoder
+        self.encoder_latch = None
         self.adc = {(1, c): 2048 for c in range(18)} | {(2, c): 2048 for c in range(18)}
         self.adc[2, 13] = 1400
         self.hooks_at = {}
@@ -251,7 +255,7 @@ class Machine:
             self.violations.append(("programmed twice", hex(a), hex(old), hex(value)))
         mode = self._operation("program")
         new = old & value & FF
-        if mode == "before" or self.flash_refuses:
+        if mode == "before" or self.flash_refuses or a - MARKS in [4 * i for i in self.bad_words]:
             new = old
         elif mode == "torn":
             new |= old & self.random.getrandbits(32)
@@ -273,7 +277,7 @@ class Machine:
             self.violations.append(("settings erased after start", hex(page)))
         self.time += 20000
         mode = self._operation("erase-ready" if page == STATE else "erase-marks" if page == MARKS else "erase-settings")
-        if mode != "before" and not self.flash_refuses:
+        if mode != "before" and not self.flash_refuses and not (self.erase_refuses is True or self.erase_refuses == page):
             new = b"\xff" * 2048
             if mode == "torn":
                 old = self.uc.mem_read(page, 2048)
@@ -291,8 +295,7 @@ class Machine:
             self.w32(a, min(self.r32(0xE000E014), int(left * self._core_mhz())))
         elif a == 0xE000ED04:
             if self.next_tick is not None and self.time >= self.next_tick:
-                self.pending.add(TICK)
-                self.next_tick += self._tick_us()
+                self._wrap()
             self.w32(a, (TICK in self.pending) << 26)
         elif a == 0x40021000:
             x = self.r32(a) & ~0x02020002 | 2
@@ -319,6 +322,12 @@ class Machine:
             self.w32(a, 0x20)
         elif a in (0x40020808, 0x40020C08):
             self.w32(a, self.r32(a) & ~0xC)
+
+    def _wrap(self):
+        """The tick has one pending bit: wraps that pass while it is held off are lost."""
+        self.pending.add(TICK)
+        while self.time >= self.next_tick:
+            self.next_tick += self._tick_us()
 
     def _tick_us(self):
         return (self.r32(0xE000E014) + 1) / self._core_mhz()
@@ -409,10 +418,25 @@ class Machine:
             else:
                 self.imu[self.spi_address] = out
         elif self.spi_selected:
-            if out:
-                self.violations.append(("non-zero byte sent to an encoder", out))
-            word = self.encoders[self.spi_selected - 1] << 4 if self.encoders else 0xFFFF
-            self.spi_rx = word >> (0 if step & 1 else 8) & 0xFF
+            # 0x0000 reads the angle, 0x4000 | register << 8 a register: its value is the high
+            # byte of the next word. 0x8000 would write, so any other word is a violation.
+            e = self.spi_selected - 1
+            if step == 0:
+                self.spi_high = out
+                word = self.encoders[e] << 4 if self.encoders else 0xFFFF
+                if self.encoder_latch and self.encoder_latch[0] == e and self.encoders:
+                    word = self.encoder_registers[e][self.encoder_latch[1]] << 8
+                self.encoder_latch, self.spi_word = None, word
+            elif step == 1:
+                sent = self.spi_high << 8 | out
+                self.encoder_words.add((e, sent))
+                if sent & 0xE0FF == 0x4000:
+                    self.encoder_latch = (e, sent >> 8 & 31)
+                elif sent:
+                    self.violations.append(("word other than a read sent to an encoder", hex(sent)))
+            else:
+                self.violations.append(("encoder transfer longer than one word", step))
+            self.spi_rx = self.spi_word >> (0 if step & 1 else 8) & 0xFF
         self.spi_full = True
         if self.spi_slipped:
             self.spi_rx = self.spi_rx << 1 & 0xFF | 1
@@ -498,8 +522,7 @@ class Machine:
             self.events.remove(event)
             event[1]()
         if self.next_tick is not None and self.time >= self.next_tick:
-            self.pending.add(TICK)
-            self.next_tick += self._tick_us()
+            self._wrap()
         if self.uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
             return False
         PRIORITY.update({TICK: self.uc.mem_read(0xE000ED23, 1)[0], PENDSV: self.uc.mem_read(0xE000ED22, 1)[0],

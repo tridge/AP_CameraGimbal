@@ -40,6 +40,11 @@ CMD_FINISH = 0x26
 
 APP_LINK_ADDR = 0x08003800      # where the application image is programmed
 FLASH_WINDOW_MAX = 0x7A000      # 499712, max image the loader accepts (begin)
+# A replacement image must end at or below this address. Its saved settings follow, 0x0807C000 and
+# 0x0807C800, then its boot guard's marks at 0x0807D000. This is the one definition: build.mk reads
+# this line for the linker and the firmware, the package maker and the installer import it. Stock
+# keeps nothing in these pages and is bound by FLASH_WINDOW_MAX only.
+IMAGE_END = 0x0807C000
 IMAGE_MIN = 0x204               # 516 bytes: marker at 0x200 plus four bytes
 MARKER_OFFSET = 0x200
 MARKER = b"\x2e\x73"            # little-endian 0x732e, checked by the loader

@@ -129,7 +129,7 @@ struct Rig {
                 if (frame.result != Scan::Result::COMPLETE) {
                     break;
                 }
-                if (out.data[at + 10] != APCAM_GMCU_STATUS) {
+                if (out.data[at + 10] != APCAM_GMCU_STATUS && out.data[at + 10] != APCAM_GMCU_HEALTH) {
                     memmove(out.data + kept, out.data + at, frame.size);
                     put_u16(out.data + kept + 5, sequence++);
                     put_u16(out.data + kept + frame.size - 2, crc16_xmodem(out.data + kept, frame.size - 2U));

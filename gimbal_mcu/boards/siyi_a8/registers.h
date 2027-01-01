@@ -29,7 +29,7 @@ inline void reg_touch(uint32_t address)
 // Memory [vectors.base] [storage.state_page] [storage.preserve] [flash.page_size]
 constexpr uint32_t APP_BASE = 0x08003800;
 constexpr uint32_t STATE_PAGE = 0x0807F800;  // the loader's: word 0 is the ready word
-constexpr uint32_t SETTINGS_PAGE = 0x0807C000;  // and the next one, see settings_flash.h
+constexpr uint32_t SETTINGS_PAGE = SIYI_A8_IMAGE_END;  // and the next one, see settings_flash.h
 constexpr uint32_t MARK_PAGE = 0x0807D000;   // the boot guard's: last page of the application window
 constexpr uint32_t PAGE_WORDS = 2048 / 4;
 constexpr uint32_t READY_WORD = 0x55AA55AA;
@@ -71,7 +71,7 @@ constexpr uint32_t IWDG_KEY = 0x40003000, IWDG_PRESCALE = 0x40003004, IWDG_RELOA
 // GPIO configuration nibbles: 0 analog, 3 push-pull, 4 floating input, 8 pulled input,
 // B alternate push-pull [gpio_mode] [log]
 constexpr uint32_t GPIOA = 0x40010800, GPIOB = 0x40010C00, GPIOC = 0x40011000, GPIOD = 0x40011400;
-constexpr uint32_t GPIO_LOW = 0x00, GPIO_HIGH = 0x04, GPIO_OUT = 0x0C, GPIO_SET = 0x10;
+constexpr uint32_t GPIO_LOW = 0x00, GPIO_HIGH = 0x04, GPIO_IN = 0x08, GPIO_OUT = 0x0C, GPIO_SET = 0x10;
 constexpr uint32_t PIN_ANALOG = 0, PIN_OUTPUT = 3, PIN_FLOATING = 4, PIN_PULLED = 8, PIN_ALTERNATE = 0xB;
 
 // Debug pins PB3, PB4 and PA15 become GPIO while SWD stays on [log] [roll_remap]

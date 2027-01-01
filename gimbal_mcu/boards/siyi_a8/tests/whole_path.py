@@ -7,6 +7,7 @@ import re
 import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 from unicorn import UC_HOOK_BLOCK, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
@@ -22,8 +23,10 @@ S = None  # the running suite, set by it
 DEG = math.pi / 180
 EXTERNAL, CAMERA = 3, 5  # serial ports
 BOOT, CHECKS, ACTIVE, FAULT, READY = 0, 1, 3, 4, 2
-STATUS, PARAM_READ, PARAM_WRITE, DISARM = 0x60, 0x61, 0x62, 0x63
+STATUS, PARAM_READ, PARAM_WRITE, DISARM, HEALTH = 0x60, 0x61, 0x62, 0x63, 0x64
 PLANT_NEUTRAL = (1080.0, 1330.0, 1611.0)  # yaw, roll, pitch as in sim/gimbal_plant.h
+# Accepted worst cases of one 250 us tick when every fetch waits for flash. A rise needs a decision.
+CONTROL_BUDGET_US, TICK_BUDGET_US = 138.5, 203.5
 CONTROLLER = 2                            # motor_bench_request
 
 
@@ -112,14 +115,24 @@ class Flight:
         """The newest 6B/60 that Linux would see."""
         self.read()
         need(self.m.run(seconds) is None, f"reset {self.m.reset_cause}")
-        found = [p for port, command, p in self.read() if port == CAMERA and command == STATUS]
-        need(found, "no STATUS on the camera link")
-        need(len(found[-1]) == 49, f"STATUS of {len(found[-1])} bytes")
-        v = struct.unpack("<8B3I24s5B", found[-1])
+        frames = self.read()
+        found = [p for port, command, p in frames if port == CAMERA and command == STATUS]
+        health = [p for port, command, p in frames if port == CAMERA and command == HEALTH]
+        need(found and health, "no STATUS or HEALTH on the camera link")
+        need(len(found[-1]) == 44, f"STATUS of {len(found[-1])} bytes, older Linux builds refuse it")
+        v = struct.unpack("<8B3I24s", found[-1])
+        h = struct.unpack("<6BI", health[-1])
+        need(h[0] == 1 and h[6] == v[9], f"HEALTH {h}")
         keys = "layout state mode owner health params stop flags faults boot_id uptime build".split()
-        result = dict(zip(keys, v[:12]), links=v[12:16], uncalibrated=v[16])
+        result = dict(zip(keys, v[:12]), links=h[1:5], uncalibrated=h[5])
         self.boot_id = result["boot_id"]
         return result
+
+    def answer(self, seconds=0.25):
+        """What a camera does that knows 6B/64. No motion before it."""
+        self.status(seconds)
+        self.private(HEALTH, struct.pack("<I", self.boot_id))
+        need(self.m.run(0.005) is None, "reset")
 
     def until(self, test, seconds, what):
         need(self.m.run(seconds, until=lambda _: test()) is None and test(),
@@ -156,6 +169,7 @@ def start(m, flight=None):
     flight.until(lambda: m.next_tick is not None, 1.5, "start")
     flight.until(lambda: state(m) == READY, 2.5, "READY")
     need(m.motors() == "released", "motors on without a request")
+    flight.answer()
     m.put("motor_bench_permits", 15)
     if m.bench:
         m.put("motor_bench_request", CONTROLLER)
@@ -593,6 +607,42 @@ def settings_power_cuts():
     return f"{trials} cuts"
 
 
+def settings_damaged():
+    """Whatever a power cut or worn flash leaves in the settings pages, the board starts with the
+    built-in values, motors off, and can save again."""
+    random = S.random.Random(5)
+
+    def record(number, *fields, crc=0):
+        data = struct.pack("<2I6f", number, 1, *fields)
+        return data + struct.pack("<I", zlib.crc32(data) ^ crc)
+    slow = (20.0, 20.0, 21.0, 21.0, 22.0, 22.0)
+    page = lambda data: data + b"\xff" * (2048 - len(data))  # noqa: E731
+    one = record(1, *slow)
+    images = {"never used": page(b"") * 2, "junk": random.randbytes(4096), "zeros": bytes(4096),
+              "wrong checksum": page(record(1, *slow, crc=1)) + page(b""),
+              "no checksum": page(one[:32]) + page(b""), "half a word": page(one[:-2] + b"\xff\xff") + page(b""),
+              "no number": page(b"\xff" * 4 + one[4:]) + page(b""),
+              "too fast": page(record(1, 2000.0, 20.0, 21.0, 21.0, 22.0, 22.0)) + page(b""),
+              "not a number": page(record(1, math.nan, 20.0, 21.0, 21.0, 22.0, 22.0)) + page(b""),
+              "old layout": page(one[:4] + b"\7\0\0\0" + one[8:-4] + struct.pack("<I", zlib.crc32(one[:4] + b"\7\0\0\0" + one[8:-4]))) + page(b"")}
+    for name, pages in {"good": page(one) + page(b""), **images}.items():
+        m = S.machine("unlocked", records=records())
+        m.bench = True
+        image = bytearray(m.flash)
+        image[SETTINGS - FLASH:SETTINGS - FLASH + 4096] = pages
+        m.flash = m.original = bytes(image)
+        m.boot(power_loss=True)
+        flight = Flight(m)
+        flight.until(lambda: m.next_tick is not None, 1.5, "start")
+        flight.until(lambda: state(m) == READY, 2.5, "READY")
+        need(m.run(0.3) is None and m.motors() == "released", f"{name}: motors {m.motors()}")
+        value = read_parameter(flight, "pitch_rate_max")
+        need(value == (20.0 if name == "good" else 75.0) or name == "good" and value in slow, f"{name}: {value}")
+        need(write_parameter(flight, "yaw_rate_max", 33.0)[0] == 0, f"{name}: cannot save")
+        S.clean(m)
+    return f"{len(images)} kinds of damage"
+
+
 def reports():
     """STATUS says which link failed, which image runs, and that a reset happened."""
     m = board("path")
@@ -601,8 +651,8 @@ def reports():
     m.run(1.0)
     first = flight.status()
     app, names = S.files("path")
-    want = app[names["_build_id"] - S.APP:][:12].hex()
-    need(first["build"].decode() == want and first["links"] == (1, 1, 1, 1) and first["health"] == 1, first)
+    want = "0.0.1-diag-" + app[names["_build_id"] - S.APP:][:6].hex()
+    need(first["build"].rstrip(b"\0").decode() == want and first["links"] == (1, 1, 1, 1) and first["health"] == 1, first)
 
     def external(x):
         x.receive_dead = {EXTERNAL}
@@ -619,7 +669,7 @@ def reports():
 
     def boots(x):
         ids = {first["boot_id"]}
-        for i in range(12):
+        for i in range(6):  # the guard allows eight starts without a USB host
             x.reset(power_loss=i % 3 == 2)
             x.boot()
             again = Flight(x)
@@ -627,7 +677,7 @@ def reports():
             ids.add(again.status(0.45)["boot_id"])
             need(len(ids) == i + 2, "boot ID used twice")
     m.flight = flight
-    return S.each_forked(m, [("external link dead", external), ("ADC dead", adc), ("13 boots", boots)])
+    return S.each_forked(m, [("external link dead", external), ("ADC dead", adc), ("7 boots", boots)])
 
 
 def rules():
@@ -676,6 +726,7 @@ def rules():
         flight = Flight(x)
         flight.until(lambda: x.next_tick is not None, 1.5, "start")
         flight.until(lambda: state(x) == READY, 3, "READY")
+        flight.answer()
         x.put("motor_bench_permits", 15)
         need(x.run(0.2) is None and x.motors() == "released", "motors on by themselves")
         flight.siyi(0x0E, struct.pack("<2h", 0, 0))
@@ -698,6 +749,41 @@ def rules():
         m.run(0.2)
         done.append(S.each_forked(m, cases))
     return " and ".join(done)
+
+
+def old_camera():
+    """A camera that never answers 6B/64, such as an older build: the flight rules and open
+    permits are not enough, and no request from any link moves anything."""
+    m = board("flightrules")
+    flight = Flight(m)
+    flight.until(lambda: m.next_tick is not None, 1.5, "start")
+    flight.until(lambda: state(m) == READY, 2.5, "READY")
+    m.put("motor_bench_permits", 15)
+
+    def ask():
+        rate, angle, centre = b"\x32\x32", struct.pack("<2h", 300, -300), b"\x01"
+        for opcode, payload in ((0x07, rate), (0x0E, angle), (0x08, centre)):
+            flight.siyi(opcode, payload)
+            flight.private(0x35, siyi_frame(1, flight.sequence & 0xFFFF, opcode, payload))
+        for command, payload in ((1, rate), (2, centre), (3, centre), (4, centre), (0x0D, b"")):
+            flight.private(command, payload, 8)
+        need(m.run(0.3) is None, f"reset {m.reset_cause}")
+
+    def still(what):
+        for _ in range(4):
+            ask()
+            need(m.motors() == "released" and state(m) == READY, f"{what}: {m.motors()}, state {state(m)}, faults {faults(m):#x}, trips {trips(m):#x}")
+    still("no answer")
+    boot = flight.status()["boot_id"]
+    for what, command, payload, flags in (("other boot", HEALTH, struct.pack("<I", boot ^ 1), 9), ("short", HEALTH, b"\0", 9),
+                                          ("plain", HEALTH, struct.pack("<I", boot), 8), ("read", 0x61, b"\0" * 17, 9)):
+        flight.private(command, payload, flags)
+        still(what)
+    flight.answer()
+    need(m.run(0.3) is None and m.motors() == "released", "the answer itself moved something")
+    flight.siyi(0x0E, struct.pack("<2h", 0, 0))
+    flight.until(lambda: m.motors() == "driven", 0.6, "drive once the camera has answered")
+    need(not m.violations, m.violations)
 
 
 def calibration_equal():
@@ -780,16 +866,21 @@ def timing():
         if id(frame) not in running:
             running[id(frame)] = frame, [24, 24]  # entry and return, FPU registers stacked lazily
             done.setdefault(frame[0], []).append(running[id(frame)][1])
+            if frame[0] == PENDSV:
+                phases.append((m.get("steps") + 1 & 3, running[id(frame)][1]))
             if frame[0] == TICK:
                 slots.append([0, 0])
         for k in (0, 1):
             running[id(frame)][1][k] += spent[k]
             slots[-1][k] += spent[k]
-    total, slots = [0, 0], [[0, 0]]
+    total, slots, phases = [0, 0], [[0, 0]], []
     m.uc.hook_add(UC_HOOK_BLOCK, each)
     m.uc.ctl_flush_tb()  # code translated earlier has no hook
     began, before = m.time, m.get("overruns")
-    need(m.run(1.0) is None and m.motors() == "driven", f"{m.motors()}, {trips(m):#x}, {faults(m):#x}")
+    for i in range(20):  # commands and their answers belong to the worst case
+        flight.siyi(0x0E, struct.pack("<2h", 200 - i, -300))
+        flight.private(HEALTH, struct.pack("<I", flight.boot_id))
+        need(m.run(0.05 + i * 0.0003) is None and m.motors() == "driven", f"{m.motors()}, {trips(m):#x}, {faults(m):#x}")
     need(m.get("overruns") == before, "overruns")
 
     def figures(runs):
@@ -802,12 +893,18 @@ def timing():
     long = sum(x[1] > 36000 for x in slots)
     need(long == 0, f"{long} ticks do not fit without a cache")
 
+    worst_control, worst_tick = (max(x[1] for x in runs) / 144 for runs in (done[PENDSV], slots))
+    need(worst_control <= CONTROL_BUDGET_US and worst_tick <= TICK_BUDGET_US,
+         f"over the budget without a cache: control {worst_control:.1f} us, one tick {worst_tick:.1f} us, "
+         + ", ".join(f"{n} {figures(runs)}" for n, runs in done.items()) +
+         ". Control by step: " + ", ".join(f"{k} {figures([x for p, x in phases if p == k])}" for k in range(4)))
+
     text = (f"us of 250: control {figures(done[PENDSV])}, all interrupts {figures(slots)}, {long} of {len(slots)} slow "
             "ticks too long")
 
     # The same with time passing at the slow figure, and worse, so that interrupts pile up
     m.chunk = 200
-    for part in (1.0, 1.3):
+    for part in (1.0, 1.7):
         last = [total[1]]
 
         def elapsed():
@@ -818,11 +915,12 @@ def timing():
         m.run(0.5)
         need(m.reset_cause is None, f"{text}; reset at {part} times the slow figure")
         need(part > 1 or m.motors() == "driven", f"{text}; slow core: {m.motors()}, {trips(m):#x}, {faults(m):#x}")
+        need(part == 1 or m.get("overruns") > before and m.motors() == "off", f"{text}; a core that is too slow keeps driving")
         text += f", {m.get('overruns') - before} overruns in 0.5 s at {part} times the slow figure, motors {m.motors()}"
     return text
 
 
 CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
          "path-overrun": overrun, "path-shared-data": shared_data, "path-settings": settings,
-         "path-settings-power-cuts": settings_power_cuts, "path-reports": reports, "path-rules": rules, "path-timing": timing,
+         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera, "path-timing": timing,
          "imu-calibration-equal": calibration_equal}

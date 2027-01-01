@@ -6,7 +6,9 @@
 // receiver, counts every byte, and ends by reading the IMU's fixed identity. A round that
 // fails any of these gives no frame at all.
 // Encoder registers are never written: they hold the electrical zero of this unit
-// [electrical_offset_encoder]. The only word sent to an encoder is the 0x0000 angle read.
+// [electrical_offset_encoder]. Only two words are ever sent to an encoder: the 0x0000 angle
+// read, and at the start 0x4000 | register << 8, which stock uses to read a register
+// (0x08011E00). Stock writes with 0x8000 (0x08011E58), which appears nowhere here.
 #include <string.h>
 
 #include "board.h"
@@ -58,6 +60,8 @@ uint8_t stuck[ENCODER_COUNT];
 uint8_t last_imu[14];
 uint64_t imu_changed_us;
 bool imu_ok;
+uint8_t imu_id_read;
+Encoder_Registers registers;
 bool repairing;       // this round writes the power register instead of checking it
 
 void select(const Device &device, bool on)
@@ -216,10 +220,41 @@ bool imu_modify(uint8_t address, uint8_t clear, uint8_t set)
     return imu_write(address, wanted) && imu_read(address, value) && value == wanted;
 }
 
+bool encoder_word(const Device &device, uint8_t high, uint8_t &value)
+{
+    uint8_t low;
+    select(device, true);
+    const bool ok = exchange(high, value) && exchange(0, low);
+    delay_us(2);
+    select(device, false);
+    delay_us(2);
+    return ok;
+}
+
+// The value comes in the high byte of the next word, as in stock. Stops at the first
+// transfer that hangs, so a dead bus costs one timeout.
+void encoder_registers_read()
+{
+    for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
+        const Device &device = DEVICES[FIRST_ENCODER + i];
+        for (uint8_t r = 0; r < ENCODER_REGISTERS; r++) {
+            uint8_t unused, first, second;
+            const uint8_t command = static_cast<uint8_t>(0x40 | r);
+            if (!encoder_word(device, command, unused) || !encoder_word(device, 0, first) ||
+                !encoder_word(device, command, unused) || !encoder_word(device, 0, second)) {
+                return;
+            }
+            registers.value[i][r] = second;
+            registers.same[i] |= (first == second ? 1U : 0U) << r;
+        }
+    }
+    registers.complete = true;
+}
+
 // [imu.setup] [imu.who_am_i]
 bool imu_setup()
 {
-    uint8_t id = 0;
+    uint8_t &id = imu_id_read;
     if (!imu_write(0x76, 0) || !imu_read(IMU_WHO_AM_I, id) || id != IMU_ID || !imu_write(0x11, 1)) {
         return false;
     }
@@ -241,6 +276,7 @@ void sensors_init()
     reg32(SPI2_CTRL1) = SPI_SETUP;
     delay_us(400000);
     imu_ok = imu_setup();
+    encoder_registers_read();
 
     reg32(SPI2_CTRL1) = SPI_SETUP & ~0x40U;  // disable while the divider changes
     reg32(SPI2_CTRL1) = SPI_RUN & ~0x40U;
@@ -293,6 +329,16 @@ uint32_t sensors_rejected()
 bool imu_identified()
 {
     return imu_ok;
+}
+
+uint8_t imu_id()
+{
+    return imu_id_read;
+}
+
+const Encoder_Registers &encoder_registers()
+{
+    return registers;
 }
 
 }  // namespace Siyi_A8

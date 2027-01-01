@@ -17,8 +17,15 @@ Two facts about the factory loader shape this program:
   a8_loader_protocol.Transfer bounds them.
 * It does not clear its ready word when a new transfer starts. If a finished image is
   overwritten before the unit restarts, a power cut leaves a broken image marked ready, and
-  only SWD recovers it. So a unit found in its loader must be power-cycled, and the restart
-  proved, before the first block is sent.
+  only SWD recovers it. A loader that has just started cannot have the word set, or it would
+  have started the image. So Session.begin(), which every block depends on, demands two proofs:
+  this run saw the loader start, right before this connection was opened, and the loader
+  answers as one without a transfer.
+
+  The loader never reports its ready word. What stays unproven: a transfer that other software
+  finished and then closed with a refused begin looks like no transfer, and the loader has no
+  unit ID. The first proof covers both, unless someone exchanges the gimbal for another one in
+  that exact state during a restart.
 """
 
 from __future__ import annotations
@@ -37,6 +44,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import a8_loader_protocol as proto  # noqa: E402
+import a8_status  # noqa: E402
 
 USB_ID = (0x0483, 0x5740)       # generic ST serial port: many other devices use it too
 USB_PRODUCT = "N32G4FR"         # start of the product text in both the loader and stock firmware
@@ -48,14 +56,22 @@ NO_UNIT_ID = b"7302231970"      # the loader reports this text on every unit
 CMD_VERSION, CMD_BUILD = proto.CMD_VERSION, 0xB0
 
 # The identity block the replacement image must contain once. All numbers are little-endian:
-# magic, schema, kind, motors, zero, version word, build ID, own address in flash.
+# magic, schema, kind, motors, no USB, version word, build ID, own address in flash.
 BLOCK_MAGIC = b"A8GMFWID"
 BLOCK = struct.Struct("<8sBBBBI16sI")
 # Payload of the replacement's reply to CMD_BUILD:
 # schema, kind, motors, health, version word, build ID, fault bits.
 BUILD_REPLY = struct.Struct("<BBBBI16sI")
 HEALTH_PENDING, HEALTH_OK = 0, 1
+HEALTH_UNPROVEN = 2     # healthy, but its boot guard has no record that USB reached it
 KINDS = {"release": 1, "diagnostic": 2, "simulation": 3, "bench": 4}
+
+NOT_RELEASES = {
+    "diagnostic": "Its motors are locked: the gimbal stays limp and does not hold the camera. It "
+                  "only reads the sensors and tests the links, on a bench.",
+    "simulation": "It is for the simulator and must not go on a gimbal.",
+    "bench": "It can drive the motors with unproven settings.",
+}
 
 # SHA-256 of the exact application images known to boot with the original loader.
 STOCK_IMAGES = {
@@ -205,14 +221,15 @@ def read_package(path):
 MANIFEST = {"schema": int, "product": str, "mcu": str, "kind": str, "motors_enabled": bool,
             "version": str, "build_id": str, "link_address": str, "bases": list,
             "file": str, "size": int, "sha256": str}
+OPTIONAL = {"source_revision": str}
 
 
 def load_package(path, allowed=()) -> Firmware:
     manifest, member = read_package(path)
-    if not isinstance(manifest, dict) or set(manifest) != set(MANIFEST):
+    if not isinstance(manifest, dict) or set(manifest) - set(OPTIONAL) != set(MANIFEST):
         raise Refused("manifest.json must contain exactly: " + ", ".join(MANIFEST))
-    for key, kind in MANIFEST.items():
-        if type(manifest[key]) is not kind:
+    for key, kind in {**MANIFEST, **OPTIONAL}.items():
+        if key in manifest and type(manifest[key]) is not kind:
             raise Refused(f"manifest: {key} has the wrong type")
     if manifest["schema"] != 1:
         raise Refused("this package needs a newer version of this tool")
@@ -245,12 +262,16 @@ def load_package(path, allowed=()) -> Firmware:
     offset = image.find(BLOCK_MAGIC)
     if offset < 0 or image.count(BLOCK_MAGIC) != 1 or offset + BLOCK.size > len(image):
         raise Refused("the image must contain one complete identity block")
+    if image[offset + 11]:
+        raise Refused("this image has no USB support. Once installed, USB could not replace it")
+    if proto.APP_LINK_ADDR + len(image) > proto.IMAGE_END:
+        raise Refused("the image reaches into the pages where it keeps its settings and start marks")
     expected = (BLOCK_MAGIC, 1, KINDS[kind], motors, 0, word, build, proto.APP_LINK_ADDR + offset)
     if BLOCK.unpack_from(image, offset) != expected:
         raise Refused("the identity inside the image does not match the manifest")
     if kind != "release" and kind not in allowed:
-        raise Refused(f"this is a {kind} image, not a release. It is refused without "
-                      f"--allow-{kind}")
+        raise Refused(f"this is a {kind} image, not a release. {NOT_RELEASES[kind]} "
+                      f"It is refused without --allow-{kind}")
     return Firmware(image, manifest["version"], False, kind, motors, build,
                     tuple(manifest["bases"]))
 
@@ -306,7 +327,7 @@ class Link:
             end = i + 11 + data[i + 3]
             if data[i] == proto.FRAME_START and data[i + 2] == 2 and data[i + 4] == 0x55:
                 if end >= len(data):
-                    if data[i + 3] > 0x40:      # no reply is this long: a damaged length
+                    if data[i + 3] > 0x70:      # no reply is this long: a damaged length
                         i += 1
                         continue
                     break
@@ -370,19 +391,76 @@ class Link:
                          lambda p: len(p) == BUILD_REPLY.size and p[0] == 1)
         if build is not None:
             return Info("replacement", version_text(application), unit, BUILD_REPLY.unpack(build))
-        return Info("stock", version_text(application), unit)
+        version = version_text(application)
+        if version not in {known for known, _ in STOCK_IMAGES.values()}:
+            return Info("unknown", f"it runs version {version} and did not say which build that is")
+        return Info("stock", version, unit)
+
+    def session_open(self):
+        """Whether the loader holds a transfer, begun or finished. None if it does not show.
+
+        With one, it refuses an empty finish request. Without one it is silent, and silence only
+        counts between two answers to the version question. Through its own USB driver the loader
+        can lose the second of two quick replies, so every question is also asked alone.
+        """
+        version, finish = proto.build_frame(CMD_VERSION), proto.finish_frame(0, 0)
+        self.clear()
+        answers = []
+        for question in (version + finish + version, finish, version, finish, version):
+            self.handle.write(question)
+            answers.append(self.collect())
+            if any(command == proto.CMD_FINISH for command, _ in answers[-1]):
+                return True
+        for replies in (answers[0], answers[2], answers[4]):
+            if not replies or any(command != CMD_VERSION or len(p) != 20 or
+                                  struct.unpack_from("<II", p) != (0, LOADER_VERSION)
+                                  for command, p in replies):
+                return None
+        return None if answers[1] or answers[3] else False
+
+    def collect(self, quiet=0.3):
+        """Every reply until nothing has come for a while."""
+        self.buffer.clear()
+        found = []
+        while data := self.handle.read(quiet):
+            self.buffer += data
+            found += self.frames()
+        return found
 
 
 class NoReply(Exception):
     pass
 
 
-class Session(proto.Transfer):
-    """The bounded transfer, with replies matched to the block they answer."""
+class Unproven(Exception):
+    """The loader may hold a finished image, so nothing may be written yet."""
 
-    def __init__(self, image, link, progress):
+
+class Session(proto.Transfer):
+    """The bounded transfer, with replies matched to the block they answer.
+
+    started is the connection that was opened right after this run saw the loader start, or None.
+    """
+
+    def __init__(self, image, link, progress, started=None):
         super().__init__(image, None)
         self.link, self.progress, self.finish_sent = link, progress, False
+        self.started, self.proved = started, False
+
+    def begin(self):
+        """The one way to the first block. Nothing may come between these checks and the blocks."""
+        self.proved = False
+        if self.started is None or self.started is not self.link:
+            raise Unproven("this run did not see the loader start")
+        if self.link.session_open() is not False:
+            raise Unproven("the loader may hold an earlier transfer")
+        super().begin()
+        self.proved = True
+
+    def send_block(self):
+        if not self.proved:
+            raise Unproven("no proof for this transfer")
+        super().send_block()
 
     def _ask(self, frame, cmd, accepted):
         number = frame[11:13] if cmd == proto.CMD_DATA else b""
@@ -407,8 +485,8 @@ STATES = {
                   "Fix the problem above, then run the same command again."),
     "loader": (IN_LOADER, "The gimbal is waiting in its factory loader. It does not stabilize. "
                "It is not damaged, and its calibration was not touched.",
-               "Keep the gimbal powered and plug USB into the same socket. Run the same command "
-               "again. To go back to stock instead, run: a8_update.py restore STOCK_FILE --write"),
+               "Unplug USB and power. Wait 5 seconds. Connect power, then USB in the same socket. Run "
+               "the same command again. To go back to stock instead, run: a8_update.py restore STOCK_FILE --write"),
     "finishing": (NOT_CONFIRMED, "The connection was lost while the gimbal was accepting the "
                   "image. It is either in its factory loader or has the complete new firmware.",
                   "Unplug USB and power. Wait 5 seconds. Connect power, then USB. Run: "
@@ -419,8 +497,13 @@ STATES = {
                 "Unplug USB and power. Wait 5 seconds. Connect power, then USB. Run: "
                 "a8_update.py identify. To go back to stock, run: a8_update.py restore "
                 "STOCK_FILE --write. If no gimbal is found after two power cycles and a second USB "
-                "cable, this tool cannot recover it. That needs an SWD probe."),
+                "cable, and it was a replacement that was written: switch the power on for two "
+                "seconds and off again, 9 times, or 33 times if its installation was ever confirmed. After these "
+                "short starts its boot guard should return it to the loader, where restore works. If "
+                "identify still finds nothing, only an SWD "
+                "probe can recover it."),
 }
+NO_ANSWER = "no answer"
 POWER_CYCLE = ("Unplug USB and power from the gimbal. Wait 5 seconds. Connect power first, then "
                "USB in the same socket.")
 
@@ -432,6 +515,7 @@ class Updater:
     def __init__(self, bus, ui):
         self.bus, self.ui = bus, ui
         self.state, self.location, self.unit_id, self.link = "unchanged", None, "", None
+        self.started = None         # the Link opened right after the loader was seen to start
 
     # finding the unit
     def candidates(self):
@@ -482,36 +566,55 @@ class Updater:
                     self.link.clear()
                     info = self.same_unit(self.link.identify())
                     if info or self.bus.now() >= deadline:
-                        return info or Info("unknown", "no answer")
+                        return info or Info("unknown", NO_ANSWER)
             except LinkLost:
                 timeout = self.RETURN_S
         raise Stop("The USB connection keeps dropping. Try another cable or socket.")
 
-    # proving that the loader restarted
-    def fresh_loader(self, size):
-        """Have the owner restart a unit found in its loader, and prove that it restarted.
+    def recheck(self, before):
+        """Ask again after a question to the owner. Anything may have happened meanwhile."""
+        info = self.identify()
+        if (info.mode, info.version, info.unit_id, info.build[1:3], info.build[4:6]) != \
+                (before.mode, before.version, before.unit_id, before.build[1:3], before.build[4:6]):
+            raise Stop("The gimbal changed while the question was open. It is now: " + info.describe())
+        return info
 
-        A begin command opens a session in the loader's RAM and changes no flash. After a
-        restart that session is gone and a finish command gets no answer. Returns what runs
-        after the restart: an image that was already complete starts by itself.
+    # proving that the loader restarted
+    def restart_loader(self, size):
+        """Have the owner restart the loader, and prove that it restarted. Changes no flash.
+
+        A begin command opens a transfer in the loader's RAM, and the loader is then seen to report
+        it. Only after that does a loader without one prove a restart, which Session.begin() checks.
+        Returns what runs now: an image that was already complete starts by itself.
         """
-        for _ in range(self.RESTARTS):
-            try:
-                if self.link.status(proto.begin_frame(size), proto.CMD_BEGIN) != proto.ST_OK:
-                    raise Stop("The loader did not answer as expected.")
-                self.ui.power_cycle("The loader must be restarted before it is safe to write. "
-                                    + POWER_CYCLE)
-                self.wait_until_gone(self.OWNER_S)
-                self.connect(self.OWNER_S)
-                self.link.clear()
-                info = self.identify(self.RETURN_S)
-                if info.mode != "loader" or self.link.status(
-                        proto.finish_frame(0, 0), proto.CMD_FINISH) is None:
-                    return info
+        self.started, marked = None, False
+        try:
+            self.link.clear()
+            marked = self.link.status(proto.begin_frame(size), proto.CMD_BEGIN) == proto.ST_OK \
+                and self.link.session_open() is True
+        except LinkLost:
+            self.connect(self.RETURN_S)
+        self.ui.power_cycle("The loader must be restarted before it is safe to write. " + POWER_CYCLE)
+        self.wait_until_gone(self.OWNER_S)
+        info = self.identify(self.OWNER_S)
+        if info.mode == "loader" and marked:
+            if self.link.session_open() is False:
+                self.started = self.link
+            else:
                 self.ui.say("The gimbal kept its power, so it did not restart.")
-            except LinkLost:
-                self.connect(self.RETURN_S)
-        raise Stop("The gimbal could not be restarted safely.")
+        return info
+
+    def motors_on(self, info):
+        """Whether the running replacement drives its motors. None means it did not say.
+
+        The firmware does not refuse an update while motors run. It turns them off and restarts
+        into the loader, so the owner must be asked before the request is sent.
+        """
+        if info.mode != "replacement" or not info.build[2]:
+            return False                        # locked motors, or stock, which always goes limp
+        reply = self.link.ask(proto.build_frame(a8_status.COMMAND), a8_status.COMMAND,
+                              lambda p: len(p) == a8_status.LAYOUT.size)
+        return None if reply is None else "motors_active" in a8_status.unpack(reply)["health"]
 
     def wait_until_gone(self, timeout):
         deadline = self.bus.now() + timeout
@@ -535,80 +638,89 @@ class Updater:
             return
         if reply is not None and reply[0] != proto.ST_OK:
             self.state = before
-            raise Stop("The gimbal refused to start an update. Disarm the vehicle and stop the "
-                       "motors first.")
+            raise Stop(f"The gimbal refused to start an update (status 0x{reply[0]:02x}).")
 
     def write(self, firmware, info):
-        """Transfer the image. Every loop is bounded."""
-        image, requests, transfers = firmware.image, 0, 0
-        fresh = False
+        """Transfer the image. Every loop is bounded. Only Session.begin() permits a block."""
+        image, requests, transfers, restarts = firmware.image, 0, 0, 0
         if info.mode == "loader":
             self.state = "loader"
         while True:
+            self.unit_id = self.unit_id or info.unit_id
             if info.mode in ("stock", "replacement"):
-                if requests:
+                if transfers:
+                    self.state = "written"      # only a complete image starts
+                    return
+                if requests or restarts:
                     self.state = "unchanged"    # it still runs its old firmware
+                    self.ui.say(f"The gimbal now runs {info.mode} {info.version}.")
                 if requests == self.REQUESTS:
                     raise Stop("The gimbal did not enter its loader.")
                 requests += 1
                 self.ui.say("Asking the gimbal to restart into its loader.")
                 self.request_loader(len(image))
-                info, fresh = self.identify(self.RETURN_S), True
+                info = self.identify(self.RETURN_S)
+                self.started = self.link if info.mode == "loader" else None
                 continue
-            if info.mode != "loader" and 0 < transfers < self.TRANSFERS:
-                # Damaged bytes can block the loader's receiver until it restarts.
+            if info.mode != "loader" and info.version != NO_ANSWER:
+                raise Stop("The gimbal does not answer in a way this tool understands.")
+            if restarts > self.RESTARTS:
+                raise Stop("The gimbal could not be restarted safely.")
+            if info.mode != "loader":
+                # Bytes from other software, or damaged ones, block the loader until it restarts.
+                restarts += 1
+                self.started = None
                 self.ui.power_cycle("The gimbal stopped answering. " + POWER_CYCLE)
                 self.wait_until_gone(self.OWNER_S)
                 info = self.identify(self.OWNER_S)
                 continue
-            if info.mode != "loader":
-                raise Stop("The gimbal does not answer in a way this tool understands.")
             self.state = "loader"
-            if not fresh:
-                info, fresh = self.fresh_loader(len(image)), True
-                if info.mode != "loader":
-                    self.ui.say(f"The gimbal now runs {info.mode} {info.version}.")
-                continue
             if transfers == self.TRANSFERS:
                 raise Stop("The transfer failed three times.")
-            transfers += 1
-            self.ui.say(f"Writing {firmware.name}. Do not unplug anything.")
-            session = Session(image, self.link, self.ui.progress)
+            session = Session(image, self.link, self.ui.progress, self.started)
             try:
-                self.link.clear()
                 session.begin()
+                transfers, restarts = transfers + 1, 0
+                self.ui.say(f"Writing {firmware.name}. Do not unplug anything.")
                 while session.next_block < session.blocks:
                     session.send_block()
                 self.state = "finishing"
                 session.finish()
                 self.state = "written"
                 return
+            except Unproven:
+                restarts += 1
+                if restarts > self.RESTARTS:
+                    raise Stop("The gimbal could not be restarted safely.") from None
+                info = self.restart_loader(len(image))
+                continue
             except proto.TransferError as error:
                 self.state = "loader"           # a refused image is never marked ready
                 raise Stop(f"{error}. The image was not accepted.") from None
             except (LinkLost, NoReply):
+                self.started = None
                 self.ui.say("The connection was interrupted. Looking for the same gimbal.")
+            if not transfers:
+                restarts += 1
             if session.finish_sent:
-                # The loader may have marked the image ready. Never overwrite it unproven.
+                # The loader may have marked the image ready.
                 self.connect(self.RETURN_S)
                 try:
                     self.link.clear()
                     info = self.same_unit(self.link.identify())
-                    if info and info.mode != "loader" or self.link.status(proto.finish_frame(len(image), sum(image)),
-                                                proto.CMD_FINISH) == proto.ST_OK:
+                    if info and info.mode in ("stock", "replacement") or self.link.status(
+                            proto.finish_frame(len(image), sum(image)), proto.CMD_FINISH) == proto.ST_OK:
                         self.state = "written"
                         return
                 except LinkLost:
                     pass
-                fresh = False
             info = self.identify(self.RETURN_S)
 
     # confirming
     def verify(self, firmware):
         """Success needs three matching, healthy answers in a row from the new firmware."""
         self.ui.power_cycle("The image is written. " + POWER_CYCLE)
-        finish = proto.finish_frame(len(firmware.image), sum(firmware.image))
-        deadline, restarted, good, last = self.bus.now() + self.OWNER_S, False, 0, "no answer"
+        deadline, restarted, good, last = self.bus.now() + self.OWNER_S, False, 0, NO_ANSWER
         while self.bus.now() < deadline:
             try:
                 info = self.same_unit(self.link.identify())
@@ -616,10 +728,10 @@ class Updater:
                     good = 0
                     if not info or not restarted:
                         pass                    # starting, or not unplugged yet
-                    elif self.link.status(finish, proto.CMD_FINISH) is not None:
-                        restarted = False       # the loader still has this session in RAM
+                    elif (still := self.link.session_open()):
+                        restarted = False       # the loader still has this transfer in RAM
                         self.ui.power_cycle("The gimbal kept its power. " + POWER_CYCLE)
-                    else:
+                    elif still is False:
                         self.state = "loader"
                         raise Stop("The new firmware did not start. The gimbal returned to its "
                                    "loader.", "Do not install this file again. Go back to stock: "
@@ -631,7 +743,7 @@ class Updater:
                 problem, pending = self.judge(firmware, info)
                 if problem:
                     raise Stop(problem)
-                last = "its self-test is not finished"
+                last = pending or NO_ANSWER
                 good = 0 if pending else good + 1
                 if good == 3:
                     return info
@@ -643,21 +755,23 @@ class Updater:
 
     @staticmethod
     def judge(firmware, info):
-        """Return (problem, still waiting)."""
+        """Return (problem, what it still waits for)."""
         if info.mode == "unknown":
-            return f"This is not the expected gimbal: {info.version}.", False
+            return f"This is not the expected gimbal: {info.version}.", None
         wanted = "stock" if firmware.stock else "replacement"
         if (info.mode, info.version) != (wanted, firmware.version):
-            return f"The gimbal runs {info.mode} {info.version}, not {firmware.name}.", False
+            return f"The gimbal runs {info.mode} {info.version}, not {firmware.name}.", None
         if firmware.stock:
-            return None, False
+            return None, None
         _, kind, motors, health, word, build, faults = info.build
         if (kind, motors, word, build) != (KINDS[firmware.kind], firmware.motors,
                                            version_word(firmware.version), firmware.build_id):
-            return "The gimbal runs a different build from the one in the package.", False
-        if health not in (HEALTH_PENDING, HEALTH_OK) or faults:
-            return f"The new firmware reports a fault (health {health}, 0x{faults:08x}).", False
-        return None, health == HEALTH_PENDING
+            return "The gimbal runs a different build from the one in the package.", None
+        if health not in (HEALTH_PENDING, HEALTH_OK, HEALTH_UNPROVEN) or faults:
+            return f"The new firmware reports a fault (health {health}, 0x{faults:08x}).", None
+        return None, {HEALTH_PENDING: "its self-test is not finished",
+                      HEALTH_UNPROVEN: "it did not record that USB can reach it, so it will return to "
+                                       "its loader after 8 starts"}.get(health)
 
 
 # --- console and log ---------------------------------------------------------------
@@ -698,8 +812,16 @@ class Console:
     def power_cycle(self, text):
         self.say("DO THIS NOW: " + text)
 
+    def confirm_motors(self, state):
+        self.say(f"WARNING: {state}. The update turns them off at once and the camera drops. The "
+                 "gimbal does not refuse. Disarm the vehicle, stop the motors and hold the camera.")
+        self.type_exactly("turn the motors off")
+
     def confirm(self, description):
         self.say("This will replace the firmware on the gimbal. Support the camera: it goes limp.")
+        self.type_exactly(description)
+
+    def type_exactly(self, description):
         self.say("To continue, type exactly: " + description)
         try:
             answer = self.read("> ").strip()
@@ -744,7 +866,9 @@ def command_write(args, ui, updater, firmware):
     info = updater.identify()
     ui.hide(info.unit_id)
     if info.mode == "unknown":
-        raise Stop(f"This is not an A8 mini in a known state: {info.version}.")
+        raise Stop(f"This is not an A8 mini in a known state: {info.version}.",
+                   POWER_CYCLE + " Then run the same command again. Close programs that use serial ports, "
+                   "such as ModemManager: their bytes can block the loader until its power is cut.")
     updater.unit_id = info.unit_id
     ui.say("Found: " + info.describe())
     if info.mode == "loader":
@@ -754,15 +878,32 @@ def command_write(args, ui, updater, firmware):
         if base not in firmware.bases:
             raise Stop(f"This package does not support starting from {info.mode} {info.version}.")
     ui.say(f"Plan: replace it with {firmware.name}, {len(firmware.image)} bytes.")
+    motors = updater.motors_on(info)
+    if not firmware.stock and not firmware.motors:
+        ui.say("The new firmware keeps the motors off. The gimbal will stay limp until you restore "
+               "stock.")
     if not args.write:
+        if motors is not False:
+            ui.say("WARNING: the motors may be on. Installing would turn them off at once.")
         ui.say("Dry run. Nothing was written. Add --write to do it.")
         return
+    if motors is not False:
+        ui.confirm_motors("the motors are on" if motors else "the gimbal does not say whether its "
+                          "motors are on")
     ui.confirm(info.describe())
+    info = updater.recheck(info)
+    if motors is False and updater.motors_on(info) is not False:
+        raise Stop("The motors were turned on while the question was open.")
     updater.write(firmware, info)
+    known = updater.unit_id
     found = updater.verify(firmware)
     ui.hide(found.unit_id)
     ui.say(f"SUCCESS. The gimbal runs {firmware.name}" +
-           ("." if firmware.stock else f", build {firmware.build_id.hex()}, and reports healthy."))
+           ("." if firmware.stock else f", build {firmware.build_id.hex()}, and reports healthy. "
+            "It has recorded that USB can reach it."))
+    if not known:
+        ui.say("The gimbal could not be identified while it was in its loader. This result is for the "
+               "one that is connected now. Check that it is the same one.")
 
 
 def parser():
@@ -816,6 +957,8 @@ def run(args, bus_factory, ui):
         problem, advice = str(error), getattr(error, "step", None)
     except KeyboardInterrupt:
         problem = "Stopped by you."
+    except PortUnavailable as error:
+        problem = str(error)
     except LinkLost:
         problem = "The USB connection was lost."
     except Exception as error:  # the owner must still learn the gimbal's state
@@ -824,7 +967,7 @@ def run(args, bus_factory, ui):
         if updater:
             try:
                 updater.close()
-            except Exception:  # closing a port that is already gone
+            except BaseException:  # a port that is already gone, or a second Ctrl-C
                 pass
     code, state, step = STATES[updater.state if updater else "unchanged"]
     ui.say("STOPPED: " + problem)
@@ -841,22 +984,37 @@ def main(argv=None):
         return SystemBus()
 
     def interrupted(_number, _frame):
+        for name in names:          # once is enough: the state must still be printed
+            signal.signal(name, signal.SIG_IGN)
         raise KeyboardInterrupt
-    for name in (signal.SIGTERM, signal.SIGHUP):
+    names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    for name in names:
         signal.signal(name, interrupted)
-    path = os.path.join(args.log_dir, time.strftime("a8_update-%Y%m%d-%H%M%S.log"))
+    stem = os.path.join(args.log_dir, "a8_update-" + time.strftime("%Y%m%d-%H%M%S"))
+    path, count = stem + ".log", 1
     try:
-        log = open(path, "x", encoding="utf-8")
+        while True:
+            try:
+                log = open(path, "x", encoding="utf-8")
+                break
+            except FileExistsError:
+                count += 1
+                path = f"{stem}-{count}.log"
+                if count > 1000:
+                    raise
     except OSError as error:
         print(f"STOPPED: cannot create the log file {path}: {error.strerror}\n"
               "STATE: No gimbal was contacted.\nNEXT: Use --log-dir with a folder you can write to.")
         return REFUSED
-    with log:
-        ui = Console(log, args.log_unit_id)
-        ui.say(f"Command: {args.command}", screen=False)
-        code = run(args, system_bus, ui)
-        ui.say(f"Exit status {code}", screen=False)
-    print(f"Log: {path}")
+    ui = Console(log, args.log_unit_id)
+    ui.say(f"Command: {args.command}", screen=False)
+    code = run(args, system_bus, ui)
+    ui.say(f"Exit status {code}", screen=False)
+    try:
+        log.close()
+        print(f"Log: {path}")
+    except OSError as error:
+        print(f"The log is incomplete: {error.strerror}")
     return code
 
 

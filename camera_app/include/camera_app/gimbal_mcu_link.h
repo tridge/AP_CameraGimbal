@@ -17,6 +17,8 @@ public:
     bool fresh(uint64_t now) const { return known_ && now - status_ms_ <= APCAM_GMCU_FRESH_MS; }
     uint32_t age(uint64_t now) const { return known_ ? (uint32_t)(now - status_ms_) : UINT32_MAX; }
     const apcam_gmcu_status &status() const { return status_; }
+    // All zero until the MCU has sent it. Meaningful while fresh().
+    const apcam_gmcu_health_report &health() const { return health_; }
 
     // A source outside Linux holds the MCU's motion lease, and would keep it.
     bool owned_elsewhere(uint64_t now) const
@@ -65,6 +67,10 @@ public:
             }
             return;
         }
+        if (command == APCAM_GMCU_HEALTH) {
+            if (apcam_gmcu_parse_health(payload, length, &health_)) health_unanswered_ = true;
+            return;
+        }
         if (command == APCAM_GMCU_DISARM) {
             if (disarm_.wanted && length == APCAM_GMCU_DISARM_REPLY_SIZE && !payload[8] &&
                 apcam_gmcu_get_u32(payload) == disarm_.number) disarm_.confirmed = true;
@@ -93,6 +99,13 @@ public:
         // Other firmware was installed: the pose arrives but STATUS no longer does.
         if (known_ && pose_fresh && now - status_ms_ > FORGET_MS) known_ = false;
         update_disarm(now, send, send_opaque, done, done_opaque);
+        if (health_unanswered_) {
+            // The MCU allows no motion before this.
+            health_unanswered_ = false;
+            uint8_t payload[APCAM_GMCU_HEALTH_ANSWER_SIZE];
+            apcam_gmcu_put_u32(payload, health_.boot_id);
+            (void)send(send_opaque, APCAM_GMCU_HEALTH, payload, sizeof(payload));
+        }
         for (;;) {
             if (finished_) {
                 const operation op = queue_[head_];
@@ -249,6 +262,8 @@ private:
     }
 
     apcam_gmcu_status status_ {};
+    apcam_gmcu_health_report health_{};
+    bool health_unanswered_ = false;
     disarm_request disarm_ {};
     uint32_t number_ = 0, write_number_ = 0;
     uint64_t status_ms_ = 0, next_ms_ = 0;

@@ -1,6 +1,7 @@
 """Real USB serial access for a8_update.py on Linux and macOS. Standard library only.
 
-NEVER TRIED ON HARDWARE. Tests must not import this module; test_a8_update.py enforces that.
+NEVER TRIED ON HARDWARE. Only boards/siyi_a8/tests/serial_pty.py may import this module in a test,
+and it opens nothing but pseudo-terminals. test_a8_update.py enforces that.
 """
 
 import errno
@@ -8,9 +9,11 @@ import fcntl
 import glob
 import os
 import plistlib
+import re
 import select
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
@@ -47,6 +50,8 @@ def _mac_ports():
                                device["idProduct"], product)
         for child in node.get("IORegistryEntryChildren", ()):
             walk(child, device)
+    # ioreg copies control characters from device names, which are not valid XML.
+    output = re.sub(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", b"?", output)
     for root in plistlib.loads(output) if output.strip() else ():
         walk(root, None)
     return found.values()
@@ -107,13 +112,41 @@ class SerialHandle:
     def close(self):
         if self.fd >= 0:
             fd, self.fd = self.fd, -1
+            try:        # or the next open fails while another program also holds the port
+                fcntl.ioctl(fd, termios.TIOCNXCL)
+            except OSError:
+                pass
             try:
                 os.close(fd)
             except OSError:
                 pass
 
 
+LOCK = os.path.join(tempfile.gettempdir(), "a8-gimbal-usb.lock")
+
+
+def take_lock():
+    """One run at a time on this computer. The system releases it when the program ends."""
+    for flags in (os.O_RDONLY | os.O_CREAT, os.O_RDONLY):    # the file may belong to another user
+        try:
+            fd = os.open(LOCK, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+            break
+        except OSError as error:
+            problem = error
+    else:
+        raise PortUnavailable(f"Cannot open the lock file {LOCK}: {problem.strerror}.")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise PortUnavailable("Another run of this tool is active. Wait until it ends.") from None
+    return fd
+
+
 class SystemBus:
+    def __init__(self):
+        self.lock = take_lock()
+
     def list(self):
         return list(_mac_ports() if sys.platform == "darwin" else _linux_ports())
 

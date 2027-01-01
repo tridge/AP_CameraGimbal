@@ -69,6 +69,7 @@ private:
 
     bool rate_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us);
     bool preset_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us);
+    bool motion_allowed() const { return config_.accept_motion && (!config_.camera_must_answer || camera_answered_); }
     void submit(const Motion_Command &command);
     void alive(Link_Source source, uint64_t now_us);
     bool control_free(uint64_t now_us) const;
@@ -85,6 +86,7 @@ private:
     static bool repeated(Recent &recent, uint32_t key, uint64_t now_us);
 
     void send_status(uint64_t now_us);
+    void send_health(uint64_t now_us);
     void read_setting(const uint8_t *payload, size_t size, uint64_t now_us);
     void write_setting(const uint8_t *payload, size_t size, uint64_t now_us);
     bool find_setting(const uint8_t name[APCAM_GMCU_NAME], apcam_gmcu_param &param) const;
@@ -117,6 +119,7 @@ private:
     Link_Counters counters_{};
     uint8_t write_reply_[APCAM_GMCU_WRITE_REPLY_SIZE]{};
     bool has_write_reply_{};
+    bool camera_answered_{};
     bool disarm_wanted_{};
     bool disarm_unanswered_{};
     uint32_t disarm_request_{};

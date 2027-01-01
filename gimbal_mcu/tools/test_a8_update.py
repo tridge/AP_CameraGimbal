@@ -40,6 +40,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 
 import a8_loader_protocol as proto  # noqa: E402
+import a8_status  # noqa: E402
 import a8_update as up  # noqa: E402
 from a8_original import APP, FLASH, READY, READY_WORD, Loader, load_image, patch  # noqa: E402
 from a8_sim_unit import (  # noqa: E402
@@ -123,6 +124,8 @@ class Case(unittest.TestCase):
 
 
 def frame_command(data):
+    if data.startswith(proto.finish_frame(0, 0)):
+        return "question"       # Link.session_open() asks with an empty finish, which changes nothing
     return data[10] if len(data) > 11 and data[0] == 0xAA and data[2] == 2 else None
 
 
@@ -164,7 +167,7 @@ class ReadOnly(Case):
         self.assertIn(expect, self.owner.text)
         self.assertEqual(unit.flash(), self.before)
         self.assertEqual((unit.boots, unit.cpu.resets), (1, 0))
-        self.assertLessEqual(set(self.sent), {None, up.CMD_VERSION, up.CMD_BUILD})
+        self.assertLessEqual(set(self.sent), {None, up.CMD_VERSION, up.CMD_BUILD, a8_status.COMMAND})
         if isinstance(unit.cpu, Loader):
             self.assertEqual((unit.cpu.erased, unit.cpu.programmed), ([], set()))
 
@@ -388,7 +391,8 @@ class PowerCut(Case):
         self.bus.on_write = on_write
         self.assertEqual(self.install(), up.IN_LOADER)
         self.assert_told(up.IN_LOADER, "three times")
-        self.assertEqual(sum(c == proto.CMD_BEGIN for c in self.sent), 4)
+        # One request, three transfers, and a mark before each of the two restarts between them
+        self.assertEqual(sum(c == proto.CMD_BEGIN for c in self.sent), 6)
         self.assert_safe()
 
     def test_silent_loader_ends(self):
@@ -591,12 +595,37 @@ class Consent(Case):
             self.assert_told(up.REFUSED, "No gimbal was contacted")
             self.assertEqual(self.bus.opened, 0)
 
-    def test_replacement_that_is_armed_refuses(self):
+    def armed_replacement(self, **state):
+        self.unit()                             # stock tells the model which ID the unit has
+        known = self.unit_.hardware_id
         self.unit(patch(patch(load_image(), APP, self.image), READY, READY_WORD.to_bytes(4, "little")))
-        self.unit_.armed = True
-        self.assertEqual(self.run_tool("restore", self.v0412, "--write"), up.REFUSED)
-        self.assert_told(up.REFUSED, "Disarm")
-        self.assertEqual(self.unit_.flash(), self.before)
+        self.unit_.hardware_id = known
+        for name, value in state.items():
+            setattr(self.unit_, name, value)
+
+    def test_running_motors_need_their_own_consent(self):
+        """The firmware turns its motors off and restarts. So the tool must ask before it sends."""
+        for state, words in (({"armed": True}, "the motors are on"),
+                             ({"mute_status": True}, "does not say whether")):
+            self.armed_replacement(**state)
+            owner = Owner(self.bus)
+            owner.answer = "A8 mini, replacement 1.0.0"
+            self.assertEqual(self.run_tool("restore", self.v0412, "--write", owner=owner), up.REFUSED)
+            self.assert_told(up.REFUSED, words, "turns them off at once", "did not match")
+            self.assertEqual((self.unit_.flash(), self.unit_.boots), (self.before, 1))
+            self.assertEqual(self.run_tool("restore", self.v0412, "--write"), up.OK, self.owner.text)
+            self.assertIn("turn the motors off", self.owner.text)
+
+    def test_dry_run_warns_of_running_motors(self):
+        self.armed_replacement(armed=True)
+        self.assertEqual(self.run_tool("restore", self.v0412), up.OK)
+        self.assertIn("motors may be on", self.owner.text)
+        self.assertEqual((self.unit_.flash(), self.unit_.boots), (self.before, 1))
+
+    def test_motors_that_are_off_need_no_extra_question(self):
+        self.armed_replacement()
+        self.assertEqual(self.run_tool("restore", self.v0412, "--write"), up.OK)
+        self.assertNotIn("turn the motors off", self.owner.text)
 
 
 class Confirmation(Case):
@@ -618,10 +647,13 @@ class Confirmation(Case):
 
     def test_reported_fault(self):
         self.refused_after_install(up.NOT_CONFIRMED, "reports a fault", faults=4)
-        self.refused_after_install(up.NOT_CONFIRMED, "reports a fault", health=2)
+        self.refused_after_install(up.NOT_CONFIRMED, "reports a fault", health=3)
 
     def test_self_test_never_ends(self):
         self.refused_after_install(up.NOT_CONFIRMED, "self-test is not finished", health=0)
+
+    def test_usb_proof_is_never_recorded(self):
+        self.refused_after_install(up.NOT_CONFIRMED, "did not record that USB can reach it", health=2)
 
     def test_old_version_still_running(self):
         self.unit()
@@ -796,7 +828,7 @@ class Packages(Case):
     def test_session_never_sends_past_the_image(self):
         self.unit(loader_flash())
         link = up.Link(self.bus, self.bus.open(self.bus.list()[0]))
-        session = up.Session(self.image, link, lambda *_: None)
+        session = up.Session(self.image, link, lambda *_: None, link)
         session.run()
         count = self.sent.count(proto.CMD_DATA)
         with self.assertRaises(proto.TransferError):
@@ -871,7 +903,7 @@ class NoRealTransport(Case):
                     [node.module or ""] if isinstance(node, ast.ImportFrom) else []
                 if "a8_usb_serial" in names:
                     users.setdefault(path.name, []).append(node.col_offset)
-        self.assertEqual(users, {"a8_update.py": [8]})
+        self.assertEqual(users, {"a8_update.py": [8], "a8_status.py": [4], "serial_pty.py": [0]})
         source = (TOOLS / "a8_update.py").read_text()
         for word in ("termios", "fcntl", "/dev/"):
             self.assertNotIn(f"import {word}", source)
@@ -888,7 +920,7 @@ class NoRealTransport(Case):
         folder = self.dir / "copy"
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
-        for name in ("a8_update.py", "a8_loader_protocol.py"):
+        for name in ("a8_update.py", "a8_loader_protocol.py", "a8_status.py"):
             shutil.copy(TOOLS / name, folder)
         (folder / "a8_usb_serial.py").write_text(fake)
         return subprocess.run([sys.executable, "-B", str(folder / "a8_update.py"), *argv,
@@ -926,7 +958,7 @@ class NoRealTransport(Case):
         self.assertIn("STATE: ", result.stdout)
 
     def test_serial_module_is_valid_python(self):
-        """It is never run here. This only parses it."""
+        """It is never run here. serial_pty.py runs it on pseudo-terminals, in its own process."""
         ast.parse((TOOLS / "a8_usb_serial.py").read_text())
 
 

@@ -13,8 +13,47 @@ unsigned checks;
 }  // namespace Protocol_Test
 using namespace Protocol_Test;
 
+// Joined to a camera that may be too old, the link passes no motion on before the camera has
+// answered 6B/64 with this start's boot_id.
+static void old_camera()
+{
+    Config config;
+    config.system_id = 1;
+    config.boot_id = 0x01020304;
+    config.camera_must_answer = true;
+    Link link(config);
+    uint64_t now_us = 1000000;
+    const auto asks = [&]() {
+        now_us += 1000000;
+        link.update(now_us, Status{});
+        for (uint8_t byte : Vectors::rate_1_2_private) link.receive_camera(byte, now_us);
+        for (uint8_t byte : Vectors::sa_vehicle) link.receive_external(byte, now_us);
+        Motion_Command request;
+        bool any = false;
+        while (link.take_command(now_us, request)) any = true;
+        return any;
+    };
+    const auto answer = [&](uint8_t flags, uint32_t boot_id, size_t size) {
+        uint8_t payload[APCAM_GMCU_HEALTH_ANSWER_SIZE], frame[32];
+        apcam_gmcu_put_u32(payload, boot_id);
+        const size_t total = build_a8(frame, sizeof(frame), flags, 7, APCAM_GMCU_HEALTH, payload, size);
+        frame[7] = 0x2C;  // from the camera
+        frame[8] = 0x2E;
+        put_u16(frame + total - 2, crc16_xmodem(frame, total - 2));
+        for (size_t i = 0; i < total; i++) link.receive_camera(frame[i], now_us);
+    };
+    CHECK(!asks());
+    answer(9, config.boot_id ^ 1, 4);
+    answer(8, config.boot_id, 4);
+    answer(9, config.boot_id, 3);
+    CHECK(!asks() && link.counters().refused > 0);
+    answer(9, config.boot_id, 4);
+    CHECK(asks());
+}
+
 int main()
 {
+    old_camera();
     Gimbal::Controller controller{};
     CHECK(controller.init(Gimbal::sim_a8_profile, Gimbal::sim_a8_gains) == Gimbal::Config_Error::NONE);
     Gimbal::Sample sample{};

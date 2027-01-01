@@ -246,7 +246,9 @@ void Link::camera_frame(const Frame &frame)
         count(counters_.malformed);
         return;
     }
-    alive(Link_Source::CAMERA, now_us);
+    if (command != APCAM_GMCU_HEALTH) {  // sent by itself, so it must not keep a lease alive
+        alive(Link_Source::CAMERA, now_us);
+    }
 
     // A second delivery of the same motion frame must not restart it. Stops always pass.
     const uint32_t key = (static_cast<uint32_t>(get_u16(frame.data + 5)) << 16) |
@@ -318,6 +320,13 @@ void Link::camera_frame(const Frame &frame)
             disarm_request(payload, size, now_us);
         }
         return;
+    case APCAM_GMCU_HEALTH:
+        if (flags != FLAG_REQUEST || size != APCAM_GMCU_HEALTH_ANSWER_SIZE) {
+            count(counters_.malformed);
+        } else if (get_u32(payload) == config_.boot_id) {
+            camera_answered_ = true;
+        }
+        return;
     case A8_STARTUP_14:  // meaning unknown, and the camera does not wait for a reply
     default:
         count(counters_.unsupported);
@@ -347,9 +356,18 @@ void Link::send_status(uint64_t now_us)
     for (size_t i = 0; i < APCAM_GMCU_VERSION && config_.build_id[i]; i++) {
         out[20 + i] = static_cast<uint8_t>(config_.build_id[i]);
     }
-    memcpy(out + APCAM_GMCU_STATUS_SHORT, status_.link_health, APCAM_GMCU_LINKS);
-    out[APCAM_GMCU_STATUS_SHORT + APCAM_GMCU_LINKS] = status_.uncalibrated_axes;
     send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_STATUS, out, sizeof(out), now_us);
+    send_health(now_us);
+}
+
+void Link::send_health(uint64_t now_us)
+{
+    uint8_t out[APCAM_GMCU_HEALTH_SIZE]{};
+    out[0] = APCAM_GMCU_LAYOUT;
+    memcpy(out + 1, status_.link_health, APCAM_GMCU_LINKS);
+    out[1 + APCAM_GMCU_LINKS] = status_.uncalibrated_axes;
+    put_u32(out + 2 + APCAM_GMCU_LINKS, config_.boot_id);
+    send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_HEALTH, out, sizeof(out), now_us);
 }
 
 // Compares all 16 bytes, so an unpadded name matches nothing.
@@ -517,7 +535,7 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
     const uint8_t opcode = data[7];
     const uint8_t *payload = data + SIYI_HEADER_SIZE;
     const size_t length = size - SIYI_OVERHEAD;
-    const uint8_t received = 1;
+    const uint8_t received = motion_allowed() ? 1 : 0;
 
     switch (opcode) {
     case SDK_RATE:
@@ -984,6 +1002,10 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
 //   at startup, after each web pulse and when tracking ends. Linux stops everyone with 6B/63.
 void Link::submit(const Motion_Command &request)
 {
+    if (!motion_allowed()) {
+        count(counters_.refused);
+        return;
+    }
     Motion_Command command = request;
     if (command.source == Link_Source::VEHICLE) {
         command.takeover = true;
@@ -1005,7 +1027,7 @@ void Link::submit(const Motion_Command &request)
 void Link::alive(Link_Source source, uint64_t now_us)
 {
     const uint8_t slot = index(source);
-    if (has_pending_[slot] || since(now_us, alive_us_[slot]) < ALIVE_INTERVAL_US) {
+    if (!motion_allowed() || has_pending_[slot] || since(now_us, alive_us_[slot]) < ALIVE_INTERVAL_US) {
         return;
     }
     alive_us_[slot] = now_us;

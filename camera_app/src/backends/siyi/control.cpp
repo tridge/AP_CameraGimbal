@@ -725,6 +725,7 @@ static void handle_frame(struct ca_backend *backend, const uint8_t *frame,
     case APCAM_GMCU_PARAM_READ:
     case APCAM_GMCU_PARAM_WRITE:
     case APCAM_GMCU_DISARM:
+    case APCAM_GMCU_HEALTH:
         if (frame[8] == A8_LINK_CAMERA)
             backend->gimbal_mcu.receive(sub, payload, payload_length, monotonic_ms());
         break;

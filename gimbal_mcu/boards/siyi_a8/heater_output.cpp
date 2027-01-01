@@ -9,7 +9,7 @@ namespace Siyi_A8 {
 namespace {
 constexpr uint32_t PIN = 6;
 volatile bool killed;
-volatile bool connected;
+[[maybe_unused]] volatile bool connected;
 }
 
 void heater_output_init()
@@ -42,18 +42,24 @@ void heater_output_set(uint32_t on_counts)
     if (killed) {
         return;
     }
+#if SIYI_A8_TIM4
     reg32(TIM4 + TIM_CC1) = on_counts < HEATER_OFF ? HEATER_OFF - on_counts : 0;
     if (!connected) {
         connected = true;
         pin_mode(GPIOB, PIN, PIN_ALTERNATE);
     }
+#else
+    (void)on_counts;
+#endif
 }
 
 void heater_output_kill()
 {
     killed = true;
     reg32(RCC_APB2_EN) = reg32(RCC_APB2_EN) | APB2_AFIO | APB2_GPIO_ABCD;
+#if SIYI_A8_TIM4
     reg32(TIM4 + TIM_CC1) = HEATER_OFF;
+#endif
     reg32(GPIOB + GPIO_SET) = 1U << (PIN + 16);
     pin_mode(GPIOB, PIN, PIN_OUTPUT);
 }

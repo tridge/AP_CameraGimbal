@@ -712,13 +712,21 @@ int main(int argc, char **argv)
         C(write_after_corruption), C(write_after_failure), C(stop_from_other_source),
         C(takeover_rules), C(camera_stop_in_flight), C(disarm_everyone), C(adoption_rules),
     };
-    unsigned bad = 0;
+    unsigned bad = 0, ran = 0;
     for (const auto &item : cases) {
-        if (argc > 1 && strcmp(argv[1], item.name)) continue;
+        if (argc > 1 && strcmp(argv[1], item.name)) {
+            continue;
+        }
+        ran++;
         failures = 0;
         item.run();
         printf("%s %s\n", failures ? "FAIL" : "PASS", item.name);
         bad += failures != 0;
+    }
+    printf("Ran %u of %zu cases\n", ran, sizeof(cases) / sizeof(cases[0]));
+    if (ran == 0) {
+        printf("BLOCKED: no case is called %s\n", argv[1]);
+        return 2;
     }
     return bad ? 1 : 0;
 }

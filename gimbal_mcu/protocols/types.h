@@ -57,7 +57,7 @@ struct Status {
     uint8_t motion_mode;             // 0 lock, 1 follow, 2 FPV
     uint32_t mavlink_failure_flags;  // GIMBAL_DEVICE_ERROR_FLAGS
     uint32_t fault_bits;             // the controller's own codes, sent as HEARTBEAT.custom_mode
-    // The rest is for 6B/60, with the values defined in apcam/gimbal_mcu_link.h.
+    // The rest is for 6B/60 and 6B/64, with the values defined in apcam/gimbal_mcu_link.h.
     uint8_t state;
     uint8_t mode;
     uint8_t owner;
@@ -107,6 +107,8 @@ struct Config {
     uint32_t firmware_version = 0;       // gimbal part of the SDK version reply, 0 if unknown
     uint32_t hardware_version = 0;
     uint64_t uid = 0;
+    bool camera_must_answer = false;     // no motion before the camera has answered 6B/64
+    bool accept_motion = true;           // false drops motion requests and denies them where a reply exists
     uint32_t boot_id = 0;                // must differ after every reset
     const char *build_id = "";           // up to 24 characters, sent in 6B/60
     const char *vendor_name = "SIYI";
@@ -126,6 +128,7 @@ struct Link_Counters {
     uint32_t forwarded;
     uint32_t returned;     // camera packets sent to the external link
     uint32_t commands;
+    uint32_t refused;      // motion requests that Link::motion_allowed() turned down
     uint32_t superseded;   // replaced by a newer command before being taken
     uint32_t expired;
 };

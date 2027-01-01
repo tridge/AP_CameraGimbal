@@ -81,6 +81,29 @@ bool has_waiting;
 uint64_t attitude_us, updated_us, missed_us;
 uint32_t last_missed;
 
+// Version, kind and the start of the build ID, as the camera's web page shows it
+void make_build_text()
+{
+    const char *const KIND = SIYI_A8_MOTOR_UNLOCK ? "-bench-" : "-diag-";
+    constexpr char HEX[] = "0123456789abcdef";
+    size_t n = 0;
+    for (int shift = 16; shift >= 0; shift -= 8) {
+        uint32_t part = FIRMWARE_VERSION >> shift & 0xFF;
+        static_assert((FIRMWARE_VERSION & 0xFF) < 10 && (FIRMWARE_VERSION >> 8 & 0xFF) < 10 &&
+                          (FIRMWARE_VERSION >> 16 & 0xFF) < 10, "one digit each");
+        build_text[n++] = static_cast<char>('0' + part);
+        build_text[n++] = '.';
+    }
+    n--;
+    for (size_t i = 0; KIND[i] != 0; i++) {
+        build_text[n++] = KIND[i];
+    }
+    for (size_t i = 0; i < 6; i++) {
+        build_text[n++] = HEX[_build_id[i] >> 4];
+        build_text[n++] = HEX[_build_id[i] & 15];
+    }
+}
+
 // Different after every reset. The low 9 bits are the boot guard's place in its page, which
 // moves with each start. The rest mixes RAM that is random after power loss and carries the
 // last seed after any other reset.
@@ -118,8 +141,8 @@ Status status_now(uint64_t now_us)
     status.link_health[APCAM_GMCU_LINK_CAMERA] = link_health(board.camera_link);
     status.link_health[APCAM_GMCU_LINK_ADC] = link_health(board.adc);
     status.link_health[APCAM_GMCU_LINK_USB] = link_health(board.usb);
-    if (!clock_state.crystal_ok) {
-        status.health = APCAM_GMCU_HEALTH_FAILED;  // control does not run
+    if (!clock_state.crystal_ok || unit_faults() != 0) {
+        status.health = APCAM_GMCU_HEALTH_FAILED;
     } else if (status.health == APCAM_GMCU_HEALTH_OK && (late || board.overall == Status_Health::DEGRADED)) {
         status.health = APCAM_GMCU_HEALTH_DEGRADED;
     }
@@ -156,13 +179,13 @@ void integration_init(const Calibration &calibration)
     const Gimbal::Profile profile = settings.begin();
     control_init(calibration, profile);
 
-    for (uint32_t i = 0; i < APCAM_GMCU_VERSION; i++) {
-        const uint8_t digit = _build_id[i / 2] >> ((i & 1) == 0 ? 4 : 0) & 15;
-        build_text[i] = static_cast<char>(digit < 10 ? '0' + digit : 'a' + digit - 10);
-    }
+    make_build_text();
     Config config{};
     config.stabilised = true;
+    config.accept_motion = SIYI_A8_MOTOR_UNLOCK != 0;  // nothing can follow it otherwise
+    config.camera_must_answer = true;  // a camera too old to show or stop motion never sees any
     config.boot_id = boot_id();
+    config.firmware_version = FIRMWARE_VERSION;
     config.build_id = build_text;
     config.uid = static_cast<uint64_t>(reg32(0x1FFFF7F4)) << 32 | reg32(0x1FFFF7F0);  // as usb_requests.cpp
     for (uint8_t i = 0; i < AXES; i++) {
@@ -205,6 +228,11 @@ void integration_poll(uint64_t now_us)
 #endif
 }
 
+uint32_t link_frames(Port port)
+{
+    return (port == PORT_CAMERA ? link.camera_rx() : link.external_rx()).frames;
+}
+
 Loader_Refusal request_loader(Request_Link link)
 {
     if (link != Request_Link::USB) {
@@ -220,6 +248,7 @@ Loader_Refusal request_loader(Request_Link link)
 
 namespace {
 uint64_t usb_reported_us;
+bool host_served;
 }
 
 void usb_entry_report(uint64_t now_us)
@@ -232,12 +261,23 @@ bool usb_entry_alive()
     return usb_reported_us != 0 && time_us() - usb_reported_us < 100000;
 }
 
+void usb_host_report()
+{
+    host_served = true;
+}
+
+bool usb_host_served()
+{
+    return host_served;
+}
+
 #if SIYI_A8_TEST_UPDATE_ENTRY
 
 extern "C" {
 volatile uint32_t test_update_request;  // 1 + Request_Link
 volatile uint32_t test_update_answer;   // 1 + Loader_Refusal
 volatile uint32_t test_usb_fault;       // not zero: the device is not initialized or not serviced
+volatile uint32_t test_usb_no_host;     // not zero: no host ever gets a reply
 
 void usb_loader_entry(uint64_t now_us)
 {
@@ -245,6 +285,9 @@ void usb_loader_entry(uint64_t now_us)
         return;
     }
     usb_entry_report(now_us);
+    if (test_usb_no_host == 0) {
+        usb_host_report();
+    }
     const uint32_t request = test_update_request;
     if (request != 0) {
         test_update_request = 0;

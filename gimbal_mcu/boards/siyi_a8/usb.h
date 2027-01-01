@@ -15,7 +15,7 @@ namespace Siyi_A8 {
 // usb_loader_entry() in board.h starts the driver on its first call. Later calls prove the
 // interrupt path by pending it, check the registers and start the driver again if either
 // fails. Without the crystal it does nothing, because the internal oscillator cannot clock
-// USB, and the unit never counts as healthy.
+// USB, and the unit never counts as healthy. Nor does it until a host took one reply.
 
 // True while the interrupt is seen to run, the registers are intact and the request code
 // recognizes a built-in update request. Needs no host and no cable.

@@ -2,7 +2,7 @@
 ENTRY(reset_handler)
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x08003800, LENGTH = 482K   /* settings at 0x0807C000, guard's marks at 0x0807D000 */
+    FLASH (rx)  : ORIGIN = 0x08003800, LENGTH = 488K   /* the loader's window. IMAGE_END below is the real limit */
     RAM (rwx)   : ORIGIN = 0x20000000, LENGTH = 0x10400
     /* Inside the RAM that stock uses (to 0x200107C7) and above the loader's RAM. */
     RETAINED (rw) : ORIGIN = 0x20010400, LENGTH = 0x100
@@ -32,6 +32,8 @@ SECTIONS
     _image_end = LOADADDR(.data) + SIZEOF(.data);
     /DISCARD/ : { *(.comment) *(.ARM.attributes) }
 }
+/* build.mk defines IMAGE_END from tools/a8_loader_protocol.py. Settings and start marks follow it. */
+ASSERT(_image_end <= IMAGE_END, "the image reaches its saved settings")
 ASSERT(SIZEOF(.vectors) == 0x200, "vector table must fill 0x200 bytes")
 ASSERT(SIZEOF(.marker) == 4, "marker missing")
 ASSERT(SIZEOF(.init_array) == 0, "static constructors are not run")
