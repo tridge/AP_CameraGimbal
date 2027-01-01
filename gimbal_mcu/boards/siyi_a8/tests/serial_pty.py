@@ -86,6 +86,12 @@ def transport():
     if os.geteuid():
         text = raises(up.PortUnavailable, lambda: serial.SerialHandle(far.path))
         need("Another program" in text, text)
+    near.close()
+    near.close()
+    far = Terminal()                # someone else holds this one open all the time
+    first = serial.SerialHandle(far.path)
+    first.close()
+    near = far.open()
     far.hang_up()
     raises(up.LinkLost, lambda: near.read(0.2))
     raises(up.LinkLost, lambda: near.write(b"x"))

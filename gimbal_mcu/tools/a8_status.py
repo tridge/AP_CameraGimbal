@@ -205,7 +205,7 @@ def run(args, bus, ui):
             ui.say("PROBLEM: " + text)
         return up.NOT_CONFIRMED if found else up.OK
     except (up.Stop, up.LinkLost) as error:
-        ui.say(f"STOPPED: {error or 'the USB connection was lost'}. Nothing was changed.")
+        ui.say(f"STOPPED: {str(error).rstrip('.') or 'the USB connection was lost'}. Nothing was changed.")
         return up.REFUSED
     except OSError as error:
         ui.say(f"STOPPED: cannot write {args.out}: {error.strerror}. Nothing was changed.")

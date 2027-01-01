@@ -474,7 +474,8 @@ MUTANTS = {
     "timer-store": ("no-motor-code", "locked", "boards/siyi_a8/board.h", "#define SIYI_A8_TIM4 (SIYI_A8_HEATER || SIYI_A8_MOTOR_UNLOCK)",
                     "#define SIYI_A8_TIM4 1"),
     "motion-accepted": ("links-refuse", "locked", I, "config.accept_motion = false;", "config.accept_motion = true;"),
-    "health-constant": ("camera-link", "locked", I, "status.health = reported_health();", "status.health = 1;"),
+    "health-constant": ("camera-link", "locked", I, "unit_faults() != 0 ? Status_Health::FAILED : board_health_latest().overall",
+                        "Status_Health::OK"),
 }
 
 

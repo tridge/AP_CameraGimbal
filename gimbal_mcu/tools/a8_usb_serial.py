@@ -108,6 +108,10 @@ class SerialHandle:
     def close(self):
         if self.fd >= 0:
             fd, self.fd = self.fd, -1
+            try:        # or the next open fails while another program also holds the port
+                fcntl.ioctl(fd, termios.TIOCNXCL)
+            except OSError:
+                pass
             try:
                 os.close(fd)
             except OSError:
