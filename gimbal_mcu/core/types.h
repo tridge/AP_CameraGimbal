@@ -156,4 +156,11 @@ struct Counters {
     uint32_t saturated_ticks;
 };
 
+constexpr void count_up(uint32_t &counter)
+{
+    if (counter != UINT32_MAX) {
+        counter++;
+    }
+}
+
 }  // namespace Gimbal

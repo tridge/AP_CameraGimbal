@@ -9,13 +9,6 @@ namespace {
 // Keeps wrap_angle() exact enough and inside int32 range.
 constexpr float TARGET_LIMIT = 1000.0f;
 
-void count(uint32_t &counter)
-{
-    if (counter != UINT32_MAX) {
-        counter++;
-    }
-}
-
 bool motion_source(Source source)
 {
     return source > Source::NONE && source <= Source::DIAGNOSTIC;
@@ -121,7 +114,6 @@ void Controller::stop(State next, Stop_Reason reason)
     }
     lease_source_ = Source::NONE;
     arm_source_ = Source::NONE;
-    motion_expiry_us_ = 0;
     stop_reason_ = reason;
     state_ = next;
 }
@@ -148,7 +140,7 @@ uint32_t Controller::check_time(uint64_t now_us)
         return fault_bit(Fault::TIME_EARLY);
     }
     if (elapsed_us > profile_.period_max_us) {
-        count(counters_.missed_deadlines);
+        count_up(counters_.missed_deadlines);
         return fault_bit(Fault::DEADLINE_MISSED);
     }
     return 0;
@@ -357,7 +349,7 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
     output.enabled_axes = present_axes_;
     output.saturated_axes = saturated_axes;
     if (saturated_axes) {
-        count(counters_.saturated_ticks);
+        count_up(counters_.saturated_ticks);
     }
     return true;
 }
@@ -395,7 +387,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     const Sample sample = input;
     const Command command = request ? *request : Command{};
 
-    count(counters_.ticks);
+    count_up(counters_.ticks);
     const uint64_t previous_us = last_us_;
     const uint32_t time_faults = state_ == State::BOOT || !configured_ ? 0U : check_time(now_us);
     last_us_ = now_us;
@@ -439,7 +431,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
         if (output.command_result == Command_Result::ACCEPTED) {
             accept(command);
         } else {
-            count(counters_.rejected_commands);
+            count_up(counters_.rejected_commands);
         }
     }
 

@@ -14,6 +14,7 @@ make -f tools/dev.mk gimbal-mcu-test              # six baseline tests
 make -f tools/dev.mk gimbal-mcu-core-test         # controller rules, mutants, Cortex-M4F compile
 make -f tools/dev.mk gimbal-mcu-profiles-test     # profiles, linker maps, resource limits
 make -f tools/dev.mk gimbal-mcu-closed-loop-test  # A8 frames through controller and mechanics
+make -f tools/dev.mk gimbal-mcu-review-test       # past defects, model comparison, fuzzing
 ```
 
 The last three write `build/gimbal_mcu/<run_id>/<task>/report.json` with a log, maps and

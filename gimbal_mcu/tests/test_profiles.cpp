@@ -95,6 +95,11 @@ void test_rejection()
              } }},
         {"gains from the other effort drive", Config_Error::GAIN_IDENTITY, [](Record &r) {
              r.gains.algorithm = DRIVE == Drive_Kind::TORQUE ? Algorithm_Id::PID_VOLTAGE : Algorithm_Id::PID_MIN; }},
+        {"overspeed below the commanded speed", Config_Error::AXIS_LIMITS, [](Record &r) {
+             r.profile.axis[YAW].overspeed_rads = 0.5f * r.profile.axis[YAW].rate_max_rads; }},
+        {"continuous axis", EFFORT_BUILD ? Config_Error::NONE : Config_Error::TRAVEL, [](Record &r) {
+             r.profile.axis[YAW].continuous = true;
+             r.profile.axis[YAW].min_rad = r.profile.axis[YAW].max_rad = r.profile.axis[YAW].centre_rad = 0.0f; }},
         {"no protection", EFFORT_BUILD ? Config_Error::PROTECTION : Config_Error::NONE,
          [](Record &r) { r.profile.axis[YAW].protection = Axis_Protection{}; }},
         {"no opposed-motion travel", EFFORT_BUILD ? Config_Error::PROTECTION : Config_Error::NONE,
@@ -198,6 +203,64 @@ void test_outputs()
     }
 }
 
+float effort(const Axis_Output &demand) { return demand.torque_nm + demand.voltage_v; }
+
+// The control law itself, which torque and voltage drives share.
+void test_control_law()
+{
+    const float limit = demand_limit(board.axis[YAW]);
+    if (!EFFORT_BUILD) {
+        Selected_Algorithm servo;
+        servo.configure(board.axis[YAW], board_gains.axis[YAW]);
+        Axis_Output demand{};
+        bool saturated = false;
+        no("servo refuses a target beyond its range",
+           servo.step(board.axis[YAW].max_rad + 0.01f, 0.0f, 0.0f, 0.001f, limit, demand, saturated));
+        no("and NaN", servo.step(NAN, 0.0f, 0.0f, 0.001f, limit, demand, saturated));
+        return;
+    }
+    // Errors of 10 mrad stay below every protection threshold for these 20 ticks.
+    for (const float sign : {1.0f, -1.0f}) {
+        Gain_Set gains = board_gains;
+        gains.axis[YAW] = {100.0f * limit, 0.0f, 0.0f};  // full demand at 10 mrad
+        Rig full(board, gains);
+        full.activate();
+        full.sample.angle_rad[YAW] = sign * -0.011f;
+        for (int i = 0; i < 400 && full.output.unproven_axes; i++) {
+            full.sample.angle_rad[YAW] = 0.0f;
+            full.tick();
+        }
+        full.sample.angle_rad[YAW] = sign * -0.011f;
+        full.tick();
+        near("full demand", effort(full.output.axis[YAW]), sign * limit, 0);
+        equal<int>("saturation reported", full.output.saturated_axes, axis_bit(YAW));
+
+        gains.axis[YAW] = {0.0f, limit, 0.0f};
+        Rig integral(board, gains);
+        integral.activate();
+        integral.sample.angle_rad[YAW] = sign * -0.01f;
+        for (int i = 0; i < 10; i++) {
+            integral.tick();
+        }
+        // 10 mrad for 10 ms at one full demand per rad s is 1e-4 of full demand.
+        near("integral demand", effort(integral.output.axis[YAW]) / limit, sign * 1e-4f, 1e-8);
+        integral.controller.disarm();
+        integral.tick();
+        integral.controller.arm(Source::CAMERA);
+        integral.tick();
+        near("cleared by a new arm", effort(integral.output.axis[YAW]), 0, 0);
+    }
+    Gain_Set gains = board_gains;
+    gains.axis[YAW] = {0.0f, 0.0f, 3.0e38f};
+    Rig broken(board, gains);
+    broken.activate();
+    broken.sample.angle_rad[YAW] = -0.002f;
+    broken.sample.rate_rads[YAW] = -2.0f;
+    broken.tick();
+    yes("an overflow inhibits every axis", inhibited(broken.output));
+    equal("and latches", broken.output.fault_bits, fault_bit(Fault::CONTROL));
+}
+
 // Every build must make the same decisions for this trace. The runner compares them.
 void test_decision_trace()
 {
@@ -248,6 +311,7 @@ const Case CASES[] = {
     {"PROFILE-DESCRIPTOR", "descriptor", test_descriptor},
     {"PROFILE-REJECT", "rejection", test_rejection},
     {"PROFILE-OUTPUT", "outputs", test_outputs},
+    {"PROFILE-OUTPUT", "control_law", test_control_law},
     {"PROFILE-DECISIONS", "decision_trace", test_decision_trace},
 };
 

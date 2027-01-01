@@ -367,6 +367,17 @@ void test_time()
               item.fault == Fault::DEADLINE_MISSED ? 1U : 0U);
     }
 
+    Rig asleep(bench_profile(), bench_gains());
+    asleep.activate();
+    asleep.now_us += uint64_t{1} << 32;  // a pause that looks short in 32 bits
+    asleep.tick();
+    equal("72 minute pause", asleep.output.fault_bits, fault_bit(Fault::DEADLINE_MISSED));
+
+    uint32_t counter = UINT32_MAX - 1;
+    count_up(counter);
+    count_up(counter);
+    equal("counters stop at their maximum", counter, UINT32_MAX);
+
     Rig rig(bench_profile(), bench_gains(), 1000000);
     rig.activate();
     rig.now_us = 1000;  // reboot of the time source
@@ -407,6 +418,7 @@ void test_fault_priority()
     const uint64_t first_us = rig.output.fault_time_us;
     rig.tick(nullptr, 100);
     yes("later cause added", (rig.output.fault_bits & fault_bit(Fault::TIME_EARLY)) != 0);
+    yes("earlier cause kept", (rig.output.fault_bits & fault_bit(Fault::DEADLINE_MISSED)) != 0);
     equal("first cause kept", rig.output.primary_fault, Fault::DEADLINE_MISSED);
     equal("first time kept", rig.output.fault_time_us, first_us);
     rig.controller.clear_fault();
@@ -741,6 +753,19 @@ void test_reference_pid()
     integral.controller.arm(Source::CAMERA);
     integral.tick();
     near("disarm clears the integrator", integral.output.axis[ROLL].torque_nm, 0, 0);
+
+    // 0.45 N m proportional against a 0.5 N m limit leaves the integrator 0.05 N m.
+    for (const float sign : {1.0f, -1.0f}) {
+        Rig windup(bench_profile(), bench_gains(1.0f, 10.0f));
+        windup.activate();
+        windup.sample.angle_rad[ROLL] = -sign * 0.45f;
+        for (int i = 0; i < 1000; i++) {
+            windup.tick();
+        }
+        windup.sample.angle_rad[ROLL] = 0.0f;
+        windup.tick();
+        near("no wind-up beyond the limit", windup.output.axis[ROLL].torque_nm, sign * 0.05f, 1e-6);
+    }
 }
 
 void test_trajectory_limits()
@@ -1009,6 +1034,7 @@ void test_update()
     rig.tick(nullptr, 900000);
     yes("long flash pause tolerated", inhibited(rig.output) && rig.output.fault_bits == 0);
     yes("leave update", rig.controller.leave_update());
+    equal("back to CHECKS, not READY", rig.controller.state(), State::CHECKS);
     rig.tick();
     equal("leaving repeats the checks", rig.output.state, State::READY);
 
@@ -1371,6 +1397,25 @@ void test_reversed_or_pushed()
 
 void test_reversed_on_a_stop()
 {
+    // The test demand pulls a reversed joint off its stop. 8.7 mrad inward is the verdict,
+    // well before the 17.5 mrad that would only raise a suspicion.
+    for (const float side : {1.0f, -1.0f}) {
+        Plant_Rig rig;
+        rig.sample.angle_rad[PITCH] = side;
+        rig.activate();
+        rig.gain[PITCH] = -1.0f;
+        Command command = rig.command(Mode::ANGLE, 1000000);
+        command.angle_rad[PITCH] = side * 0.8f;
+        rig.run(1, &command);
+        float inward = 0.0f;
+        for (int i = 0; i < 600 && rig.output.state == State::ACTIVE; i++) {
+            inward = 1.0f - side * rig.sample.angle_rad[PITCH];
+            rig.run(1);
+        }
+        equal("reversed on its stop", rig.output.fault_bits, fault_bit(Fault::OPPOSED));
+        near("verdict travel", inward, 0.0095, 0.002);
+    }
+
     for (const float gain : {1.0f, -1.0f}) {
         Plant_Rig rig;
         rig.sample.angle_rad[PITCH] = 1.0f;
@@ -1381,6 +1426,11 @@ void test_reversed_on_a_stop()
         command.angle_rad[PITCH] = 0.8f;
         rig.run(600, &command);
         equal("only the reversed motor latches", rig.output.fault_bits, gain < 0.0f ? fault_bit(Fault::OPPOSED) : 0U);
+        if (gain > 0.0f) {
+            rig.held[PITCH] = false;
+            rig.run(1500);
+            near("the healthy joint then obeys", rig.sample.angle_rad[PITCH], 0.8, 0.01);
+        }
     }
 }
 
@@ -1428,6 +1478,35 @@ void test_motor_heat()
     equal("60 s hold inhibits", held.output.fault_bits, fault_bit(Fault::STALLED));
     yes("60 s hold inhibits every axis", inhibited(held.output));
 
+    // Cool time counts back: 40 s held, 50 s free, 40 s held is fine. With 5 s free it is not.
+    for (const int free_ms : {50000, 5000}) {
+        Plant_Rig again;
+        again.activate();
+        again.held[PITCH] = true;
+        again.sample.angle_rad[PITCH] = 0.1f;
+        again.run(40000);
+        again.held[PITCH] = false;
+        again.run(free_ms);
+        equal("free and healthy", again.output.fault_bits, 0U);
+        again.sample.angle_rad[PITCH] = 0.1f;
+        again.sample.rate_rads[PITCH] = 0.0f;
+        again.held[PITCH] = true;
+        again.run(20000);
+        equal("the clock went back a little", again.output.fault_bits, 0U);
+        again.run(20000);
+        equal("only a real rest cools the motor", again.output.fault_bits,
+              free_ms == 5000 ? fault_bit(Fault::STALLED) : 0U);
+    }
+
+    // A healthy axis that carries 45% load on target is not a hold.
+    Plant_Rig loaded;
+    loaded.controller.init(Plant_Rig::plant_profile(), bench_gains(0.5f, 0.0f, 0.02f));
+    loaded.activate();
+    loaded.push_nm[YAW] = 0.009f;
+    loaded.run(70000);
+    equal("load without a hold", loaded.output.fault_bits, 0U);
+    equal<int>("is not degraded", loaded.output.degraded_axes, 0);
+
     // 39% demand is under the 40% degraded limit, so only the long limit applies. The
     // position error that gives 7.8 mN m is 49 mrad, which is also a hold.
     Plant_Rig wind;
@@ -1472,6 +1551,39 @@ void test_hold_limits()
     }
     near("hold recognised", ticks, 52, 2);
     equal<int>("only that axis is reduced", rig.output.degraded_axes, axis_bit(PITCH));
+    for (int i = 0; i < 100; i++) {
+        rig.tick();
+    }
+    rig.sample.angle_rad[PITCH] = 0.002f;  // 19 mrad left, just inside
+    for (int i = 0; i < 15; i++) {
+        rig.tick();
+    }
+    equal<int>("not yet recovered", rig.output.degraded_axes, axis_bit(PITCH));
+    for (int i = 0; i < 10; i++) {
+        rig.tick();
+    }
+    equal<int>("recovered after 20 ms", rig.output.degraded_axes, 0);
+    rig.sample.angle_rad[PITCH] = 0.0f;
+    for (int i = 0; i < 100; i++) {
+        rig.tick();
+    }
+    equal<int>("held again", rig.output.degraded_axes, axis_bit(PITCH));
+    rig.controller.disarm();
+    rig.tick();
+    rig.controller.arm(Source::CAMERA);
+    rig.tick();
+    rig.tick();
+    equal<int>("a new arm starts undegraded", rig.output.degraded_axes, 0);
+
+    // One fast tick right after arming is not a hold, although its error is large.
+    Profile quick_profile = guarded_profile();
+    quick_profile.axis[YAW].protection.tracking_error_rad = 0.025f;
+    Rig quick(quick_profile, bench_gains(), 1000000);
+    quick.activate();
+    quick.sample.angle_rad[YAW] = 0.028f;
+    quick.sample.rate_rads[YAW] = 28.0f;
+    quick.tick();
+    equal<int>("clocks start at the arm", quick.output.degraded_axes, 0);
 
     Rig small(guarded_profile(), bench_gains());
     small.activate();
@@ -1520,6 +1632,42 @@ void test_sensor_mismatch()
     command.rate_rads[ROLL] = 0.5f;
     agree.tick(&command);
     equal("agreeing sensors pass", ticks_to_fault(agree, ROLL, 0.5f, 900), 0);
+
+    // 10 mrad/s of gyro bias adds up to 100 mrad in 10 s, but only 0.5 mrad per window.
+    Rig bias(guarded_profile(), bench_gains());
+    bias.activate();
+    bias.sample.rate_rads[ROLL] = 0.01f;
+    for (int i = 0; i < 1900; i++) {
+        bias.tick();
+    }
+    Command alive = bias.command(Mode::KEEP_ALIVE);
+    bias.tick(&alive);
+    for (int i = 0; i < 1900; i++) {
+        bias.tick();
+    }
+    alive = bias.command(Mode::KEEP_ALIVE);
+    bias.tick(&alive);
+    for (int i = 0; i < 1900; i++) {
+        bias.tick();
+    }
+    equal("slow drift is forgotten", bias.output.fault_bits, 0U);
+
+    // Crossing +/- pi is a small change, not a turn.
+    Profile profile = guarded_profile();
+    profile.axis[YAW].continuous = true;
+    profile.axis[YAW].min_rad = profile.axis[YAW].max_rad = 0.0f;
+    Rig seam(profile, bench_gains());
+    seam.sample.angle_rad[YAW] = 3.1f;
+    seam.activate();
+    command = seam.command(Mode::RATE, 1000000);
+    command.rate_rads[YAW] = 1.0f;
+    for (int i = 0; i < 100; i++) {
+        seam.sample.angle_rad[YAW] = seam.output.setpoint_rad[YAW];
+        seam.sample.rate_rads[YAW] = i ? 1.0f : 0.0f;
+        seam.tick(i ? nullptr : &command);
+    }
+    equal("crossing the wrap", seam.output.fault_bits, 0U);
+    yes("it did cross", seam.output.setpoint_rad[YAW] < 0.0f);
 }
 
 void test_startup()
@@ -1571,6 +1719,214 @@ void test_startup()
         wrong.tick();
     }
     yes("motion against the demand never proves the axis", (wrong.output.unproven_axes & axis_bit(YAW)) != 0);
+
+    // The probe must respect the 20% start-up limit as well.
+    Rig probed(profile, bench_gains(10.0f));
+    probed.activate();
+    float strongest = 0.0f;
+    bool probing = false;
+    for (int i = 0; i < 100; i++) {
+        probed.sample.rate_rads[YAW] = -1.0f;
+        probed.sample.angle_rad[YAW] -= 0.001f;
+        probed.tick();
+        strongest = fmaxf(strongest, fabsf(probed.output.axis[YAW].torque_nm));
+        probing = probing || probed.output.probing;
+    }
+    yes("a probe ran", probing);
+    near("a probe keeps the start-up limit", strongest, 0.1, 1e-7);
+
+    // 7.5 mN m is below 10% of the 100 mN m start-up limit, so it did not move the joint.
+    Rig drifting(profile, bench_gains(0.5f));
+    drifting.activate();
+    command = drifting.command(Mode::RATE, 1000000);
+    command.rate_rads[PITCH] = 1.0f;
+    for (int i = 0; i < 60; i++) {
+        const float lag = drifting.output.setpoint_rad[PITCH] - 0.015f;
+        drifting.sample.rate_rads[PITCH] = lag > 0.0f ? 1.0f : 0.0f;
+        drifting.sample.angle_rad[PITCH] = lag > 0.0f ? lag : 0.0f;
+        drifting.tick(i ? nullptr : &command);
+    }
+    yes("drift under a weak demand proves nothing", (drifting.output.unproven_axes & axis_bit(PITCH)) != 0);
+}
+
+// Scripted joints against a steady positive demand of about 0.35 N m, without a hold.
+struct Probe_Rig : Rig {
+    explicit Probe_Rig(uint8_t axes = axis_bit(YAW)) : Rig(guarded_profile(), bench_gains())
+    {
+        activate();
+        Command command = this->command(Mode::ANGLE, 1000000, axes);
+        command.angle_rad[PITCH] = command.angle_rad[YAW] = 0.35f;
+        for (int i = 0; i < 36; i++) {
+            tick(i ? nullptr : &command);
+        }
+    }
+
+    void move(uint8_t axis, float rate_rads)
+    {
+        sample.rate_rads[axis] = rate_rads;
+        sample.angle_rad[axis] += rate_rads * 0.001f;
+    }
+
+    // Ticks at 1 rad/s against the demand until a probe starts.
+    int until_probe(uint8_t axis, int limit = 300)
+    {
+        int ticks = 0;
+        while (!output.probing && ticks < limit) {
+            move(axis, -1.0f);
+            tick();
+            ticks++;
+        }
+        return ticks;
+    }
+};
+
+void test_probe()
+{
+    Probe_Rig turned;
+    for (int i = 0; i < 60; i++) {
+        turned.move(YAW, 1.0f);
+        turned.tick();
+    }
+    near("50 mrad counts from the turning point", turned.until_probe(YAW), 51, 2);
+    near("the probe turns the demand around", turned.output.axis[YAW].torque_nm, -0.5, 0);
+
+    // A lagging speed sensor shows our old push for 4 ms more. The joint then comes back.
+    Probe_Rig lagging;
+    lagging.until_probe(YAW);
+    float rate = -1.0f;
+    for (int i = 1; i <= 4; i++) {
+        lagging.move(YAW, rate -= 0.12f);
+        lagging.tick();
+    }
+    yes("sensor lag does not end the probe", lagging.output.probing);
+    for (int i = 0; i < 30 && !lagging.output.fault_bits; i++) {
+        lagging.move(YAW, rate += 0.2f);
+        lagging.tick();
+    }
+    equal("the returning joint latches", lagging.output.fault_bits, fault_bit(Fault::OPPOSED));
+
+    // A push that the turned demand first brakes: 1 to 0.5 rad/s, then up again by 0.35.
+    Probe_Rig pushed;
+    pushed.until_probe(YAW);
+    rate = -1.0f;
+    for (int i = 1; i <= 15; i++) {
+        pushed.move(YAW, rate += i <= 10 ? 0.05f : -0.1f);
+        pushed.tick();
+    }
+    no("speed gained since the slowest moment ends it", pushed.output.probing);
+    equal("without a fault", pushed.output.fault_bits, 0U);
+
+    // A full recovery makes the next suspicion as quick as the first.
+    Rig again(guarded_profile(), bench_gains());
+    again.activate();
+    int first = 0;
+    for (int round = 0; round < 2; round++) {
+        int ticks = 0;
+        while (!again.output.probing && ticks < 300) {
+            again.sample.rate_rads[YAW] = -1.0f;
+            again.sample.angle_rad[YAW] -= 0.001f;
+            again.tick();
+            ticks++;
+        }
+        if (!round) {
+            first = ticks;
+        }
+        near("travel before a probe", ticks, first, 1);
+        for (int i = 0; i < 160 && again.output.probing; i++) {  // no verdict, so it times out
+            again.sample.rate_rads[YAW] = 0.0f;
+            again.tick();
+        }
+        for (int i = 0; i < 400; i++) {
+            const bool away = again.sample.angle_rad[YAW] < -0.0005f;
+            again.sample.rate_rads[YAW] = away ? 1.0f : 0.0f;
+            again.sample.angle_rad[YAW] += away ? 0.001f : 0.0f;
+            again.tick();
+        }
+        equal("push is no fault", again.output.fault_bits, 0U);
+    }
+
+    // Braking. From 2 rad/s at 35 rad/s2 the joint needs 57 mrad, but halves its speed in 43.
+    Probe_Rig braking;
+    bool probed = false;
+    for (rate = -2.0f; rate < 0.0f; rate += 0.035f) {
+        braking.move(YAW, rate);
+        braking.tick();
+        probed = probed || braking.output.probing;
+    }
+    no("a stop that sheds half the speed is healthy", probed);
+
+    // The same counts from the highest speed: 1 to 3 rad/s, then below half of it.
+    Probe_Rig peak;
+    probed = false;
+    for (int i = 0; i < 45; i++) {
+        peak.move(YAW, i < 10 ? -1.0f - 0.2f * static_cast<float>(i + 1) : i < 15 ? -3.0f + 0.32f * static_cast<float>(i - 9) : -1.4f);
+        peak.tick();
+        probed = probed || peak.output.probing;
+    }
+    no("slowing counts from the peak", probed);
+}
+
+// A probe on yaw takes pitch along only if pitch also runs against a real demand.
+void test_joint_probe()
+{
+    struct { const char *name; int ticks; float rate_rads; bool joins; } const cases[] = {
+        {"against its demand", 40, 0.15f, true},
+        {"with a 2% demand", 5, 0.15f, false},
+        {"at 50 mrad/s", 40, 0.05f, false},
+        {"along its demand", 40, -0.15f, false},
+    };
+    for (const auto &item : cases) {
+        Probe_Rig rig;
+        for (int tick = 1; tick <= 60 && !rig.output.probing; tick++) {
+            rig.move(PITCH, tick <= item.ticks ? 2.0f : tick > 44 ? item.rate_rads : 0.0f);
+            rig.move(YAW, -1.0f);
+            rig.tick();
+        }
+        yes(item.name, rig.output.probing);
+        near("joins", rig.output.axis[PITCH].torque_nm >= 0.5f, item.joins, 0);
+    }
+
+    // Yaw starts 5 ms later. That must not restart pitch, which is already coming back.
+    Probe_Rig both(axis_bit(PITCH) | axis_bit(YAW));
+    int pitch_probe = 0, tick = 0;
+    while (!both.output.fault_bits && tick < 200) {
+        tick++;
+        if (!pitch_probe && both.output.axis[PITCH].torque_nm == -0.5f) {
+            pitch_probe = tick;
+        }
+        both.move(PITCH, pitch_probe ? 0.5f : -1.0f);
+        both.move(YAW, tick > 5 ? -1.0f : 0.0f);
+        both.tick();
+    }
+    equal("returning joint latches", both.output.fault_bits, fault_bit(Fault::OPPOSED));
+    near("2.5 mrad at 0.5 rad/s", tick - pitch_probe, 5, 1);
+}
+
+// A wind that turns a continuous yaw for 8 s. Probes get rarer, but never stop.
+void test_steady_push()
+{
+    Profile profile = guarded_profile();
+    profile.axis[YAW].continuous = true;
+    profile.axis[YAW].min_rad = profile.axis[YAW].max_rad = 0.0f;
+    profile.lease_us = 100000000;
+    Rig rig(profile, bench_gains(2.0f));
+    rig.activate();
+    int since = 0, longest = 0;
+    float weakest = 1.0f;
+    for (int i = 0; i < 8000; i++) {
+        rig.sample.rate_rads[YAW] = -1.0f;
+        rig.sample.angle_rad[YAW] = wrap_angle(rig.sample.angle_rad[YAW] - 0.001f);
+        rig.tick();
+        since = rig.output.probing ? 0 : since + 1;
+        longest = since > longest ? since : longest;
+        if (rig.output.probing) {
+            weakest = fminf(weakest, fabsf(rig.output.axis[YAW].torque_nm));
+        }
+    }
+    equal("an endless push is no runaway", rig.output.fault_bits, 0U);
+    near("longest wait is 8 x 50 mrad", longest, 400, 10);
+    equal<int>("the axis is degraded", rig.output.degraded_axes, axis_bit(YAW));
+    near("a probe still uses full demand", weakest, 0.5, 0);
 }
 
 // A joint with 100 rad/s2 of authority cannot follow a 1000 rad/s2 trajectory. It saturates
@@ -1625,6 +1981,9 @@ const Case CASES[] = {
     {"CORE-TRAJECTORY", "mode_change", test_mode_change},
     {"CORE-TRAJECTORY", "continuous_yaw", test_continuous_yaw},
     {"CORE-PROTECTION", "reversed_or_pushed", test_reversed_or_pushed},
+    {"CORE-PROTECTION", "probe", test_probe},
+    {"CORE-PROTECTION", "joint_probe", test_joint_probe},
+    {"CORE-PROTECTION", "steady_push", test_steady_push},
     {"CORE-PROTECTION", "reversed_on_a_stop", test_reversed_on_a_stop},
     {"CORE-PROTECTION", "held_and_released", test_held_and_released},
     {"CORE-PROTECTION", "hold_limits", test_hold_limits},

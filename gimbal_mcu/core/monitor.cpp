@@ -44,7 +44,6 @@ void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
     checked_us_ = now_us;
     stall_since_us_ = now_us;
     tracking_since_us_ = now_us;
-    recover_since_us_ = now_us;
     hold_since_us_ = now_us;
     mismatch_since_us_ = sample_us;
     previous_us_ = sample_us;
@@ -245,9 +244,6 @@ uint32_t Axis_Monitor::heat(uint64_t elapsed_us)
 // Works in sample time, so a repeated or late sample is not a disagreement.
 bool Axis_Monitor::mismatched(uint64_t sample_us, float angle_rad, float rate_rads)
 {
-    if (sample_us <= previous_us_) {
-        return false;
-    }
     const float dt_s = seconds_from_us(static_cast<uint32_t>(sample_us - previous_us_));
     mismatch_rad_ += rate_rads * dt_s - change(angle_rad, previous_rad_);
     previous_us_ = sample_us;
@@ -297,7 +293,7 @@ uint32_t Axis_Monitor::check(uint64_t now_us, uint64_t sample_us, float angle_ra
     checked_us_ = now_us;
     if (probing_ || limit_test_us_) {
         prove_direction_ = 0;  // a test demand says nothing about the wiring
-    } else if (!faults && !proven_) {
+    } else if (!proven_) {
         prove(now_us, angle_rad, error_rad);
     }
     return faults;
