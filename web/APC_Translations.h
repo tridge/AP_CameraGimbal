@@ -603,6 +603,41 @@ enum string_id {
     S_JS_MANUAL_ENABLED,
     S_JS_MANUAL_DISABLED,
     S_JS_ATTITUDE_LABEL,
+    S_GIMBAL_HEADING,
+    S_GIMBAL_VERSION,
+    S_GIMBAL_MODE,
+    S_GIMBAL_OWNER,
+    S_GIMBAL_POSE,
+    S_GIMBAL_HEALTH,
+    S_GIMBAL_FAULTS,
+    S_GIMBAL_FRESHNESS,
+    S_GIMBAL_POSE_FORMAT,
+    S_GIMBAL_UNAVAILABLE,
+    S_GIMBAL_STALE,
+    S_GIMBAL_FRESH,
+    S_GIMBAL_NONE,
+    S_GIMBAL_SETTINGS,
+    S_GIMBAL_SETTINGS_HELP,
+    S_GIMBAL_SAVE,
+    S_GIMBAL_SAVING,
+    S_GIMBAL_SAVED,
+    S_GIMBAL_DEFAULT,
+    S_GIMBAL_READ_ONLY,
+    S_GIMBAL_INVALID,
+    S_GIMBAL_E_UNAVAILABLE,
+    S_GIMBAL_E_STALE,
+    S_GIMBAL_E_NO_ANSWER,
+    S_GIMBAL_E_UNKNOWN,
+    S_GIMBAL_E_RANGE,
+    S_GIMBAL_E_VALUE,
+    S_GIMBAL_E_READ_ONLY,
+    S_GIMBAL_E_BUSY,
+    S_GIMBAL_E_REUSED,
+    S_GIMBAL_E_NOT_SAVED,
+    S_GIMBAL_E_REQUEST,
+    S_GIMBAL_E_OWNED,
+    S_GIMBAL_E_INACTIVE,
+    S_GIMBAL_E_MOTION_STALE,
     S_JS_LIVE_ATTITUDE,
     S_JS_ATTITUDE_FAILED,
     S_TITLE_USERS,
@@ -1487,6 +1522,41 @@ static constexpr Translations translations = [] {
     result[S_JS_MANUAL_ENABLED] = {"Manual control enabled.", "手动控制已启用。", "手動操作を有効にしました。"};
     result[S_JS_MANUAL_DISABLED] = {"Manual control disabled.", "手动控制已禁用。", "手動操作を無効にしました。"};
     result[S_JS_ATTITUDE_LABEL] = {"Gimbal roll %s degrees, pitch %s degrees, yaw %s degrees", "云台横滚 %s 度，俯仰 %s 度，偏航 %s 度", "ジンバルのロール %s 度、ピッチ %s 度、ヨー %s 度"};
+    result[S_GIMBAL_HEADING] = {"Gimbal controller", "云台控制器", "ジンバルコントローラー"};
+    result[S_GIMBAL_VERSION] = {"Gimbal firmware", "云台固件", "ジンバルのファームウェア"};
+    result[S_GIMBAL_MODE] = {"Mode", "模式", "モード"};
+    result[S_GIMBAL_OWNER] = {"Control owner", "控制方", "制御元"};
+    result[S_GIMBAL_POSE] = {"Measured pose", "实测姿态", "計測姿勢"};
+    result[S_GIMBAL_HEALTH] = {"Health", "健康状态", "状態"};
+    result[S_GIMBAL_FAULTS] = {"Faults", "故障", "障害"};
+    result[S_GIMBAL_FRESHNESS] = {"Readings", "读数", "計測値"};
+    result[S_GIMBAL_POSE_FORMAT] = {"Roll %s°, pitch %s°, yaw %s°", "横滚 %s°，俯仰 %s°，偏航 %s°", "ロール %s°、ピッチ %s°、ヨー %s°"};
+    result[S_GIMBAL_UNAVAILABLE] = {"Unavailable", "不可用", "取得できません"};
+    result[S_GIMBAL_STALE] = {"stale", "已过期", "古い値"};
+    result[S_GIMBAL_FRESH] = {"current", "最新", "最新"};
+    result[S_GIMBAL_NONE] = {"none", "无", "なし"};
+    result[S_GIMBAL_SETTINGS] = {"Gimbal controller settings", "云台控制器设置", "ジンバルコントローラーの設定"};
+    result[S_GIMBAL_SETTINGS_HELP] = {"Stored in the gimbal and read back after saving. Saving never arms or moves the gimbal.", "保存在云台中，保存后会重新读取确认。保存不会启动或移动云台。", "ジンバルに保存され、保存後に読み戻して確認します。保存してもジンバルは起動も動作もしません。"};
+    result[S_GIMBAL_SAVE] = {"Save", "保存", "保存"};
+    result[S_GIMBAL_SAVING] = {"Saving…", "正在保存…", "保存中…"};
+    result[S_GIMBAL_SAVED] = {"Saved and read back:", "已保存并确认：", "保存して確認しました:"};
+    result[S_GIMBAL_DEFAULT] = {"default", "默认", "初期値"};
+    result[S_GIMBAL_READ_ONLY] = {"read only", "只读", "読み取り専用"};
+    result[S_GIMBAL_INVALID] = {"Enter a value within the limits.", "请输入范围内的值。", "範囲内の値を入力してください。"};
+    result[S_GIMBAL_E_UNAVAILABLE] = {"This gimbal firmware does not offer settings.", "此云台固件不提供设置。", "このジンバルのファームウェアには設定機能がありません。"};
+    result[S_GIMBAL_E_STALE] = {"The gimbal stopped reporting. Check its connection and try again.", "云台已停止报告。请检查连接后重试。", "ジンバルからの通知が止まっています。接続を確認して再試行してください。"};
+    result[S_GIMBAL_E_NO_ANSWER] = {"The gimbal did not confirm. Read the setting before changing it again.", "云台未确认。再次更改前请先读取该设置。", "ジンバルが確認応答を返しませんでした。再変更の前に設定を読み直してください。"};
+    result[S_GIMBAL_E_UNKNOWN] = {"The gimbal has no such setting.", "云台没有此设置。", "ジンバルにその設定はありません。"};
+    result[S_GIMBAL_E_RANGE] = {"The value is outside the allowed range. Nothing was changed.", "数值超出允许范围，未作更改。", "値が許容範囲外です。変更していません。"};
+    result[S_GIMBAL_E_VALUE] = {"The value is not valid for this setting. Nothing was changed.", "数值对此设置无效，未作更改。", "この設定には使えない値です。変更していません。"};
+    result[S_GIMBAL_E_READ_ONLY] = {"This setting is read only.", "此设置为只读。", "この設定は読み取り専用です。"};
+    result[S_GIMBAL_E_BUSY] = {"The gimbal is busy or moving. Nothing was changed.", "云台正忙或正在移动，未作更改。", "ジンバルが使用中または動作中です。変更していません。"};
+    result[S_GIMBAL_E_REUSED] = {"This request number was already used for another change.", "此请求编号已用于其他更改。", "このリクエスト番号は別の変更で使用済みです。"};
+    result[S_GIMBAL_E_NOT_SAVED] = {"The gimbal did not keep the new value.", "云台未保存新值。", "ジンバルは新しい値を保存しませんでした。"};
+    result[S_GIMBAL_E_REQUEST] = {"The request needs a name, a value and a request number from 1 to 4294967295.", "请求需要名称、数值和 1 到 4294967295 的请求编号。", "リクエストには名前、値、1～4294967295 のリクエスト番号が必要です。"};
+    result[S_GIMBAL_E_OWNED] = {"Another controller is moving the gimbal. Try again once it lets go.", "其他控制方正在控制云台，请在其释放后重试。", "別の制御元がジンバルを操作中です。解放後に再試行してください。"};
+    result[S_GIMBAL_E_INACTIVE] = {"The gimbal is not active, so it was not moved. See the Status page.", "云台未激活，因此没有移动。请查看状态页面。", "ジンバルが有効でないため動かしていません。ステータスページを確認してください。"};
+    result[S_GIMBAL_E_MOTION_STALE] = {"The gimbal stopped reporting, so it was not moved.", "云台已停止报告，因此没有移动。", "ジンバルからの通知が止まっているため動かしていません。"};
     result[S_JS_LIVE_ATTITUDE] = {"Live attitude · 4 Hz", "实时姿态 · 4 Hz", "姿勢のリアルタイム表示 · 4 Hz"};
     result[S_JS_ATTITUDE_FAILED] = {"Attitude update failed: ", "姿态更新失败：", "姿勢の更新に失敗しました: "};
     result[S_TITLE_USERS] = {"%s users", "%s 用户", "%s ユーザー"};

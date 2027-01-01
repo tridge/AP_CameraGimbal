@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Gimbal MCU status, settings and motion through the A8 web server.
+
+Runs the SITL camera app and web server twice: with gimbal_mcu_sim.py, which
+speaks the replacement firmware's messages, and with the stock gimbal_sim.py.
+The browser part needs the Python playwright package and Chrome or Chromium.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from test_sitl import request as siyi_request, reserve_port, siyi, terminate, web_form, web_request
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def wait_for(check, message, timeout=5):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = check()
+        if value:
+            return value
+        assert time.monotonic() < deadline, message
+        time.sleep(0.05)
+
+
+class Rig:
+    def __init__(self, build, work, replacement):
+        self.build, self.work, self.replacement = build, work, replacement
+        self.runtime = build / "runtime"
+        self.ready = self.runtime / "run/camera-app.ready"
+        self.settings, self.journal_path, self.control_path = (
+            work / name for name in ("settings.json", "journal.jsonl", "control.json"))
+        self.gimbal_port = reserve_port(socket.SOCK_DGRAM)
+        self.camera_port = reserve_port(socket.SOCK_DGRAM)
+        self.rtsp_port = reserve_port(socket.SOCK_STREAM, span=2)
+        self.port = reserve_port(socket.SOCK_STREAM)
+        self.processes = {}
+        self.request_number = int(time.time()) % 1000000
+        self.env = {
+            **os.environ,
+            "CAMERA_APP_BACKEND": "a8", "CAMERA_APP_UART": f"udp://127.0.0.1:{self.gimbal_port}",
+            "CAMERA_APP_PORT": str(self.camera_port), "CAMERA_APP_RTSP_PORT": str(self.rtsp_port),
+            "CAMERA_APP_MAVLINK_TCP_PORT": "0", "CAMERA_APP_MAVLINK_UDP_PORT": "0",
+            "CAMERA_APP_CONFIG": str(self.runtime / "app/camera.ini"),
+            "CAMERA_APP_READY_PATH": str(self.ready),
+            "CAMERA_APP_RECORD_STATE": str(work / "recording.state"),
+            "CAMERA_APP_RECORD_ROOT": str(work / "record"), "CAMERA_APP_LOG_ROOT": str(work / "logs"),
+            "CAMERA_APP_CAPTURE_ROOT": str(work / "capture"),
+            "CAMERA_APP_SITL_VIDEO1": str(build / "main.h264"), "CAMERA_APP_SITL_VIDEO2": str(build / "sub.h264"),
+            "CAMERA_APP_SITL_PHOTO": str(build / "photo.jpg"),
+            "MT11_WEB_CAMERA_PORT": str(self.camera_port), "MT11_WEB_LIVE_PORT": str(self.rtsp_port + 1),
+        }
+
+    def start(self, name):
+        command = {
+            "camera": [self.build / "camera-app", "--backend", "a8"],
+            "web": [self.build / "a8-web", "-p", self.port],
+            "gimbal": [sys.executable, HERE / "gimbal_sim.py", "--backend", "a8", "--port", self.gimbal_port],
+        }[name]
+        if name == "gimbal" and self.replacement:
+            command[1] = HERE / "gimbal_mcu_sim.py"
+            command += ["--settings", self.settings, "--journal", self.journal_path, "--control", self.control_path]
+        if name == "camera":
+            self.ready.unlink(missing_ok=True)
+        with open(self.work / f"{name}.log", "a", encoding="utf-8") as log:
+            self.processes[name] = subprocess.Popen([str(item) for item in command], env=self.env,
+                                                    stdout=log, stderr=subprocess.STDOUT)
+        if name == "camera":
+            wait_for(self.ready.exists, "camera-app did not become ready")
+        if name == "web":
+            def answers():
+                with contextlib.suppress(OSError):
+                    return web_request(self.port, "/gimbal/status.json").status == 200
+            wait_for(answers, "web server did not start")
+
+    def stop(self, name):
+        terminate(self.processes.pop(name, None))
+
+    def __enter__(self):
+        try:
+            for name in ("gimbal", "camera", "web"):
+                self.start(name)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_exception):
+        for name in list(self.processes)[::-1]:
+            self.stop(name)
+
+    def control(self, **conditions):
+        temporary = self.control_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(conditions))
+        temporary.replace(self.control_path)
+
+    def journal(self, key):
+        if not self.journal_path.exists():
+            return []
+        return [item for item in map(json.loads, self.journal_path.read_text().splitlines()) if key in item]
+
+    def moves(self):
+        """Accepted commands which start motion: nonzero rate, centre or angle."""
+        return [item for item in self.journal("motion")
+                if item["accepted"] and not (item["motion"] == 7 and item["payload"] == "0000")]
+
+    def get(self, path):
+        try:
+            with web_request(self.port, path) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def status(self):
+        code, data = self.get("/gimbal/status.json")
+        assert code == 200
+        return data
+
+    def parameter(self, name):
+        code, data = self.get("/gimbal/parameters.json")
+        assert code == 200 and data["available"], data
+        return next(item for item in data["parameters"] if item["name"] == name)
+
+    def post(self, path, fields, accept="application/json", csrf=None):
+        import urllib.parse
+        import urllib.request
+        import base64
+        body = urllib.parse.urlencode({"csrf": csrf or self.status()["csrf"], **fields}).encode()
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body, headers={
+            "Authorization": "Basic " + base64.b64encode(b"admin:ardupilot").decode(), "Accept": accept})
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def save(self, name, value, request=None):
+        if request is None:
+            self.request_number += 1
+            request = self.request_number
+        return self.post("/gimbal/parameters", {"request": request, "name": name, "value": value})
+
+    def drive(self, action, lease="", **fields):
+        return self.post("/live/control", {"action": action, "lease": lease, **fields})
+
+    def acquire(self):
+        code, reply = self.drive("acquire")
+        assert code == 200 and re.fullmatch("[0-9a-f]{32}", reply["lease"]), reply
+        return reply["lease"]
+
+
+def test_status(rig):
+    wait_for(lambda: rig.status()["freshness"] == "fresh", "no fresh status")
+    data = rig.status()
+    assert data["gimbal_version"] == "sitl-mcu 1.0" and data["camera_version"], data
+    assert (data["state"], data["mode"], data["control_owner"], data["health"], data["faults"]) == (
+        "active", "hold", "none", "ok", []), data
+    assert data["pose"]["freshness"] == "fresh" and abs(data["pose"]["pitch_deg"] + 20) < 0.3, data
+    rig.control(state="fault", health=3, faults=(1 << 10) | (1 << 20), owner="diagnostic")
+    data = wait_for(lambda: (s := rig.status())["state"] == "fault" and s, "fault not reported")
+    assert data["faults"] == ["overspeed", "bit_20"] and data["health"] == "failed"
+    assert data["control_owner"] == "diagnostic"
+    rig.control()
+    wait_for(lambda: rig.status()["state"] == "active", "fault did not clear")
+
+
+def test_parameters(rig):
+    code, data = rig.get("/gimbal/parameters.json")
+    assert code == 200 and data["available"] and len(data["parameters"]) == 6, data
+    assert rig.parameter("yaw_rate_max") == {
+        "name": "yaw_rate_max", "type": "float", "value": 60, "default": 60,
+        "min": 5, "max": 60, "unit": "deg/s", "writable": True}
+    moves, writes = len(rig.journal("motion")), len(rig.journal("stored"))
+    code, reply = rig.save("yaw_rate_max", "42.1", 77)
+    assert code == 200 and reply["ok"] and reply["changed"] and reply["parameter"]["value"] == 42.1, reply
+    for _ in range(2):  # a retry, with the same number
+        code, reply = rig.save("yaw_rate_max", "42.1", 77)
+        assert code == 200 and not reply["changed"], reply
+    assert len(rig.journal("stored")) == writes + 1
+    # A delayed retry does not undo a later change.
+    assert rig.save("yaw_rate_max", 30)[0] == 200
+    assert rig.save("yaw_rate_max", "42.1", 77)[0] == 200
+    assert rig.parameter("yaw_rate_max")["value"] == 30
+    for name, value, number, status, code in (
+            ("yaw_rate_max", 61, None, 400, "out_of_range"), ("yaw_rate_max", "nan", None, 400, "invalid_value"),
+            ("yaw_rate_max", "", None, 400, "invalid_value"), ("yaw_rate_max", "12x", None, 400, "invalid_value"),
+            ("yaw_rate_max", "1e99", None, 400, "invalid_value"), ("yaw_reversed", 0.5, None, 400, "invalid_value"),
+            ("cal_yaw_offset", 3, None, 409, "read_only"), ("absent", 3, None, 404, "unknown_parameter"),
+            ("yaw_rate_max", 20, 77, 409, "request_reused"), ("yaw_rate_max", 20, 0, 400, "invalid_request"),
+            ("yaw_rate_max", 20, "-1", 400, "invalid_request"), ("a" * 17, 20, None, 400, "invalid_request")):
+        reply = rig.save(name, value, number)
+        assert reply[0] == status and reply[1]["error"] == code and reply[1]["message"], (name, value, reply)
+    code, reply = rig.post("/gimbal/parameters", {"request": 5, "name": "yaw_rate_max", "value": 20}, csrf="0" * 64)
+    assert code == 403 and reply["error"] == "csrf"
+    assert rig.parameter("yaw_rate_max")["value"] == 30 and len(rig.journal("stored")) == writes + 2
+
+    # The first reply is lost: the same write is asked again and stored once.
+    rig.control(drop_replies=1)
+    code, reply = rig.save("smoothing", 0.1)
+    assert code == 200 and reply["parameter"]["value"] == 0.1, reply
+    assert len(rig.journal("stored")) == writes + 3
+    rig.control(storage_fails=True)
+    code, reply = rig.save("smoothing", 0.5)
+    assert code == 500 and reply["error"] == "not_saved", reply
+    rig.control(deaf=True)
+    code, reply = rig.save("smoothing", 0.5)
+    assert code == 504 and reply["error"] == "no_answer", reply
+    rig.control()
+    time.sleep(0.2)
+    assert rig.parameter("smoothing")["value"] == 0.1
+    assert len(rig.journal("motion")) == moves, "a setting caused a motion command"
+
+
+def test_motion(rig):
+    lease = rig.acquire()
+    assert rig.status()["camera_control"] == "web"
+    assert rig.drive("acquire")[1]["error"] == "in_use"
+    before = len(rig.moves())
+    for _ in range(3):
+        assert rig.drive("right", lease, value=30, seq=1)[0] == 200
+    assert len(rig.moves()) == before + 1, "a retry repeated a motion command"
+    for _ in range(3):
+        assert rig.drive("center", lease, seq=2)[0] == 200
+    assert len(rig.moves()) == before + 2
+    assert rig.drive("right", lease, value=61, seq=3)[1]["error"] == "invalid_request"
+
+    # Another client's motion does not pass the web lease.
+    rig.drive("stop", lease, seq=4)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as pilot:
+        pilot.connect(("127.0.0.1", rig.camera_port))
+        pilot.send(siyi(90, 0x07, bytes((50, 0))))
+        siyi_request(pilot, 91, 0x0D)
+    assert len(rig.moves()) == before + 2
+    # Not active: refused with a reason, and the lease stays usable for zoom.
+    rig.control(state="ready")
+    wait_for(lambda: rig.status()["state"] == "ready", "state not reported")
+    code, reply = rig.drive("right", lease, value=30, seq=5)
+    assert code == 409 and reply["error"] == "not_active", reply
+    assert rig.drive("zoom", lease, value=2)[0] == 200
+    rig.control()
+    wait_for(lambda: rig.status()["state"] == "active", "state not reported")
+    assert rig.drive("right", lease, value=30, seq=5)[0] == 409, "a retry of a refused motion moved the gimbal"
+    assert len(rig.moves()) == before + 2
+
+    # The vehicle takes over: the lease ends and no later command reaches the gimbal.
+    assert rig.drive("right", lease, value=30, seq=6)[0] == 200
+    rig.control(owner="vehicle")
+    wait_for(lambda: rig.status()["camera_control"] == "none", "web kept control after a takeover")
+    commands = len(rig.journal("motion"))
+    assert rig.drive("right", lease, value=30, seq=7)[1]["error"] == "lease_lost"
+    code, reply = rig.drive("acquire")
+    assert code == 409 and reply["error"] == "owned_elsewhere", reply
+    time.sleep(0.4)
+    assert len(rig.journal("motion")) == commands, "web commanded a gimbal owned by the vehicle"
+    rig.control()
+    wait_for(lambda: rig.status()["control_owner"] == "none", "owner not released")
+
+    # The client disappears in the middle of a move.
+    lease = rig.acquire()
+    rig.drive("right", lease, value=30, seq=1)
+    time.sleep(0.5)
+    assert rig.journal("motion")[-1]["payload"] == "0000", "motion did not expire"
+    wait_for(lambda: rig.status()["camera_control"] == "none", "lease did not expire", 7)
+    assert rig.drive("right", lease, value=30, seq=2)[1]["error"] == "lease_lost"
+
+
+def test_reconnection(rig):
+    assert rig.save("yaw_reversed", 1)[0] == 200
+    lease = rig.acquire()
+    assert rig.drive("right", lease, value=30, seq=1)[0] == 200
+    boot = rig.status()["boot_id"]
+    rig.stop("gimbal")
+    data = wait_for(lambda: (s := rig.status())["freshness"] == "stale" and s, "status did not become stale")
+    assert data["gimbal_version"] == "sitl-mcu 1.0" and data["age_ms"] > 1000 and data["state"] == "active"
+    wait_for(lambda: rig.status()["pose"]["freshness"] == "stale", "pose did not become stale")
+    assert rig.drive("right", lease, value=30, seq=2)[1]["error"] == "stale"
+    for code, reply in (rig.save("smoothing", 0.7), rig.get("/gimbal/parameters.json")):
+        assert code == 503 and reply["error"] == "stale", reply
+    moves = len(rig.moves())
+    rig.start("gimbal")
+    data = wait_for(lambda: (s := rig.status())["freshness"] == "fresh" and s, "status did not return")
+    time.sleep(0.5)
+    assert data["boot_id"] != boot and len(rig.moves()) == moves, "reconnection replayed motion"
+    assert rig.parameter("yaw_reversed")["value"] == 1 and rig.parameter("smoothing")["value"] == 0.1
+    rig.drive("release", lease)
+    for name in ("camera", "web"):
+        rig.stop(name)
+    rig.start("camera")
+    rig.start("web")
+    wait_for(lambda: rig.status()["freshness"] == "fresh", "status did not return after the camera restarted")
+    assert rig.parameter("yaw_reversed")["value"] == 1 and len(rig.moves()) == moves
+    rig.stop("camera")
+    data = rig.status()
+    assert not data["camera_running"] and data["freshness"] == data["pose"]["freshness"] == "unavailable", data
+    assert data["gimbal_version"] is data["state"] is data["control_owner"] is data["faults"] is None
+    assert rig.save("smoothing", 0.7)[1]["error"] == "camera_unavailable"
+    rig.start("camera")
+    wait_for(lambda: rig.status()["freshness"] == "fresh", "status did not return")
+
+
+@contextlib.contextmanager
+def browser_page(rig):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        chrome = os.environ.get("CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
+        browser = playwright.chromium.launch(executable_path=chrome)
+        try:
+            context = browser.new_context(http_credentials={"username": "admin", "password": "ardupilot"})
+            page = context.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            yield context, page, f"http://127.0.0.1:{rig.port}"
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
+def expect_text(page, selector, text, timeout=6000):
+    page.wait_for_function("([s, t]) => document.querySelector(s)?.textContent.includes(t)",
+                           arg=[selector, text], timeout=timeout)
+
+
+def test_browser(rig):
+    with browser_page(rig) as (context, page, url):
+        page.goto(url + "/")
+        for selector, text in (("#gimbal-version", "sitl-mcu 1.0"), ("#gimbal-mode", "active / hold"),
+                               ("#gimbal-owner", "none"), ("#gimbal-health", "ok"), ("#gimbal-faults", "none"),
+                               ("#gimbal-pose", "Roll 0.0°, pitch"), ("#gimbal-freshness", "current")):
+            expect_text(page, selector, text)
+        rig.control(status=False)
+        expect_text(page, "#gimbal-mode", "(stale)")
+        expect_text(page, "#gimbal-freshness", "stale, ")
+        rig.control()
+        expect_text(page, "#gimbal-freshness", "current")
+        # The page marks its own readings stale when the web server disappears.
+        rig.stop("web")
+        expect_text(page, "#gimbal-version", "(stale)")
+        rig.start("web")
+        expect_text(page, "#gimbal-freshness", "current")
+
+        page.goto(url + "/parameters")
+        page.click("#gimbal-parameters summary")
+        field = page.locator(".field", has=page.locator("#gimbal-param-pitch_rate_max"))
+        field.locator("input").fill("25")
+        field.locator("button").click()
+        expect_text(page, ".field:has(#gimbal-param-pitch_rate_max) output", "Saved and read back: 25")
+        assert rig.parameter("pitch_rate_max")["value"] == 25, "script does not see the browser's setting"
+        field.locator("input").fill("99")
+        field.locator("button").click()
+        expect_text(page, ".field:has(#gimbal-param-pitch_rate_max) output", "within the limits")
+        assert rig.parameter("pitch_rate_max")["value"] == 25
+        assert page.locator("#gimbal-param-cal_yaw_offset").is_disabled()
+        # Only the reply is lost: the page retries and the setting is stored once.
+        writes, lost = len(rig.journal("stored")), []
+        def lose_reply(route):
+            if lost:
+                route.continue_()
+            else:
+                lost.append(route.fetch())
+                route.abort()
+        page.route("**/gimbal/parameters", lose_reply)
+        field.locator("input").fill("35")
+        field.locator("button").click()
+        expect_text(page, ".field:has(#gimbal-param-pitch_rate_max) output", "Saved and read back: 35")
+        assert lost and len(rig.journal("stored")) == writes + 1
+        assert rig.save("pitch_rate_max", 45)[0] == 200
+        page.reload()
+        page.click("#gimbal-parameters summary")
+        page.wait_for_function("document.querySelector('#gimbal-param-pitch_rate_max')?.value === '45'")
+
+        page.goto(url + "/live", wait_until="domcontentloaded")
+        expect_text(page, "#gimbal-control", "Control owner: none")
+        page.check("#manual-enable")
+        expect_text(page, "#control-status", "enabled")
+        moves = len(rig.moves())
+        def hold():
+            box = page.locator("[data-direction=right]").bounding_box()
+            page.mouse.move(box["x"] + 5, box["y"] + 5)
+            page.mouse.down()
+        hold()
+        wait_for(lambda: len(rig.moves()) > moves + 2, "holding the button did not move the gimbal")
+        page.mouse.up()
+        wait_for(lambda: rig.journal("motion")[-1]["payload"] == "0000", "release did not stop the gimbal", 1)
+        rig.control(owner="vehicle")
+        expect_text(page, "#gimbal-control", "vehicle")
+        page.wait_for_function("!document.querySelector('#manual-enable').checked")
+        page.evaluate("document.querySelector('#manual-enable').click()")
+        expect_text(page, "#control-status", "Another controller")
+        rig.control()
+        expect_text(page, "#gimbal-control", "Control owner: none")
+        page.check("#manual-enable")
+        page.wait_for_function("document.querySelector('#manual-enable').checked && !document.querySelector('#live-center').disabled")
+        moves = len(rig.moves())
+        hold()
+        wait_for(lambda: len(rig.moves()) > moves, "holding the button did not move the gimbal")
+        context.set_offline(True)
+        time.sleep(0.6)
+        assert rig.journal("motion")[-1]["payload"] == "0000", "motion continued after the browser disconnected"
+        moves = len(rig.moves())
+        wait_for(lambda: rig.status()["camera_control"] == "none", "lease did not expire", 8)
+        context.set_offline(False)
+        time.sleep(0.6)
+        assert len(rig.moves()) == moves, "motion was replayed after reconnecting"
+        page.mouse.up()
+    print("PASS browser status, settings, motion and disconnect")
+
+
+def test_stock(rig, browser):
+    wait_for(lambda: rig.status()["pose"]["freshness"] == "fresh", "no pose from the stock gimbal")
+    data = rig.status()
+    assert data["camera_running"] and data["freshness"] == "unavailable", data
+    for name in ("age_ms", "state", "mode", "control_owner", "health", "faults", "boot_id", "uptime_ms"):
+        assert data[name] is None, (name, data)
+    code, data = rig.get("/gimbal/parameters.json")
+    assert code == 200 and not data["available"] and data["error"] == "unavailable" and data["parameters"] == []
+    code, reply = rig.save("yaw_rate_max", 20)
+    assert code == 503 and reply["error"] == "unavailable"
+    lease = rig.acquire()
+    before = rig.status()["pose"]["yaw_deg"]
+    assert rig.drive("right", lease, value=30, seq=1)[0] == 200
+    wait_for(lambda: rig.status()["pose"]["yaw_deg"] > before + 2, "stock gimbal did not move")
+    with web_form(rig.port, "/live/control", rig.status()["csrf"], {"action": "release", "lease": lease}) as response:
+        assert response.headers.get_content_type() == "text/plain"
+    if browser:
+        with browser_page(rig) as (_context, page, url):
+            page.goto(url + "/")
+            for name in ("mode", "owner", "health", "faults", "freshness"):
+                expect_text(page, f"#gimbal-{name}", "Unavailable")
+            expect_text(page, "#gimbal-pose", "Roll 0.0°")
+            page.goto(url + "/parameters")
+            page.click("#gimbal-parameters summary")
+            expect_text(page, "#gimbal-parameters-status", "does not offer settings")
+    log = (rig.work / "gimbal.log").read_text()
+    assert "rejected" not in log, log
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=pathlib.Path, help="A8 SITL build directory")
+    parser.add_argument("--no-browser", action="store_true", help="skip the browser part, and say so")
+    args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    if not args.no_browser:
+        try:
+            import playwright.sync_api  # noqa: F401
+        except ImportError:
+            sys.exit("BLOCKED: the browser part needs the Python playwright package (or use --no-browser)")
+    for replacement in (True, False):
+        work = pathlib.Path(tempfile.mkdtemp(prefix="gimbal-mcu-web-"))
+        print(f"{'replacement messages' if replacement else 'stock'}: logs in {work}", flush=True)
+        with Rig(args.build.resolve(), work, replacement) as rig:
+            if not replacement:
+                test_stock(rig, not args.no_browser)
+                continue
+            for test in (test_status, test_parameters, test_motion, test_reconnection):
+                test(rig)
+                print("PASS", test.__name__, flush=True)
+            if not args.no_browser:
+                test_browser(rig)
+        shutil.rmtree(work)
+    print("PASS gimbal MCU web: " + ("browser part NOT RUN" if args.no_browser else "scripts and browser"))
+
+
+if __name__ == "__main__":
+    main()

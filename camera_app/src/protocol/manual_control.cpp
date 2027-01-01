@@ -115,6 +115,8 @@ static int run_command(struct ca_manual_control *c, struct apcam_manual_packet *
     if (pulse || p->action == APCAM_MANUAL_STOP || p->action == APCAM_MANUAL_CENTER) {
         // Independent HTTP connections may deliver a pulse after pointer-up.
         // A zero sequence preserves older clients for the duration of their lease.
+        // A stop without a sequence always stops.
+        if (p->action == APCAM_MANUAL_STOP && !p->sequence) return stop_motion(c) ? -EIO : 0;
         if (c->motion_sequence && p->sequence <= c->motion_sequence)
             return p->sequence == c->motion_sequence ? c->motion_result : 0;
         c->motion_sequence = p->sequence;
