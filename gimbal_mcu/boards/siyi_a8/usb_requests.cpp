@@ -4,6 +4,7 @@
 //   0x20  update request, as stock. Payload: image size. A valid one resets into the loader
 //         without a reply, and the host repeats it there
 //   0x70  status, read only. Layout in gimbal_mcu/tools/a8_status.py. Stock ignores 0x70
+//   0xB0  build and health, for gimbal_mcu/tools/a8_update.py, which defines it
 //   other requests are refused with REFUSED. Bytes that are not a request get no answer
 #include "../../drivers/pc_link.h"
 #include "board.h"
@@ -18,21 +19,48 @@ namespace Siyi_A8 {
 
 namespace {
 
-constexpr uint8_t IDENTIFY = 0x0A, UPDATE = 0x20, STATUS = 0x70;
+constexpr uint8_t IDENTIFY = 0x0A, UPDATE = 0x20, STATUS = 0x70, BUILD = 0xB0;
 constexpr uint8_t BAD_SIZE = 0xF3;       // as stock
 constexpr uint8_t REFUSED = 0xEE;        // not a request of this firmware
 constexpr uint8_t FLASH_FAILED = 0xE1;   // the ready word could not be cleared
 constexpr uint32_t IMAGE_MIN = 0x204, IMAGE_MAX = 0x7A000;
+constexpr uint8_t TEST_REQUEST[] = {0xAA, 0, 2, 4, 0x55, 0, 0, 0xD0, 0x2E, 0xF0, UPDATE, 4, 2, 0, 0, 0x66};
 constexpr uint32_t PAUSE_MS = 200;       // drops a request that was cut short
 
 // Below every factory version, so that no host takes this for one or calls a return to
 // stock a downgrade.
-constexpr uint8_t VERSION[8] = {1, 0, 0, 0x73, 1, 2, 0, 0x73};  // 0.0.1, loader 0.2.1
+constexpr uint32_t VERSION = 0x73000001;  // 0.0.1
+
+// The word loader 0.2.1 sends as its own version, in its code. Read from flash, so that an
+// unknown loader is never reported as the tested one.
+constexpr uint32_t LOADER_VERSION = 0x08002050;
+
+// What this image is, for the installer. a8_update.py checks it against the package before it
+// writes anything. tools/a8_package.py fills in the build ID after the link.
+enum Kind : uint8_t { DIAGNOSTIC = 2, SIMULATION = 3, BENCH = 4 };
+struct Identity_Block {
+    char magic[8];
+    uint8_t schema, kind, motors, zero;
+    uint32_t version;
+    uint8_t build_id[16];
+    const void *address;
+};
+extern const Identity_Block identity_block;
+__attribute__((section(".fwid"), used)) const Identity_Block identity_block = {
+    {'A', '8', 'G', 'M', 'F', 'W', 'I', 'D'},
+    1,
+    SIYI_A8_TEST_UPDATE_ENTRY ? SIMULATION : SIYI_A8_MOTOR_UNLOCK ? BENCH : DIAGNOSTIC,
+    SIYI_A8_MOTOR_UNLOCK,
+    0,
+    VERSION,
+    {},
+    &identity_block};
+static_assert(sizeof(Identity_Block) == 36, "identity block layout");
 
 Gimbal::Pc_Link_Parser parser;
 uint32_t last_receive;
 uint16_t sequence;
-uint8_t identity[20];
+uint8_t identity[12];   // hardware ID
 Boot_Counts boots;
 
 // Stock derives the ID from a CRC-32 of the chip's unique ID.
@@ -46,7 +74,8 @@ void hardware_id(uint8_t *text)
         }
     }
     const uint8_t model[5] = {'7', '3', '0', '2', '2'};
-    uint32_t number = crc & 0xFFFF;
+    // For a single digit the stock code falls back to the number the loader always sends.
+    uint32_t number = (crc & 0xFFFF) < 10 ? 31970 : crc & 0xFFFF;
     for (uint32_t i = 0; i < 5; i++) {
         text[i] = model[i];
         text[9 - i] = static_cast<uint8_t>('0' + number % 10);
@@ -137,12 +166,63 @@ void enter_loader_from_usb()
     __asm volatile("msr primask, %0" : : "r"(primask));
 }
 
+// Faults of this unit. In a build with locked motors the controller refuses its incomplete
+// profile on purpose. That one is left out here and shown by STATUS.
+uint32_t installer_faults()
+{
+    const Sensor_Frame &frame = sensors_latest();
+    const bool settled = time_us() > 2000000;
+    const bool faults[] = {!clock_state.crystal_ok, !imu_identified(), settled && !frame.imu_valid,
+                           settled && !frame.encoder_valid[0], settled && !frame.encoder_valid[1],
+                           settled && !frame.encoder_valid[2], retained.fault_count != 0,
+                           retained.guard_status != static_cast<uint32_t>(Guard_Status::RECORDED)};
+    uint32_t bits = integration_status().fault_bits << 8;
+    if (!SIYI_A8_MOTOR_UNLOCK) {
+        bits &= ~(1U << 8);
+    }
+    for (uint32_t i = 0; i < sizeof(faults); i++) {
+        bits |= (faults[i] ? 1U : 0U) << i;
+    }
+    return bits;
+}
+
+void answer_build()
+{
+    Writer out;
+    out.used = 0;
+    out.put(1, 1);
+    out.put(identity_block.kind, 1);
+    out.put(identity_block.motors, 1);
+    out.put(board_healthy() && usb_serviced() ? 1 : 0, 1);  // 0 means not yet
+    out.put(VERSION, 4);
+    for (uint32_t i = 0; i < 16; i++) {
+        out.put(_build_id[i], 1);
+    }
+    out.put(installer_faults(), 4);
+    answer(BUILD, out.data, out.used);
+}
+
+void answer_identify()
+{
+    const uint32_t loader = reg32(LOADER_VERSION);
+    Writer out;
+    out.used = 0;
+    out.put(VERSION, 4);
+    out.put(loader >> 24 == VERSION >> 24 ? loader : 0, 4);
+    for (uint8_t byte : identity) {
+        out.put(byte, 1);
+    }
+    answer(IDENTIFY, out.data, out.used);
+}
+
 void handle(const Gimbal::Pc_Link_Frame &frame)
 {
     if (frame.command == IDENTIFY) {
-        answer(IDENTIFY, identity, sizeof(identity));
+        answer_identify();
     } else if (frame.command == STATUS && frame.length == 0) {
         answer_status();
+    } else if (frame.command == BUILD && frame.length == 0) {
+        answer_build();
     } else if (frame.command == UPDATE && frame.length >= 4) {
         const uint32_t size = static_cast<uint32_t>(frame.payload[0]) | static_cast<uint32_t>(frame.payload[1]) << 8 |
                               static_cast<uint32_t>(frame.payload[2]) << 16 |
@@ -162,10 +242,7 @@ void handle(const Gimbal::Pc_Link_Frame &frame)
 
 void requests_init()
 {
-    for (uint32_t i = 0; i < sizeof(VERSION); i++) {
-        identity[i] = VERSION[i];
-    }
-    hardware_id(identity + sizeof(VERSION));
+    hardware_id(identity);
     boots = boot_guard_counts();
 }
 
@@ -192,12 +269,11 @@ void requests_receive(const uint8_t *data, size_t length)
 // Runs a whole update request through the parser, up to but not including its action.
 bool requests_self_test()
 {
-    static const uint8_t REQUEST[] = {0xAA, 0, 2, 4, 0x55, 0, 0, 0xD0, 0x2E, 0xF0, UPDATE, 4, 2, 0, 0, 0x66};
     Gimbal::Pc_Link_Parser scratch;
     Gimbal::Pc_Link_Frame frame{};
     scratch.reset();
     bool complete = false;
-    for (uint8_t byte : REQUEST) {
+    for (uint8_t byte : TEST_REQUEST) {
         complete = scratch.feed(byte, frame);
     }
     return complete && frame.command == UPDATE && frame.length == 4 && frame.payload[0] == 4 && frame.payload[1] == 2;

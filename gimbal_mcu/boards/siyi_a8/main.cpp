@@ -5,7 +5,6 @@
 #include "boot_guard.h"
 #include "registers.h"
 #include "retained.h"
-#include "usb.h"
 
 namespace Siyi_A8 {
 
@@ -15,8 +14,9 @@ enum Main_Step : uint32_t { STEP_UARTS = 1, STEP_LINKS = 2, STEP_ADC = 4, STEP_H
 
 constexpr uint32_t CHECK_US = 20000;            // heater, LEDs and watchdog at 50 Hz
 constexpr uint32_t HEALTHY_US = 5000000;
-constexpr uint32_t CONTROL_STALL_US = 10000;
-constexpr uint32_t MAIN_STALL_US = 250000;
+constexpr uint32_t CONTROL_STALL_US = 2000;
+constexpr uint32_t SLOW_CONTROL_STALL_US = 10000;  // internal oscillator, motors inhibited
+constexpr uint32_t MAIN_STALL_US = 50000;
 constexpr uint32_t SENSOR_STALL_US = 50000;
 
 Calibration calibration;
@@ -40,10 +40,9 @@ uint32_t quiet_time(uint32_t counter, uint32_t &seen, uint32_t &quiet_us)
 
 Sensor_Frame copy_frame()
 {
-    uint32_t primask;
-    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask));
+    const uint32_t mask = mask_shared();
     const Sensor_Frame frame = sensors_latest();
-    __asm volatile("msr primask, %0" : : "r"(primask));
+    unmask_shared(mask);
     return frame;
 }
 
@@ -54,6 +53,15 @@ void heater_step(uint64_t now)
     heater_output_set(heater.update(now, frame.time_us, frame.temperature_raw, degc,
                                     frame.imu_valid && calibration.heater_setting_valid));
 }
+
+#if SIYI_A8_USB_LOADER_ENTRY
+// Stock treats 10 V or below as low.
+bool supply_good(uint64_t now)
+{
+    const Adc_Frame &adc = adc_latest();
+    return adc.time_us != 0 && now - adc.time_us < 200000 && adc.supply_v > 10.0f;
+}
+#endif
 
 Gimbal::Progress progress(uint32_t steps)
 {
@@ -74,7 +82,7 @@ using namespace Siyi_A8;
 extern "C" {
 
 // Highest priority. Starts the sensor read and watches everything below it, so that a
-// stall is caught within milliseconds and not by the 2 s watchdog.
+// stall is caught within milliseconds and not by the watchdog. Nothing masks it.
 void tick_irq()
 {
     tick_advance();
@@ -85,7 +93,8 @@ void tick_irq()
         motor_off();
         reg32(SCB_ICSR) = ICSR_PENDSV;  // control still runs, on a stale frame
     }
-    if (quiet_time(control_ticks, seen_control, control_quiet_us) >= CONTROL_STALL_US) {
+    const uint32_t control_limit = clock_state.crystal_ok ? CONTROL_STALL_US : SLOW_CONTROL_STALL_US;
+    if (quiet_time(control_ticks, seen_control, control_quiet_us) >= control_limit) {
         fault_raise(CAUSE_CONTROL_STALL);
     }
     if (quiet_time(sensors_completed(), seen_sensors, sensor_quiet_us) >= SENSOR_STALL_US) {
@@ -123,7 +132,6 @@ void main_loop()
     adc_init();
     sensors_init();
     integration_init(calibration);
-    usb_init();
     tick_start();
     __asm volatile("cpsie i");
 
@@ -132,15 +140,17 @@ void main_loop()
     uint32_t steps = 0;
     uint32_t blink = 0;
     uint32_t last_timeouts = 0;
+    bool marked = false;
     supervisor.init({ticks_per_check / 2, ticks_per_check / 2, ALL_STEPS, HEALTHY_US},
                     progress(0), time_us());
 
+    watchdog_tighten();
     for (;;) {
         main_passes = main_passes + 1;
-        uarts_poll();
-        steps |= STEP_UARTS;
+        if (uarts_poll()) {
+            steps |= STEP_UARTS;
+        }
         integration_poll(time_us());
-        usb_poll(time_us());
         steps |= STEP_LINKS;
         adc_poll();
         steps |= STEP_ADC;
@@ -161,9 +171,16 @@ void main_loop()
             if (verdict.feed) {
                 watchdog_feed();
             }
-            if (verdict.became_healthy && integration_can_enter_loader()) {
-                boot_guard_mark_healthy(!motor_active());
+#if SIYI_A8_USB_LOADER_ENTRY
+            // An image that no update could reach must not be trusted.
+            const bool recoverable = usb_entry_alive();
+            if (verdict.feed && supervisor.healthy() && recoverable && !marked) {
+                marked = true;
+                boot_guard_mark_healthy(!motor_active() && supply_good(now));
             }
+#else
+            (void)marked;
+#endif
             steps = 0;
 
             blink = (blink + 1) % 50;

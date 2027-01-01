@@ -2,7 +2,7 @@
 // factory loader. Identity, endpoints, packet memory, clock, pins and pull-up match the
 // loader and the stock application, so a host sees the same port whichever of them runs.
 //
-// Everything after usb_init() happens in the USB interrupt. It needs neither the main loop
+// After the start everything happens in the USB interrupt. It needs neither the main loop
 // nor the control loop. Its priority is the lowest, so control, sensors and the tick
 // interrupt it at any point, and it never masks interrupts except to enter the loader.
 #pragma once
@@ -12,22 +12,19 @@
 
 namespace Siyi_A8 {
 
-// After the sensors, before the tick starts. Does nothing without the crystal, because the
-// internal oscillator cannot clock USB.
-void usb_init();
+// usb_loader_entry() in board.h starts the driver on its first call. Later calls prove the
+// interrupt path by pending it, check the registers and start the driver again if either
+// fails. Without the crystal it does nothing, because the internal oscillator cannot clock
+// USB, and the unit never counts as healthy.
 
-// Main loop, any rate. Proves the interrupt path by pending it, checks the registers and
-// starts the driver again if either fails.
-void usb_poll(uint64_t now_us);
-
-// True while usb_poll() sees the interrupt run, the registers intact and the request code
-// answer a built-in request. Needs no host and no cable.
+// True while the interrupt is seen to run, the registers are intact and the request code
+// recognizes a built-in update request. Needs no host and no cable.
 bool usb_serviced();
 
 struct Usb_Counters {
     uint32_t interrupts;
     uint32_t bus_resets;
-    uint32_t restarts;       // by usb_poll()
+    uint32_t restarts;       // by usb_loader_entry()
     uint32_t dropped_replies;  // the host did not read
 };
 const Usb_Counters &usb_counters();

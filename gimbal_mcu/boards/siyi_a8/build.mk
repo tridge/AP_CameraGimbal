@@ -36,7 +36,8 @@ $(OUT)/app.bin: $(OUT)/app.elf
 $(OBJECTS): $(STAMP)
 
 $(OUT)/app.elf: $(OBJECTS) $(SRC)/boards/siyi_a8/siyi_a8.ld
-	$(ARM_PREFIX)g++ $(CXXFLAGS) $(LINK) -Wl,-Map,$(OUT)/app.map $(OBJECTS) -lm -o $@
+	$(ARM_PREFIX)g++ $(CXXFLAGS) $(LINK) -Wl,-Map,$(OUT)/app.map $(OBJECTS) -lm -o $@.link
+	python3 -B gimbal_mcu/tools/a8_package.py stamp $@.link $@
 
 # The guard runs before the FPU is on.
 $(OUT)/boot_guard.cpp.o: CXXFLAGS += -mgeneral-regs-only

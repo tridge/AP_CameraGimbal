@@ -18,8 +18,8 @@ void heater_output_init()
     reg32(GPIOB + GPIO_SET) = 1U << (PIN + 16);
     pin_mode(GPIOB, PIN, PIN_OUTPUT);
     connected = false;
-    killed = !clock_state.crystal_ok;
-#if !SIYI_A8_MOTOR_UNLOCK
+    killed = !SIYI_A8_HEATER || !clock_state.crystal_ok;
+#if SIYI_A8_HEATER && !SIYI_A8_MOTOR_UNLOCK
     // Channel 1 alone. The motor channels of this timer stay disabled.
     reg32(TIM4 + TIM_CTRL1) = 0;
     reg32(TIM4 + TIM_SMCTRL) = 0;
@@ -35,21 +35,18 @@ void heater_output_init()
     delay_us(200);  // six carrier periods
 }
 
+// Main loop only. The one interrupt that kills the heater is the fault path, which never
+// returns here.
 void heater_output_set(uint32_t on_counts)
 {
     if (killed) {
         return;
     }
-    uint32_t primask;
-    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask));
-    if (!killed) {
-        reg32(TIM4 + TIM_CC1) = on_counts < HEATER_OFF ? HEATER_OFF - on_counts : 0;
-        if (!connected) {
-            connected = true;
-            pin_mode(GPIOB, PIN, PIN_ALTERNATE);
-        }
+    reg32(TIM4 + TIM_CC1) = on_counts < HEATER_OFF ? HEATER_OFF - on_counts : 0;
+    if (!connected) {
+        connected = true;
+        pin_mode(GPIOB, PIN, PIN_ALTERNATE);
     }
-    __asm volatile("msr primask, %0" : : "r"(primask));
 }
 
 void heater_output_kill()

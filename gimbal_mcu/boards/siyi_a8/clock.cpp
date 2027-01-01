@@ -9,7 +9,7 @@ Clock_State clock_state;
 namespace {
 
 volatile uint32_t ticks;
-volatile uint64_t base_us;
+volatile uint64_t base_us;  // written by the tick only, just after ticks
 
 bool wait_for(uint32_t address, uint32_t mask, uint32_t value)
 {
@@ -88,16 +88,18 @@ uint32_t tick_count()
 
 uint64_t time_us()
 {
-    uint32_t primask;
-    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask));
-    uint64_t now = base_us;
-    uint32_t remaining = reg32(SYST_VAL);
-    if ((reg32(SCB_ICSR) & (1U << 26)) != 0) {  // rolled over, not yet counted
-        now += clock_state.tick_us;
+    uint32_t seen, remaining;
+    uint64_t now;
+    do {  // again if the tick ran in between
+        seen = ticks;
+        now = base_us;
         remaining = reg32(SYST_VAL);
-    }
+        if ((reg32(SCB_ICSR) & (1U << 26)) != 0) {  // rolled over, not yet counted
+            now += clock_state.tick_us;
+            remaining = reg32(SYST_VAL);
+        }
+    } while (seen != ticks);
     const uint32_t load = reg32(SYST_LOAD);
-    __asm volatile("msr primask, %0" : : "r"(primask));
     return now + (load - remaining) / (clock_state.core_hz / 1000000);
 }
 

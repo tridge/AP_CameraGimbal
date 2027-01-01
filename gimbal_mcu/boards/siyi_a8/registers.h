@@ -28,8 +28,9 @@ inline void reg_touch(uint32_t address)
 
 // Memory [vectors.base] [storage.state_page] [storage.preserve] [flash.page_size]
 constexpr uint32_t APP_BASE = 0x08003800;
-constexpr uint32_t STATE_PAGE = 0x0807F800;
-constexpr uint32_t STATE_WORDS = 2048 / 4;
+constexpr uint32_t STATE_PAGE = 0x0807F800;  // the loader's: word 0 is the ready word
+constexpr uint32_t MARK_PAGE = 0x0807D000;   // the boot guard's: last page of the application window
+constexpr uint32_t PAGE_WORDS = 2048 / 4;
 constexpr uint32_t READY_WORD = 0x55AA55AA;
 
 // Cortex-M4 core, architectural
@@ -46,7 +47,8 @@ constexpr uint32_t AIRCR_RESET = 0x05FA0504;     // [loader.request]
 // Clock control [clock.*] [sysclk] [log]
 constexpr uint32_t RCC_CTRL = 0x40021000, RCC_CFG = 0x40021004, RCC_AHB_EN = 0x40021014;
 constexpr uint32_t RCC_APB2_EN = 0x40021018, RCC_APB1_EN = 0x4002101C, RCC_CFG2 = 0x4002102C;
-constexpr uint32_t RCC_RESET_FLAGS = 0x40021024, RESET_FLAGS_CLEAR = 1U << 24;  // loader 0x08000B58
+constexpr uint32_t RCC_RESET_FLAGS = 0x40021024, RESET_FLAGS_CLEAR = 1U << 24;
+constexpr uint32_t RESET_BY_WATCHDOG = 1U << 29, RESET_CAUSES = 0xFE000000;  // loader 0x08000B58
 constexpr uint32_t HSE_ON = 1U << 16, HSE_READY = 1U << 17, PLL_ON = 1U << 24, PLL_READY = 1U << 25;
 constexpr uint32_t CFG_144MHZ = 0x08052500;      // HSE x18, APB1 /4, APB2 /2
 constexpr uint32_t CFG2_ADC = 0x00023804;

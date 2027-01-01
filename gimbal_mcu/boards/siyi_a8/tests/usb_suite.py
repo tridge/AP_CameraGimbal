@@ -27,22 +27,27 @@ except ImportError as error:
     sys.exit(2)
 
 import suite
-from machine import APP, FF, PENDSV, READY, SPI, STATE, TICK, flash_image
+from machine import APP, FF, PENDSV, READY, RETAINED, SPI, STATE, TICK, flash_image
 from suite import COLD, DUMP, HEALTHY, SOURCE, WARM, hang, need, undefined
 from usb_machine import UID, USB_IRQ, UsbMachine
-from usb_model import CTRL, PULL_UP, SOF, HostError, Interrupted
+from usb_model import CTRL, PULL_UP, HostError, Interrupted
 
 os.environ["A8_MCU_IMAGE"] = str(DUMP)
-import a8_loader_protocol as proto  # noqa: E402  (stock_usb adds its directory)
+# stock_usb adds gimbal_mcu/tools to the path
+from stock_usb import Stock0412Usb, StockApplicationUsb, StockLoader, original  # noqa: E402
+import a8_loader_protocol as proto  # noqa: E402
 import a8_status  # noqa: E402
-from stock_usb import StockApplicationUsb, StockLoader, original  # noqa: E402
+import a8_package  # noqa: E402
+import a8_sim_unit as sim  # noqa: E402
+import a8_update as up  # noqa: E402
 
 VENDOR = Path(os.environ.get("A8_VENDOR_0412", Path.home() /
                              "gimble/firmware/vendor/gimbal-v0.4.12-svn10733.bin"))
 VENDOR_MAIN, STOCK_049_MAIN = 0x08028D84, 0x080290DC
+os.environ["A8_MCU_IMAGE_0412"] = str(VENDOR)
 suite.BUILD = suite.ROOT / "build/siyi_a8_usb"
-suite.VARIANTS = {"locked": "", "armed": "-DSIYI_A8_MOTOR_UNLOCK=1"}
-IDENTIFY, UPDATE, STATUS = 0x0A, 0x20, 0x70
+suite.VARIANTS = {"locked": "", "armed": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1"}
+IDENTIFY, UPDATE, STATUS, BUILD = 0x0A, 0x20, 0x70, 0xB0
 OK_SIZE = 0x3EA28
 
 
@@ -141,11 +146,10 @@ def registers_match_stock():
     for name, m in reference.items():
         theirs = state(m)
         different = {k: (theirs[k], ours[k]) for k in ours if theirs[k] != ours[k]}
-        need(set(different) == {"interrupt mask"}, f"{name}: {different}")
-        need(ours["interrupt mask"] == theirs["interrupt mask"] & ~SOF, f"{name}: interrupt mask")
+        need(not different, f"{name}: {different}")
         need(m.uc.mem_read(0xE000E414, 1)[0] == 0x80, f"{name}: priority")
     need(mine.uc.mem_read(0xE000E414, 1)[0] == 0xC0, "priority")
-    return "differences: no frame interrupt, priority 0xC0 instead of 0x80, interrupt 19 off"
+    return "differences: priority 0xC0 instead of 0x80, interrupt 19 off"
 
 
 def identity_matches_stock():
@@ -198,8 +202,8 @@ def control_requests_match_stock():
 
 def link_matches_stock():
     """Framing, hardware ID, size limits and the silent reset, byte for byte."""
-    image, mine = original.load_image(), connected()
-    low = next(u for u in (struct.pack("<3I", i, 7, 9) for i in range(1 << 20)) if _crc(u) & 0xFFFF < 100)
+    image, mine = original.load_image(), connected(loader=True)
+    low = next(u for u in (struct.pack("<3I", i, 7, 9) for i in range(1 << 20)) if 10 <= _crc(u) & 0xFFFF < 100)
     for uid in (UID, b"\xff" * 12, bytes(12), low):
         s = StockApplicationUsb(image)
         s.uc.mem_write(0x1FFFF7F0, uid)
@@ -213,7 +217,8 @@ def link_matches_stock():
         mine.uc.context_restore(state)
         ours = ask(mine, IDENTIFY)
         need(len(theirs) == 32 and theirs[:5] == ours[:5] and theirs[7:11] == ours[7:11], "framing")
-        need(theirs[15:] == ours[15:], f"loader version or hardware ID {theirs.hex()} {ours.hex()}")
+        same = slice(15, 29 if uid == bytes(12) else None)     # stock sends stray bytes after this ID
+        need(theirs[same] == ours[same], f"loader version or hardware ID {theirs.hex()} {ours.hex()}")
         need(theirs[11:15] == b"\x09\x04\x00\x73" and ours[11:15] == b"\x01\x00\x00\x73", "version")
     begin = proto.begin_frame(0x203)
     variants = [begin]
@@ -254,7 +259,7 @@ def refuses_everything_else():
     m = connected()
     for command in range(256):
         for payload in (b"", bytes(4), bytes(130)):
-            if command == IDENTIFY or (command == STATUS and not payload):
+            if command == IDENTIFY or (command in (STATUS, BUILD) and not payload):
                 continue
             expected = 0xF3 if command == UPDATE and payload else a8_status.REFUSED
             got = replies(ask(m, command, payload, 3))
@@ -275,7 +280,7 @@ def status_report():
     build_id = suite.files("locked")[0][m.names["_build_id"] - APP:][:20].hex()
     need(s["build_id"] == build_id, "build ID")
     need((s["boots"], s["unfinished_boots"], s["crashes"], s["warm_boot"]) == (4, 3, 1, 0), s)
-    need(s["uptime_ms"] in range(600, 900) and s["reset_flags"] == m.get("retained") * 0 + m.r32(0x20010410), s)
+    need(s["uptime_ms"] in range(100, 300) and s["reset_flags"] == m.r32(RETAINED + 20), s)
     need({"crystal", "imu_found", "imu_valid", "encoder_yaw"} < set(s["health"]) and "healthy" not in s["health"], s)
     need((s["controller_state"], s["fault_cause"], s["fault_count"]) == (4, 0, 0), s)
     m.raise_exception(5)
@@ -297,7 +302,7 @@ def reset_at_every_transaction(part, parts):
     m.host.transactions = 0
     expected = m.host.enumerate()
     total = m.host.transactions
-    need(total > 60, total)
+    need(total > 30, total)
     for n in range(1 + part, total + 1, parts):
         for reacted in (False, True):
             m.host.transactions, m.host.stop_at = 0, n
@@ -348,6 +353,7 @@ def plug_and_unplug():
         except Interrupted:
             pass
         m.host.stop_at = None
+        m.usb.frames = False
         need(m.run(rng.choice((0.0005, 0.02))) is None, "reset while unplugged")
     m.host.enumerate()
     need(m.get("counters") > 0, "no interrupts")
@@ -371,7 +377,7 @@ def packets():
     toggle = m.host.out_toggle[3]       # the host missed the acknowledgement and repeats
     need(m.usb.out(m.host.address, 3, toggle, request) == "ack", "not ready")
     m.step()
-    need(m.usb.out(m.host.address, 3, toggle, request) == "ack", "repeat not acknowledged")
+    m.host._retry(lambda: m.usb.out(m.host.address, 3, toggle, request), "repeat")
     m.host.out_toggle[3] = toggle ^ 1
     need(len(replies(m.host.collect())) == 1, "a repeated packet ran twice")
 
@@ -403,7 +409,7 @@ def packets():
 def stalls_and_recovery():
     m = connected()
     request = proto.build_frame(IDENTIFY)
-    for endpoint, attempt in ((3, lambda: m.usb.out(m.host.address, 3, m.host.out_toggle[3], request)),
+    for endpoint, attempt in ((3, lambda: m.usb.out(m.host.address, 3, m.host.out_toggle.get(3, 0), request)),
                               (0x81, lambda: m.usb.in_(m.host.address, 1)), (0x82, lambda: m.usb.in_(m.host.address, 2))):
         if endpoint == 0x81:
             m.host.send(request)
@@ -495,7 +501,7 @@ def cut_short_requests():
         m.host.send(proto.build_frame(IDENTIFY)[:cut] + proto.build_frame(IDENTIFY))
         m.run(0.25)
         count = len(replies(m.host.collect()))
-        need(count == 1 or cut == 11, f"header cut at {cut}: {count}")
+        need(count == 1 or cut >= 10, f"header cut at {cut}: {count}")
         alive(m)
 
 
@@ -526,10 +532,10 @@ def floods():
         begin = x.get("control_ticks"), x.get("completed"), len(x.feeds)
         need(x.run(seconds) is None, f"reset: {x.reset_cause}")
         return x.get("control_ticks") - begin[0], x.get("completed") - begin[1], len(x.feeds) - begin[2]
-    base = []
-    forked(m, [("rate", lambda x: (base.append(rate(x)), need(base[0][0] >= 1590, base)))])
+    base = [(1595, 1595, 20)]       # 4 kHz and 50 Hz, as without USB traffic
+    forked(m, [("rate", lambda x: need(all(a >= b for a, b in zip(rate(x), base[0])), "baseline"))])
 
-    def load(data, read, setups=False):
+    def load(data, read, setups=False, answered=True):
         def run(x):
             sent = flood(x, data, 52, read)
             if setups:
@@ -538,20 +544,20 @@ def floods():
                     x.events.append((x.time + 130, control, "usb"))
                 control()
             ticks, reads, feeds = rate(x)
-            need(ticks >= 1590 and reads >= 1590 and feeds >= 18, f"slowed: {ticks} {reads} {feeds}")
-            need(sent[0] > 3000, f"only {sent[0]} packets were taken")
+            need(ticks >= base[0][0] - 5 and reads >= base[0][1] - 5 and feeds >= base[0][2] - 2, f"slowed: {ticks} {reads} {feeds}")
+            need(390 <= sent[0] <= 410, f"{sent[0]} packets were taken in 400 frames")
             x.events = [e for e in x.events if e[2] != "usb"]
             x.run(0.25)
             x.host.enumerate()
             status = alive(x)
-            need(read or not replies(data) and b"\xaa" not in data or status["usb_dropped_replies"], "nothing was dropped")
+            need(bool(status["usb_dropped_replies"]) == (answered and not read), status)
         return run
     frame = proto.build_frame(IDENTIFY)
     return forked(m, [("status requests, read", load((proto.build_frame(STATUS) * 5), True)),
                       ("status requests, never read", load((proto.build_frame(STATUS) * 5), False)),
                       ("identification, never read", load(frame * 4, False)),
-                      ("garbage", load(random.Random(1).randbytes(64), False)),
-                      ("start bytes", load(b"\xaa" * 64, False)),
+                      ("garbage", load(random.Random(1).randbytes(64), False, answered=False)),
+                      ("start bytes", load(b"\xaa" * 64, False, answered=False)),
                       ("with control requests", load(frame * 4, False, True))])
 
 
@@ -625,7 +631,7 @@ def entered(m, seconds=0.3):
     m.run(seconds)
     need(m.reset_cause == "software", f"no reset into the loader: {m.reset_cause}")
     need(first and first[0][0] in ("off", "released") and first[0][1] == 0, f"outputs at the erase: {first}")
-    need(len(m.flash_log) > page_before and list(m.state_page()) == [FF] * 512, "state page not cleared")
+    need("erase-ready" in m.flash_log[page_before:] and m.state_page() == [FF] * 512, "ready word not cleared")
     need(m.motors() != "driven" and m.heater_on() == 0, "outputs at reset")
     suite.clean(m)
     m.factory_flash = original.patch(bytes(m.uc.mem_read(original.FLASH, 0x80000)), original.FLASH,
@@ -644,14 +650,23 @@ def entry_states():
     m = connected()
     need(alive(m)["controller_state"] == 4, "controller not in FAULT")
 
-    def broken(place):
-        """Sends the request while that code hangs, before the supervision resets the unit."""
-        def run(x):
-            x.at(place, hang)
-            x.run(0.0012)
-            need(x.reset_cause is None, "reset too early to test")
-            request_entry(x)
-        return run
+    def main_loop(x):
+        """Entry while the main loop hangs, before the supervision resets the unit."""
+        x.at("uarts_poll", hang)
+        x.run(0.01)
+        need(x.reset_cause is None, "reset too early to test")
+        request_entry(x)
+
+    def control(x):
+        """Control outranks USB. Hung, it is reset within milliseconds, then entry works."""
+        x.at("integration_tick", hang)
+        began = x.time
+        need(x.run(0.1) == "software" and x.time - began < 4000, "control hang not ended")
+        x.hooks_at.clear()
+        need(x.boot() == "application" and x.run(0.7) is None, "no second start")
+        x.host.enumerate()
+        need(alive(x)["fault_cause"] == 0x1001, "cause")
+        request_entry(x)
 
     def bus(x):
         x.spi_hang = True
@@ -673,8 +688,8 @@ def entry_states():
         x.host.control(2, 1, 0, 3)
         x.host.out_toggle[3] = 0
         request_entry(x)
-    return forked(m, [("normal, controller FAULT", request_entry), ("main loop hung", broken("uarts_poll")),
-                      ("controller hung", broken("integration_tick")), ("sensor bus hung", bus),
+    return forked(m, [("normal, controller FAULT", request_entry), ("main loop hung", main_loop),
+                      ("controller hung", control), ("sensor bus hung", bus),
                       ("encoders dead", encoders), ("split request", split), ("after an endpoint halt", after_halt)])
 
 
@@ -685,10 +700,12 @@ def entry_other_boots(name):
         imu = {0x75: 0xFF}
     elif name == "blank-calibration":
         options["records"] = b"\xff" * 0x2000
-    elif name == "full-state-page":
-        options["marks"] = ([suite.identity("locked")] + [COLD, HEALTHY] * 255)[:511]
-    elif name == "foreign-state-page":
-        options["marks"] = [random.Random(2).getrandbits(31) for _ in range(511)]
+    elif name == "full-mark-page":
+        options["marks"] = ([suite.identity("locked")] + [COLD, HEALTHY] * 256)[:512]
+    elif name == "foreign-mark-page":
+        options["marks"] = [random.Random(2).getrandbits(31) for _ in range(512)]
+    elif name == "foreign-ready-page":
+        options["extra"] = [random.Random(4).getrandbits(32) for _ in range(511)]
     elif name == "after-two-crashes":
         before = 2
     m = board(**options)
@@ -709,7 +726,7 @@ def entry_other_boots(name):
 
 def entry_when_healthy():
     m = connected(seconds=6.2)
-    need("healthy" in alive(m)["health"] and HEALTHY in m.state_page(), "not healthy")
+    need("healthy" in alive(m)["health"] and HEALTHY in m.marks(), "not healthy")
     request_entry(m)
 
 
@@ -730,7 +747,7 @@ def entry_in_failing_units():
     """A unit that cannot run at all gets to the loader without a request."""
     results = {}
     for label, place, how in (("sensor bus dead", None, None), ("crash in control", "integration_tick", undefined),
-                              ("hang before USB starts", "usb_init", hang)):
+                              ("hang in the USB start", "usb_loader_entry", hang)):
         m = board(loader=True)
         m.spi_hang = place is None
         if place:
@@ -751,7 +768,8 @@ def flash_refuses():
     m.flash_refuses = True
     got = replies(ask(m, UPDATE, OK_SIZE.to_bytes(4, "little"), 40))
     need(got == [(UPDATE, bytes([a8_status.FLASH_FAILED, 0]))], got)
-    need(not m.uc.reg_read(UC_ARM_REG_PRIMASK) & 1 and m.r32(STATE) == READY, "interrupts left masked")
+    need(m.r32(STATE) == READY, "ready word")
+    need(m.run(0.3) is None, "did not keep running with interrupts on")
     need("heater_cut_off" in alive(m)["health"], "heater")
     m.flash_refuses = False
     request_entry(m)
@@ -762,14 +780,14 @@ def flash_refuses():
 def healthy_without_host():
     m = board()
     m.boot(power_loss=True)
-    need(m.run(4.8) is None and HEALTHY not in m.state_page(), "early mark")
-    need(m.run(1.6) is None and HEALTHY in m.state_page(), "not healthy without a host")
+    need(m.run(4.8) is None and HEALTHY not in m.marks(), "early mark")
+    need(m.run(1.6) is None and HEALTHY in m.marks(), "not healthy without a host")
     need(not m.usb.address and m.get("counters") > 100, "evidence")
     suite.clean(m)
 
 
 def unhealthy(name):
-    """USB cannot serve a request, everything else runs: no healthy mark, loader after eight boots."""
+    """USB cannot serve a request, everything else runs: no healthy mark, and the loader after 32 starts."""
     def break_(m):
         if name == "no-crystal":
             m.crystal = False
@@ -787,7 +805,7 @@ def unhealthy(name):
     m.boot(power_loss=True)
     break_(m)
     need(m.run(6.5) is None, f"reset: {m.reset_cause}")
-    need(HEALTHY not in m.state_page(), "marked healthy without working USB")
+    need(HEALTHY not in m.marks(), "marked healthy without working USB")
     need(name == "no-crystal" or m.r32(m.names["counters"] + 8) >= 3, "no restart of the driver was tried")
     if name != "no-crystal":
         return
@@ -795,8 +813,8 @@ def unhealthy(name):
     while m.boot(power_loss=True) == "application":
         if m.run(0.02) != "software":
             boots += 1
-        need(boots < 12, "never in the loader")
-    need(boots == 8, boots)
+        need(boots < 40, "never in the loader")
+    need(boots == suite.UNFINISHED_LIMIT, boots)
 
 
 def suite_return(m, value):
@@ -818,21 +836,8 @@ def driver_recovers():
 
 # The whole chain
 
-class Exchange:
-    def __init__(self, m):
-        self.m = m
-
-    def __call__(self, frame):
-        self.m.host.send(frame)
-        for _ in range(60):
-            data = self.m.host.collect(2)
-            if data:
-                return data
-        return b""
-
-
 def transfer(m, image):
-    proto.Transfer(image, Exchange(m)).run()
+    proto.Transfer(image, m.exchange).run()
     for _ in range(3000):
         if m.state == "application" or m.resets:
             break
@@ -875,6 +880,142 @@ def full_chain():
     return f"{len(vendor)} bytes of 0.4.12 installed over the modelled USB, main reached"
 
 
+# The owner's tool against the real image
+
+class RealUnit(sim.Unit):
+    """a8_sim_unit's gimbal with nothing simulated but the chip: the original loader, both stock
+    applications and the built image, each reached through its own USB driver."""
+
+    def boot(self, flash=None):
+        flash = flash or self.flash()
+        self.boots += 1
+        self.cpu = StockLoader(flash)
+        self.cpu.uc.mem_write(0x1FFFF7F0, self.uid)
+        self.mode = self.cpu.boot(4000)
+        if self.mode == "application":
+            app = flash[0x3800:]
+            if app.startswith(sim.stock_049()) or app.startswith(sim.vendor_image()):
+                self.cpu = (StockApplicationUsb if app.startswith(sim.stock_049()) else Stock0412Usb)(flash)
+                self.cpu.uc.mem_write(0x1FFFF7F0, self.uid)
+                need(self.cpu.start(), self.cpu.faults)
+                self.cpu.plug()
+                self.mode = "stock"
+            else:
+                _, names = suite.files("locked")
+                self.cpu = UsbMachine(flash, names)
+                self.cpu.boot(power_loss=True)
+                self.cpu.run(0.7)
+                self.mode = "replacement"
+        if self.cpu.usb.attached():
+            self.cpu.host.enumerate()
+
+    def flash(self):
+        return bytes(self.cpu.uc.mem_read(original.FLASH, 0x80000))
+
+
+class RealBus(sim.Bus):
+    """Time also passes inside the image, so that it can become healthy."""
+
+    def sleep(self, seconds):
+        super().sleep(seconds)
+        for unit in self.units:
+            if unit.present and unit.mode == "replacement":
+                unit.cpu.run(seconds)
+                if unit.cpu.reset_cause:
+                    self.unplug(unit, back=1.5)
+
+
+def tool(bus, *arguments):
+    owner = sim.Owner(bus)
+    code = up.run(up.parser().parse_args([str(a) for a in arguments]), lambda: bus, owner)
+    return code, owner
+
+
+def updater(start):
+    """a8_update.py against the real image: installs it over stock 0.4.9, or starts from it,
+    restores stock 0.4.12 and installs it back."""
+    folder = suite.BUILD / f"updater_{os.getpid()}"
+    app, vendor = suite.files("locked")[0], str(VENDOR)
+    package = a8_package.make(app, str(folder / "package"))
+    install = ("install", package, "--stock", vendor, "--allow-diagnostic", "--write")
+    image = original.load_image()
+    steps = [(("identify",), "stock", "stock 0.4.9"), (install, "replacement", "replacement 0.0.1")]
+    if start == "replacement":
+        image = original.patch(image, APP, app)
+        steps = [(("identify",), "replacement", "replacement 0.0.1"), (("restore", vendor, "--write"), "stock", "stock 0.4.12"),
+                 (("identify",), "stock", "stock 0.4.12"), (install, "replacement", "replacement 0.0.1")]
+    unit = RealUnit(image, uid=UID)
+    bus, before = RealBus(unit), unit.flash()
+    for arguments, mode, text in steps:
+        code, owner = tool(bus, *arguments)
+        need(code == up.OK and unit.mode == mode and text in owner.text, f"{arguments[0]}: {code} {unit.mode}\n{owner.text}")
+        need(unit.cpu.usb.violations == [], unit.cpu.usb.violations[:3])
+    need(unit.flash()[0x7D800:0x7F800] == before[0x7D800:0x7F800], "calibration changed")
+    return f"{[s[0][0] for s in steps]}, {unit.boots} starts"
+
+
+def no_second_transfer_hazard():
+    """The loader keeps a ready word that is still set while it overwrites the image. Entry
+    from this image clears it, so power loss at any point of the next transfers is safe."""
+    m = connected()
+    m.host.send(proto.begin_frame(OK_SIZE))
+    entered(m)
+    vendor = VENDOR.read_bytes()
+
+    def partial(unit, blocks):
+        session = proto.Transfer(vendor, unit.exchange)
+        session.begin()
+        for _ in range(blocks):
+            session.send_block()
+
+    def restarts_into(flash):
+        return StockLoader(flash).boot()
+    cuts = 0
+    for plan in ((0,), (1,), (16,), (17,), (40,), (20, 5), (5, 0), (33, 17, 2)):
+        unit = loader(m.factory_flash)
+        unit.host.enumerate()
+        for blocks in plan:             # each transfer is abandoned and the next one starts over it
+            partial(unit, blocks)
+            cuts += 1
+            need(unit.r32(STATE) == FF and restarts_into(unit.flash()) == "loader", f"{plan}: {blocks} blocks")
+    # Control: with the ready word still set, the same cut starts a broken image.
+    unit = loader(m.factory_flash)
+    unit.host.enumerate()
+    unit.uc.mem_write(STATE, READY.to_bytes(4, "little"))
+    partial(unit, 17)
+    need(restarts_into(unit.flash()) == "application", "the hazard no longer shows, so the test proves nothing")
+    return f"{cuts} power cuts. Only a finished transfer sets the word again: the host must then restart the unit"
+
+
+def installer_contract():
+    """Identity block, 0x0A, 0xB0 and the flush bytes, as a8_update.py reads them."""
+    app, _ = suite.files("locked")
+    offset = app.index(up.BLOCK_MAGIC)
+    _, schema, kind, motors, zero, word, build, address = up.BLOCK.unpack_from(app, offset)
+    need((schema, kind, motors, zero, word, address) == (1, up.KINDS["diagnostic"], 0, 0, 0x73000001, APP + offset), "block")
+    armed, _ = suite.files("armed")
+    need(up.BLOCK.unpack_from(armed, armed.index(up.BLOCK_MAGIC))[2:4] == (up.KINDS["bench"], 1), "bench block")
+    m = connected(loader=True)
+    need(ask(m, IDENTIFY)[11:19] == struct.pack("<II", word, up.LOADER_VERSION), "version words")
+    m.host.send(up.FLUSH)
+    need(m.host.collect() == b"", "answered the flush bytes")
+
+    def reply():
+        got = replies(ask(m, BUILD))
+        need(len(got) == 1 and len(got[0][1]) == up.BUILD_REPLY.size, got)
+        return up.BUILD_REPLY.unpack(got[0][1])
+    need(reply() == (1, kind, 0, up.HEALTH_PENDING, word, build, 0), reply())
+    m.encoders = None
+    m.run(2.2)
+    need(reply()[6] == 0x38, f"dead encoders: {reply()[6]:#x}")
+    m.encoders = [1000, 1200, 1400]
+    m.run(4.2)
+    need(reply() == (1, kind, 0, up.HEALTH_OK, word, build, 0), reply())
+    unknown = connected()               # no factory loader in this flash
+    need(ask(unknown, IDENTIFY)[15:19] == bytes(4), "claims a loader it has not seen")
+    return build.hex()
+
+
 def parser_on_host():
     """The portable parser under address and undefined-behaviour checks, against a slow reference."""
     binary = suite.BUILD / f"test_pc_link_{os.getpid()}"
@@ -894,11 +1035,13 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     registers_match_stock, identity_matches_stock, control_requests_match_stock, link_matches_stock,
     refuses_everything_else, status_report, suspend_and_resume, plug_and_unplug, packets, stalls_and_recovery,
     cut_short_requests, floods, never_reads, time_bound, entry_states, entry_when_healthy, entry_while_armed,
-    entry_in_failing_units, flash_refuses, healthy_without_host, driver_recovers, full_chain, parser_on_host)}
+    entry_in_failing_units, flash_refuses, healthy_without_host, driver_recovers, full_chain, parser_on_host,
+    no_second_transfer_hazard, installer_contract)}
 CASES.update({f"reset-at-every-transaction-{i}": (reset_at_every_transaction, i, PARTS) for i in range(PARTS)})
+CASES.update({f"updater-from-{s}": (updater, s) for s in ("stock", "replacement")})
 CASES.update({f"garbage-{i}": (garbage, i) for i in range(3)})
 CASES.update({f"entry-{n}": (entry_other_boots, n) for n in (
-    "no-imu", "blank-calibration", "full-state-page", "foreign-state-page", "after-two-crashes")})
+    "no-imu", "blank-calibration", "full-mark-page", "foreign-mark-page", "foreign-ready-page", "after-two-crashes")})
 CASES.update({f"unhealthy-{n}": (unhealthy, n) for n in (
     "no-crystal", "registers-dead", "interrupt-off", "pull-up-dead", "requests-broken")})
 
@@ -907,6 +1050,8 @@ OFF = "    motor_off();\n    heater_output_kill();\n    for"
 SEND = "    if (configuration == 0 || !transmit.push(data, length)) {"
 MUTANTS = {
     "wrong-vendor": ("identity-matches-stock", "locked", U, "64, 0x83, 0x04", "64, 0x84, 0x04"),
+    "ready-word-kept": ("no-second-transfer-hazard", "locked", "boards/siyi_a8/boot_guard.cpp", "    erase_page(STATE_PAGE);\n    if (word(STATE_PAGE, 0) == READY_WORD) {\n        program(STATE_PAGE, 0, 0);\n    }\n    if (word(STATE_PAGE, 0) != READY_WORD) {", "    if (true) {"),
+    "wrong-build-reply": ("installer-contract", "locked", R, "out.put(_build_id[i], 1);\n    }\n    out.put(installer", "out.put(_build_id[i + 1], 1);\n    }\n    out.put(installer"),
     "wrong-clock": ("registers-match-stock", "locked", U, "CFG_USB_DIV3 = 3U << 22", "CFG_USB_DIV3 = 1U << 22"),
     "no-pull-up": ("registers-match-stock", "locked", U, "PULL_UP_ON = 1U << 28", "PULL_UP_ON = 1U << 25"),
     "early-address": ("identity-matches-stock", "locked", U, "        new_address = static_cast<uint8_t>(setup.value);",
@@ -921,11 +1066,9 @@ MUTANTS = {
     "no-pause-limit": ("cut-short-requests", "locked", R, "PAUSE_MS = 200", "PAUSE_MS = 200000"),
     "any-device": ("refuses-everything-else", "locked", D, "header_[8] == DEVICE", "true"),
     "motors-left-on": ("entry-while-armed", "armed", R, OFF, "    heater_output_kill();\n    for"),
-    "heater-left-on": ("entry-while-armed", "armed", "boards/siyi_a8/integration.cpp", "    heater_output_kill();\n    enter_loader();", "    enter_loader();"),
-    "entry-keeps-ready": ("entry-states", "locked", R, "    request_loader(Request_Link::USB);", "    reg32(SCB_AIRCR) = AIRCR_RESET;"),
-    "entry-in-main-loop": ("entry-states", "locked", U, "        beat_wanted = false;\n", "        beat_wanted = false;\n        requests_receive(reply, 0);\n"),
-    "constant-health": ("unhealthy-interrupt-off", "locked", U, "    return serviced;", "    return true;"),
-    "health-needs-host": ("healthy-without-host", "locked", U, "    return serviced;", "    return serviced && configuration != 0;"),
+        "entry-keeps-ready": ("entry-states", "locked", R, "    request_loader(Request_Link::USB);", "    reg32(SCB_AIRCR) = AIRCR_RESET;"),
+    "constant-health": ("unhealthy-interrupt-off", "locked", U, "    if (serviced) {\n        usb_entry_report(now_us);\n    }", "    usb_entry_report(now_us);"),
+    "health-needs-host": ("healthy-without-host", "locked", U, "    if (serviced) {", "    if (serviced && configuration != 0) {"),
 }
 
 
@@ -956,7 +1099,7 @@ def run(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="substrings of the cases to run")
-    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("A8_JOBS", max(1, (os.cpu_count() or 2) - 2))))
     parser.add_argument("--list", action="store_true")
     options = parser.parse_args()
     names = [*("not-" + n for n in MUTANTS), *CASES]

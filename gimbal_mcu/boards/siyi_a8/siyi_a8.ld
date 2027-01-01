@@ -2,7 +2,7 @@
 ENTRY(reset_handler)
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x08003800, LENGTH = 488K   /* to 0x0807D7FF */
+    FLASH (rx)  : ORIGIN = 0x08003800, LENGTH = 486K   /* 0x0807D000 holds the guard's marks */
     RAM (rwx)   : ORIGIN = 0x20000000, LENGTH = 0x10400
     /* Inside the RAM that stock uses (to 0x200107C7) and above the loader's RAM. */
     RETAINED (rw) : ORIGIN = 0x20010400, LENGTH = 0x100
@@ -18,6 +18,7 @@ SECTIONS
     .guard : { *(.guard*) } > FLASH
     /* Identity of this exact image, for the boot guard. */
     .identity : { _build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > FLASH
+    .fwid : { KEEP(*(.fwid)) } > FLASH
     .text : { *(.text*) *(.rodata*) . = ALIGN(8); } > FLASH
     .init_array : { KEEP(*(.preinit_array*)) KEEP(*(.init_array*)) } > FLASH
     .ARM.exidx : { *(.ARM.exidx* .ARM.extab*) } > FLASH

@@ -35,6 +35,7 @@ class Usb:
         self.ep = [0] * 8
         self.ctrl, self.sts, self.address, self.table, self.frame = 3, 0, 0, 0, 0
         self.writes = []
+        self.frames = False     # a host sends frame markers
 
     # Registers
     def clocked(self):
@@ -115,6 +116,7 @@ class Usb:
     def bus_reset(self):
         if not self.attached():
             return
+        self.frames = True
         self.ep = [value & CLEARED for value in self.ep]
         self.address = 0
         self.sts |= RESET
@@ -124,9 +126,11 @@ class Usb:
         self.sts |= SOF
 
     def idle(self):
+        self.frames = False
         self.sts |= SUSPEND
 
     def wake(self):
+        self.frames = True
         self.sts |= WAKE
 
     def _find(self, address, number):
@@ -191,7 +195,7 @@ class Usb:
         return answer
 
 
-class HostError(Exception):
+class HostError(AssertionError):
     pass
 
 

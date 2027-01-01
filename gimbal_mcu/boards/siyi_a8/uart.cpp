@@ -11,6 +11,7 @@ namespace {
 
 constexpr uint32_t RING = 2048;  // 88 ms at 230400 baud
 constexpr uint32_t CHUNK = 128;
+constexpr uint32_t STUCK_US = 100000;  // a chunk takes 11 ms at 115200 baud
 
 struct Port_Hardware {
     uint32_t base;
@@ -30,6 +31,7 @@ struct Port_State {
     Gimbal::Byte_Queue<1024> transmit;
     uint32_t read_index;
     uint64_t polled_us;
+    uint64_t sent_us;
     bool sending;
     Port_Counters counters;
 };
@@ -64,8 +66,9 @@ void uarts_init()
     }
 }
 
-void uarts_poll()
+bool uarts_poll()
 {
+    bool running = true;
     for (uint8_t i = 0; i < PORT_COUNT; i++) {
         const Port_Hardware &hw = HARDWARE[i];
         Port_State &port = ports[i];
@@ -87,12 +90,18 @@ void uarts_poll()
             port.counters.line_errors++;
         }
 
+        // A bus error switches the receive channel off for good.
+        if ((reg32(dma1_channel(hw.rx_channel) + DMA_CTRL) & DMA_ENABLE) == 0) {
+            running = false;
+        }
         const uint32_t tx = dma1_channel(hw.tx_channel);
         if (port.sending && reg32(tx + DMA_COUNT) != 0) {
+            running = running && now - port.sent_us < STUCK_US;
             continue;
         }
         const size_t count = port.transmit.pop(port.chunk, CHUNK);
         port.sending = count != 0;
+        port.sent_us = now;
         if (count != 0) {
             reg32(tx + DMA_CTRL) = 0;
             reg32(DMA1 + DMA_CLEAR) = dma_flags(hw.tx_channel);
@@ -102,6 +111,7 @@ void uarts_poll()
             reg32(tx + DMA_CTRL) = DMA_MEMORY_STEP | DMA_TO_PERIPHERAL | DMA_ENABLE;
         }
     }
+    return running;
 }
 
 size_t uart_read(Port index, uint8_t *data, size_t capacity)

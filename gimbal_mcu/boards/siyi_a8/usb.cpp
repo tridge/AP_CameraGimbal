@@ -19,9 +19,8 @@ constexpr uint32_t NVIC_ISPR = 0xE000E200, IRQ_USB = 20;
 constexpr uint32_t USB_PRIORITY = 0xC0;
 
 constexpr uint32_t CTRL_RESET = 1U;
-constexpr uint32_t STS_TRANSFER = 1U << 15, STS_RESET = 1U << 10;
-// Stock also takes the 1 kHz frame interrupt. It is not needed here.
-constexpr uint32_t CTRL_RUN = STS_TRANSFER | STS_RESET;
+constexpr uint32_t STS_TRANSFER = 1U << 15, STS_RESET = 1U << 10, STS_FRAME = 1U << 9;
+constexpr uint32_t CTRL_RUN = STS_TRANSFER | STS_RESET | STS_FRAME;
 
 // Endpoint register. The state and toggle bits flip where a one is written, the two
 // completion flags clear where a zero is written.
@@ -68,13 +67,14 @@ uint8_t line_coding[7];
 
 Gimbal::Byte_Queue<512> transmit;
 bool sending, full_packet_last;
+bool receive_waits;             // the serial endpoint refuses packets until the next frame
 
 Usb_Counters counters;
 volatile uint32_t beats;
 volatile bool beat_wanted;
 uint32_t seen_beats, good_checks, bad_checks;
 uint64_t next_check_us;
-bool started, serviced;
+bool tried, started, serviced;
 
 volatile uint32_t &endpoint(uint32_t n)
 {
@@ -162,6 +162,7 @@ void data_open()
     endpoint_open(DATA_IN, TYPE_BULK, tx(NAK));
     endpoint_open(NOTIFY, TYPE_INTERRUPT, tx(NAK));
     endpoint_open(DATA_OUT, TYPE_BULK, rx(VALID));
+    receive_waits = false;
     requests_reset();
 }
 
@@ -459,7 +460,8 @@ void data_transfer(uint32_t n)
     if (n == DATA_OUT && (flags & RX_DONE) != 0) {
         uint8_t data[PACKET];
         const uint32_t length = packet_read(DATA_OUT, OUT_BUFFER, data);
-        endpoint_set(DATA_OUT, RX_STATE, rx(VALID), RX_DONE);
+        endpoint_set(DATA_OUT, 0, 0, RX_DONE);
+        receive_waits = true;
         requests_receive(data, length);
         return;
     }
@@ -468,6 +470,16 @@ void data_transfer(uint32_t n)
         sending = false;
         send_next();
     }
+}
+
+// Every millisecond while a host is there. One serial packet per frame bounds the share of
+// the processor that any traffic can take from the main loop.
+void frame_start()
+{
+    if (receive_waits && (endpoint(DATA_OUT) & RX_STATE) == rx(NAK)) {
+        endpoint_set(DATA_OUT, RX_STATE, rx(VALID));
+    }
+    receive_waits = false;
 }
 
 bool registers_ok()
@@ -502,10 +514,9 @@ void start()
     reg32(USB_PULL_UP) = reg32(USB_PULL_UP) | PULL_UP_ON;
 }
 
-}  // namespace
-
-void usb_init()
+[[maybe_unused]] void first_start()
 {
+    tried = true;
     if (!clock_state.crystal_ok) {
         return;
     }
@@ -518,7 +529,7 @@ void usb_init()
     started = true;
 }
 
-void usb_poll(uint64_t now_us)
+[[maybe_unused]] void check(uint64_t now_us)
 {
     if (!started || now_us < next_check_us) {
         return;
@@ -539,6 +550,8 @@ void usb_poll(uint64_t now_us)
     beat_wanted = true;
     reg32(NVIC_ISPR) = 1U << IRQ_USB;
 }
+
+}  // namespace
 
 bool usb_serviced()
 {
@@ -564,6 +577,21 @@ bool usb_send(const uint8_t *data, size_t length)
 
 using namespace Siyi_A8;
 
+#if SIYI_A8_USB_LOADER_ENTRY && !SIYI_A8_TEST_UPDATE_ENTRY
+
+extern "C" void usb_loader_entry(uint64_t now_us)
+{
+    if (!tried) {
+        first_start();
+    }
+    check(now_us);
+    if (serviced) {
+        usb_entry_report(now_us);
+    }
+}
+
+#endif
+
 // At most four events per entry. The interrupt stays pending if there are more, and anything
 // more urgent runs in between.
 extern "C" void usb_irq()
@@ -581,6 +609,9 @@ extern "C" void usb_irq()
             } else {
                 data_transfer(n);
             }
+        } else if ((status & STS_FRAME) != 0) {
+            reg32(USB_STS) = 0xFFFF & ~STS_FRAME;
+            frame_start();
         } else {
             break;
         }

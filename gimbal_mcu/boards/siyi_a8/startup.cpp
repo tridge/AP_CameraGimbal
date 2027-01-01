@@ -30,6 +30,11 @@ struct Vector_Table {
 };
 
 // Everything not listed resets through the fault path [vectors.used].
+#if SIYI_A8_USB_LOADER_ENTRY && !SIYI_A8_TEST_UPDATE_ENTRY
+#define USB_VECTOR usb_irq
+#else
+#define USB_VECTOR fault_entry
+#endif
 #define F4 fault_entry, fault_entry, fault_entry, fault_entry
 #define F16 F4, F4, F4, F4
 __attribute__((section(".vectors"), used)) const Vector_Table vectors = {
@@ -39,7 +44,7 @@ __attribute__((section(".vectors"), used)) const Vector_Table vectors = {
      control_irq, tick_irq,                             // 14 PendSV, 15 SysTick
      F4, F4, F4, fault_entry, fault_entry,              // IRQ 0 to 13
      spi_dma_irq, fault_entry,                          // IRQ 14, 15
-     F4, usb_irq, fault_entry, fault_entry, fault_entry, F4, F4,  // IRQ 16 to 31
+     F4, USB_VECTOR, fault_entry, fault_entry, fault_entry, F4, F4,  // IRQ 16 to 31
      F16, F16, F16, F16, F16}};                         // IRQ 32 to 111
 
 // Device family marker checked by the loader [loader.image_marker]. Bench and test
@@ -59,6 +64,14 @@ void watchdog_start()
     reg32(IWDG_RELOAD) = 1250;  // about 2 s [watchdog.app_period]
     reg32(IWDG_KEY) = 0xAAAA;
     reg32(IWDG_KEY) = 0xCCCC;
+}
+
+// About 0.1 s, 66 to 132 ms if the oscillator runs at 60 to 30 kHz. The loop feeds every 20 ms.
+void watchdog_tighten()
+{
+    reg32(IWDG_KEY) = 0x5555;
+    reg32(IWDG_RELOAD) = 62;
+    reg32(IWDG_KEY) = 0xAAAA;
 }
 
 void watchdog_feed()
@@ -168,6 +181,7 @@ void fault_finish(uint32_t *frame, uint32_t exc_return, uint32_t cause)
     }
     fault.check = check;
     retained.fault_count = retained.fault_count + 1;
+    retained.ending = ENDED_BY_FAULT;
     // Compares take effect at the next carrier update, 33 us at most [pwm_frequency].
     for (uint32_t i = 0; i < 3000; i++) {
         __asm volatile("nop");

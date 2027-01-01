@@ -65,6 +65,16 @@ class StockLoader(original.Machine, Interrupts):
             self.step()
         return self.state
 
+    def exchange(self, data):
+        """Waits long enough for a commit, and not at all for the tool's flush bytes."""
+        self.host.send(data)
+        quiet = 2 if data[10:11] in (b"\x0a", b"\x20", b"\x23", b"\x26") else 0
+        for _ in range(60 if quiet else 1):
+            answer = self.host.collect(2)
+            if answer or self.state == "application" or self.resets:
+                return answer
+        return b""
+
     def step(self):
         """One millisecond of loader time, with the frame marker its driver waits for."""
         if self.state == "application" or self.resets:
@@ -85,9 +95,15 @@ class StockApplicationUsb(original.StockApplication, Interrupts):
         super().__init__(image)
         self.attach(original.APP)
 
+    UNPLUG, PLUG = 0x0801CC60, 0x0803A9BC
+
     def plug(self):
-        self.call(0x0801CC60)
-        self.call(0x0803A9BC, 1)
+        self.call(self.UNPLUG)
+        self.call(self.PLUG, 1)
+
+    def exchange(self, data, quiet=12):
+        self.host.send(data)
+        return self.host.collect(quiet)
 
     def step(self):
         self.serve()
@@ -96,3 +112,9 @@ class StockApplicationUsb(original.StockApplication, Interrupts):
             self.serve()
         if not self.resets:
             self.call(self.PROTOCOL_POLL)
+
+
+class Stock0412Usb(StockApplicationUsb):
+    OS_START, PROTOCOL_INIT, PROTOCOL_POLL = 0x08012C5C, 0x080321EC, 0x08032340
+    LOG_OUTPUT = (0x0801D9CC, 0x0801D9B4, 0x0801D908)
+    UNPLUG, PLUG = 0x0801C8F0, 0x0803ABA4

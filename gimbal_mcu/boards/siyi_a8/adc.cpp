@@ -90,15 +90,14 @@ void adc_poll()
     }
     position = 0;
     const float volts = static_cast<float>(scan[CURRENT_COUNT]) * (3.3f / 4096.0f) * 11.0f;
-    uint32_t primask;
-    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(primask));
+    const uint32_t mask = mask_shared();
     for (uint8_t i = 0; i < CURRENT_COUNT; i++) {
         frame.current_raw[i] = scan[i];
     }
     frame.supply_v = frame.time_us == 0 ? volts : frame.supply_v + 0.2f * (volts - frame.supply_v);
     frame.supply_raw = scan[CURRENT_COUNT];
     frame.time_us = now;
-    __asm volatile("msr primask, %0" : : "r"(primask));
+    unmask_shared(mask);
 }
 
 const Adc_Frame &adc_latest()
