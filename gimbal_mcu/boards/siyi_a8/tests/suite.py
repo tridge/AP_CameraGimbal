@@ -1,0 +1,924 @@
+"""Offline tests of the built SIYI A8 image. Run through `make gimbal-mcu-port-test`.
+
+Every case is independent and runs in its own process. A case named not-X rebuilds the
+firmware with one deliberate defect and passes only if the named check then fails.
+The factory firmware is read from A8_DUMP and never copied into the build directory.
+"""
+import argparse
+import json
+import os
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+from unicorn import UC_HOOK_MEM_WRITE, UcError
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_SP
+
+from machine import APP, ARM, COMPARES, FF, FLASH, PHASES, READY, RETAINED, STATE, Machine, PowerCut, \
+    flash_image, symbols
+
+ROOT = Path(__file__).resolve().parents[4]
+SOURCE = ROOT / "gimbal_mcu"
+BUILD = ROOT / "build/siyi_a8"
+DUMP = Path(os.environ.get("A8_DUMP", Path.home() /
+                           "gimble/firmware/share/SIYI-A8-mini-V3-N32G4FR-full-512KiB.bin"))
+COLD, WARM, HEALTHY = 0xA5C3965A, 0x5A3CA569, 0x3C5A69C3
+STATUS, FAULT_COUNT, FAULT = RETAINED + 8, RETAINED + 20, RETAINED + 24
+# Driver functions that nothing calls until a protocol is linked
+KEEP = " ".join("-Wl,-u," + n for n in (
+    "_ZN7Siyi_A89uart_readENS_4PortEPhj", "_ZN7Siyi_A810uart_writeENS_4PortEPKhj",
+    "_ZN7Siyi_A813uart_countersENS_4PortE", "_ZN7Siyi_A810adc_latestEv"))
+VARIANTS = {
+    "locked": "",
+    "path": "-DSIYI_A8_TEST_UPDATE_ENTRY=1 " + KEEP,
+    "unlocked": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_TEST_UPDATE_ENTRY=1",
+    "sleep": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_TEST_UPDATE_ENTRY=1 -DSIYI_A8_OFF_DRIVES_PA9_LOW=1",
+}
+PREFIX = ""  # a mutant's directory while its check runs
+CHECKED = SOURCE  # the sources that host-logic compiles
+
+
+def need(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def build(name, source=SOURCE, variant=None, *options):
+    return subprocess.run(
+        ["make", "-s", "-f", str(source / "boards/siyi_a8/build.mk"), f"SRC={source}", f"OUT={BUILD / name}",
+         f"DEFINES={VARIANTS[variant or name]}", *options], cwd=ROOT, capture_output=True, text=True)
+
+
+def files(variant):
+    folder = BUILD / (PREFIX + variant)
+    return (folder / "app.bin").read_bytes(), symbols(folder / "app.elf")
+
+
+def identity(variant):
+    app, names = files(variant)
+    return 0x69000000 | int.from_bytes(app[names["_build_id"] - APP:][:3], "big")
+
+
+def machine(variant="locked", loader=False, seed=1, **options):
+    app, names = files(variant)
+    factory = DUMP.read_bytes()[:0x3800] if loader else None
+    m = Machine(flash_image(app, factory, **options), names, seed)
+    m.factory = loader
+    m.original = m.flash
+    return m
+
+
+def clean(m):
+    """Conditions that hold in every run of every build."""
+    flash = bytes(m.uc.mem_read(FLASH, 0x80000))
+    need(not m.violations, m.violations[:3])
+    need(flash[:0x7F800] == m.original[:0x7F800], "flash outside the state page changed")
+
+
+def words(m, count=8):
+    return [m.r32(STATE + 4 * i) for i in range(count)]
+
+
+def undefined(m):
+    m.w32(0x2000F000, 0xDE00DE00)
+    m.uc.reg_write(UC_ARM_REG_PC, 0x2000F001)
+
+
+def wild_read(m):
+    m.w32(0x2000F000, 0x68006800)  # ldr r0, [r0]
+    m.uc.reg_write(UC_ARM_REG_R0, 0x90000000)
+    m.uc.reg_write(UC_ARM_REG_PC, 0x2000F001)
+
+
+def hang(m):
+    m.w32(0x2000F000, 0xE7FEE7FE)
+    m.uc.reg_write(UC_ARM_REG_PC, 0x2000F001)
+
+
+# Boot guard
+
+def loader_ignores_marks():
+    """The factory loader decides on word 0 alone and keeps off the retained RAM."""
+    rng = random.Random(5)
+    for trial in range(40):
+        marks = [rng.choice((COLD, WARM, HEALTHY, 0, READY, rng.getrandbits(32))) for _ in range(511)]
+        ready = READY if trial % 2 else rng.choice((FF, 0, READY ^ 1 << rng.randrange(32)))
+        m = machine(loader=True, marks=marks, ready=ready, seed=trial)
+        m.reset(power_loss=True)
+        written = []
+        m.uc.hook_add(UC_HOOK_MEM_WRITE, lambda u, t, a, n, v, d: written.append(a), begin=0x20000000,
+                      end=0x20023FFF)
+        result = m.run_loader()
+        need(result == ("application" if ready == READY else "loader"), f"{ready:#x} {result}")
+        need(max(written) < 0x200026C0, f"loader wrote RAM at {max(written):#x}")
+        need(bytes(m.uc.mem_read(FLASH, 0x80000)) == m.original, "loader changed flash")
+
+
+def stack_margin():
+    """The loader pops 16 bytes above our stack vector. Show the hazard and our margin."""
+    m = machine("locked", loader=True)
+    need(m.boot(loader=True, power_loss=True) == "application", "no boot")
+    vector = m.r32(APP)
+    need(m.uc.reg_read(UC_ARM_REG_SP) == vector + 16, "entry stack pointer")
+    need(vector + 16 + 0x400 <= 0x200107C8, "margin")
+    m.w32(APP, 0x20024000)  # the end of the modelled RAM
+    m.original = bytes(m.uc.mem_read(FLASH, 0x80000))
+    try:
+        result = m.boot(loader=True, power_loss=True)
+    except (UcError, AssertionError):
+        result = "fault"
+    need(result == "fault", "the control with a stack vector at the end of RAM did not fault")
+    folder = BUILD / "mutant-stack-vector"
+    source = mutate(folder, "boards/siyi_a8/siyi_a8.ld", "_stack_size = 0x2000;", "_stack_size = 0x103F0;")
+    need("initial stack pointer too close" in build("mutant-stack-vector/locked", source, "locked").stderr,
+         "the linker accepted a stack at the end of RAM")
+
+
+def crash_until_loader(m, limit):
+    boots = 0
+    while m.boot(loader=m.factory, power_loss=boots == 0) == "application":
+        need(m.run(8), "no reset after the crash")
+        if m.r32(STATE) != READY:
+            continue  # the guard sent this boot back to the loader
+        boots += 1
+        need(boots <= limit, f"still booting after {boots} boots")
+        need(m.reset_cause != "software" or m.motors() == "released" and m.heater_on() == 0,
+             "outputs not off at reset")
+    clean(m)
+    need(words(m, 512) == [FF] * 512, "marks left behind in the loader page")
+    return boots
+
+
+def early_crash(place, how):
+    """A crash or hang at one place must reach the factory loader after exactly three boots."""
+    m = machine("path", loader=True)
+    m.at(place, undefined if how == "crash" else hang)
+    boots = crash_until_loader(m, 3)
+    need(boots == 3, f"{boots} boots")
+
+
+def install(m, app):
+    """Put an image in place and let the real loader code commit it. The transfer itself
+    is covered by the Renode suite of the evidence repository."""
+    need(m.boot(loader=True) == "loader", "not in the loader")
+    m.uc.mem_write(APP, app)
+    context = m.call(0x08002474)
+    m.call(m.r32(m.r32(context) + 8), READY)
+    need(m.r32(STATE) == READY, "loader did not commit")
+    m.original = bytes(m.uc.mem_read(FLASH, 0x80000))
+
+
+def good_image_after_failures():
+    """Three failures, loader, a good image, healthy. The loader keeps the page's other
+    words, so old marks must not count against a new image, whoever left them."""
+    good, _ = files("path")
+    m = machine("unlocked", loader=True)
+    m.at("startup", undefined)
+    need(crash_until_loader(m, 3) == 3, "three failures")
+    m.hooks_at.clear()
+    install(m, good)
+    m.names = files("path")[1]
+    del m._wfi_cache
+    need(m.boot(loader=True, power_loss=True) == "application" and m.run(6.5) is None, "good image failed")
+    need(words(m, 5)[1:] == [identity("path"), COLD, HEALTHY, FF], "not healthy")
+    clean(m)
+
+    mine, other = identity("path"), identity("unlocked")
+    rng = random.Random(9)
+    leftovers = {
+        "another image's failures": [other, COLD, WARM, WARM],
+        "two images": [mine, COLD, WARM, WARM, other, COLD, WARM],
+        "marks without identity": [COLD, WARM, WARM, WARM] * 4,
+        "stock words": [rng.getrandbits(32) for _ in range(40)],
+        "a full page of stock words": [rng.getrandbits(31) for _ in range(511)],
+        "zeros": [0] * 511,
+    }
+    for label, marks in leftovers.items():
+        m = machine("path", loader=True, marks=marks, ready=FF)
+        m.reset(power_loss=True)
+        install(m, good)
+        need(words(m, len(marks) + 1)[1:] == marks, "the loader no longer keeps other words")
+        need(guard_boot(m, True), f"good image sent back to the loader: {label}")
+        m.at("startup", undefined)
+        need(crash_until_loader(m, 3) == 3, f"not guarded after {label}")
+
+
+def no_update_path():
+    """The default build cannot be updated by command, so it must never be trusted."""
+    m = machine("locked", loader=True)
+    boots = 0
+    while m.boot(loader=True, power_loss=True) == "application":
+        if m.run(0.02) == "software":
+            continue
+        boots += 1
+        need(boots < 12, "no return to the loader")
+    need(boots == 8, f"loader after {boots} power-ups")
+    clean(m)
+    m = machine("locked")
+    m.boot(power_loss=True)
+    need(m.run(6.5) is None and HEALTHY not in words(m), "marked healthy")
+    need(len(m.feeds) > 250, "not fed while running normally")
+    need(not m.compare_log and m.motors() == "released" and m.pin("A", 9)[0] == 4, "locked outputs moved")
+
+
+def healthy_boot():
+    """The mark appears only after five seconds, then the update request works."""
+    m = machine("path", loader=True)
+    need(m.boot(loader=True, power_loss=True) == "application", "no boot")
+    need(m.run(5.2) is None and words(m, 4)[2:] == [COLD, FF], f"early mark {words(m, 4)}")
+    need(m.run(1.2) is None and words(m, 5)[2:] == [COLD, HEALTHY, FF], f"no mark {words(m, 5)}")
+    need(len(m.feeds) > 200 and not m.compare_log and m.motors() == "released", "not normal running")
+    for link in (2, 3):  # the two serial links, where the loader does not listen
+        before = words(m, 512)
+        m.put("test_update_request", link)
+        need(m.run(0.1) is None and m.get("test_update_answer") == 1 and words(m, 512) == before,
+             "serial request not refused")
+    m.put("test_update_request", 1)
+    need(m.run(1) == "software" and words(m, 512) == [FF] * 512, "update request failed")
+    clean(m)
+    need(m.boot(loader=True) == "loader", "loader did not keep control")
+
+
+# Marks after this image's identity word
+HISTORIES = {
+    "new": [],
+    "healthy": [COLD, HEALTHY] * 4,
+    "one-dip": [COLD, HEALTHY, COLD],
+    "two-crashes": [COLD, HEALTHY, COLD, WARM],
+    "nearly-full": [COLD, HEALTHY] * 243,
+    "full": [COLD, HEALTHY] * 255,
+}
+
+
+def guard_boot(m, power_loss):
+    """One boot as far as the end of the guard. True if the application starts."""
+    if m.boot(power_loss=power_loss) == "loader":
+        return False
+    done = []
+    m.at("startup", lambda x: (done.append(1), x.uc.emu_stop()))
+    m.run(1, until=lambda _: done)
+    return bool(done)
+
+
+def power_cuts(history, step):
+    """Cut power before, during and after every flash operation of one guard step."""
+    marks = [identity("path"), *HISTORIES[history]]
+
+    def start(seed, cut):
+        m = machine("path", marks=marks, seed=seed)
+        if step == "healthy":
+            def action():
+                need(guard_boot(m, True), "no boot before the mark")
+                m.flash_ops, m.flash_log, m.cut = 0, [], cut
+                m.call("boot_guard_mark_healthy", 1)
+            return m, action
+        m.cut = cut
+        if step == "boot":
+            return m, lambda: guard_boot(m, True)
+        m.reset()
+        m.w32(RETAINED, 0x6B1D0C3E)
+        m.w32(RETAINED + 4, 0x6B1D0C3E ^ FF)
+        return m, lambda: guard_boot(m, False)
+
+    m, action = start(0, None)
+    action()
+    clean(m)
+    log = list(m.flash_log)
+    need(log, "no flash operation to cut")
+    stranded = 0
+    for operation in range(1, len(log) + 1):
+        for mode in ("before", "torn", "after"):
+            for seed in range(12 if mode == "torn" else 1):
+                m, action = start(seed, (operation, mode))
+                try:
+                    action()
+                except PowerCut:
+                    pass
+                else:
+                    raise AssertionError(f"cut {operation} {mode} did not happen")
+                m.cut = None
+                clean(m)
+                if guard_boot(m, True):
+                    used = [w for w in words(m, 512)[1:] if w != FF]
+                    need(used and used[-1] == COLD, "restart after the cut was not recorded")
+                else:
+                    stranded += 1
+                    need("erase" in log[:operation],
+                         f"healthy unit left in the loader: operation {operation} {mode} seed {seed}")
+    return f"operations {log}, {stranded} cuts end in the loader"
+
+
+def power_dips():
+    """Short supply dips during a healthy unit's start, with and without RAM loss."""
+    for trial in range(30):
+        m = machine("path", marks=[identity("path")] + [COLD, HEALTHY] * 3, seed=trial)
+        lost = trial % 2 == 0
+        dips = 7 if lost else 2
+        need(guard_boot(m, True), "first boot")
+        for _ in range(dips):
+            m.run(m.random.random() * 0.02)
+            need(guard_boot(m, lost), f"dip stranded a healthy unit, RAM lost {lost}")
+        m.call("boot_guard_mark_healthy", 1)
+        need(words(m, 20)[9 + dips] == HEALTHY, "not marked")
+    return "7 dips with RAM loss or 2 without it are tolerated"
+
+
+def page_wear():
+    """600 healthy boots never lose the ready word and erase only when nearly full."""
+    m = machine("path")
+    for boot in range(600):
+        need(guard_boot(m, True), f"lost at boot {boot}")
+        m.call("boot_guard_mark_healthy", int(boot % 7 != 0))  # refused while motors run
+        need(m.r32(STATE) == READY, "ready word lost")
+    clean(m)
+    need(m.flash_log.count("erase") == 2, f"{m.flash_log.count('erase')} erases")
+
+
+def flash_refuses():
+    """If flash cannot be written the application still starts and says so."""
+    for marks, status in (([], 2), ([COLD, WARM, WARM], 3)):
+        m = machine("path", marks=[identity("path"), *marks])
+        m.flash_refuses = True
+        m.reset()
+        m.w32(RETAINED, 0x6B1D0C3E)
+        m.w32(RETAINED + 4, 0x6B1D0C3E ^ FF)
+        need(guard_boot(m, False), "did not start")
+        need(m.r32(STATUS) == status, f"status {m.r32(STATUS)}")
+
+
+# Faults, stalls and watchdog
+
+def active(variant="unlocked", demand=(2.0, -1.5, 1.0)):
+    """A bench build with its gate opened and motors commanded."""
+    m = machine(variant)
+    m.boot(power_loss=True)
+    need(m.run(1.3) is None, f"reset while starting: {m.reset_cause}")
+    need(m.motors() == "released", "motors connected before the gate opened")
+    m.put("motor_bench_permits", 15)
+    for i, volts in enumerate(demand):
+        m.put("motor_bench_demand_v", volts, i)
+    request(m)
+    need(m.motors() == "driven", f"gate did not open, trips {m.get('motor_trip_reasons'):#x}")
+    return m
+
+
+def request(m):
+    m.put("motor_bench_request", 0)
+    m.run(0.01)
+    m.put("motor_bench_deadline", m.get("ticks") + 4000)
+    m.put("motor_bench_request", 1)
+    m.run(0.01)
+
+
+def each_forked(m, actions):
+    """Run each action on a private copy of a warmed-up machine."""
+    for label, action in actions:
+        sys.stderr.flush()
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                action(m)
+                clean(m)
+                code = 0
+            except BaseException:
+                print(f"at {label}\n{traceback.format_exc(limit=-3)}", file=sys.stderr, flush=True)
+            finally:
+                os._exit(code)
+        need(os.waitpid(pid, 0)[1] == 0, f"failed: {label}")
+    return f"{len(actions)} injections"
+
+
+def faulted(m, cause, seconds=0.5):
+    need(m.run(seconds) == "software", f"reset cause {m.reset_cause}")
+    need(m.motors() in ("off", "released"), f"motors {m.motors()} at reset")
+    need(m.heater_on() == 0, "heater on at reset")
+    need(m.r32(FAULT) == cause, f"recorded cause {m.r32(FAULT):#x}")
+    check = 0x4641554C
+    for i in range(12):
+        check ^= m.r32(FAULT + 4 * i)
+    need(check == 0, "fault record checksum")
+    need(m.r32(FAULT_COUNT) == 1, "fault count")
+
+
+def injected_faults():
+    """Every vector except the three in use, with motors commanded and heater on."""
+    m = active()
+    need(m.heater_on() > 0, "heater not running")
+
+    def vector(number):
+        return lambda x: (x.raise_exception(number), faulted(x, number))
+
+    def at(place, how):
+        return lambda x: (x.at(place, how), faulted(x, 3))
+
+    actions = [(f"vector {v}", vector(v)) for v in range(2, 128) if v not in (14, 15, 30)]
+    for place in ("control_irq", "tick_irq", "spi_dma_irq", "uarts_poll", "commutate"):
+        actions += [(f"undefined in {place}", at(place, undefined)), (f"wild read in {place}", at(place, wild_read))]
+    actions.append(("stack", lambda x: (x.w32(x.names["_stack_limit"], 0), faulted(x, 0x1004))))
+    return each_forked(m, actions)
+
+
+def stalls():
+    """Anything that stops control, sensors or the main loop turns the motors off fast."""
+    def stall(place, cause, limit_ms):
+        def run(x):
+            x.at(place, hang)
+            began = x.time
+            faulted(x, cause)
+            need(x.time - began < limit_ms * 1000, f"took {(x.time - began) / 1000} ms")
+        return run
+
+    def bus(x):
+        x.spi_hang = True
+        began = x.time
+        x.run(0.1, until=lambda y: y.motors() == "off")
+        need(x.motors() == "off" and x.time - began < 1000, f"{x.motors()} after {x.time - began} us")
+        x.spi_hang = False
+        x.run(0.02)
+        need(x.motors() == "off", "restarted by itself after a bus timeout")
+        request(x)
+        need(x.motors() == "driven", "no restart on a new request")
+        x.spi_hang = True
+        faulted(x, 0x1003)
+
+    def masked(x):
+        x.uc.reg_write(UC_ARM_REG_PRIMASK, 1)
+        hang(x)
+        began = x.time
+        need(x.run(3) == "watchdog" and x.time - began < 2.1e6, "watchdog did not act")
+
+    return each_forked(active(), [
+        ("control loop", stall("motor_tick", 0x1001, 15)),
+        ("main loop", stall("uarts_poll", 0x1002, 300)),
+        ("sensor interrupt", stall("spi_dma_irq", 0x1001, 15)),
+        ("sensor bus", bus),
+        ("core with interrupts masked, known 2 s exposure", masked)])
+
+
+def watchdog_alone():
+    """With the fast stall checks out of reach the watchdog still catches each stall."""
+    m = machine("path")
+    m.boot(power_loss=True)
+    need(m.run(1.0) is None and m.feeds, "not running")
+
+    def starve(name):
+        def run(x):
+            x.at("tick_irq", lambda y: [y.put(n, 0) for n in
+                                        ("control_quiet_us", "main_quiet_us", "sensor_quiet_us")])
+            if name == "sensors":
+                x.spi_hang = True
+            else:
+                x.at({"control": "motor_tick", "main": "uarts_poll"}[name], hang)
+            began = x.time
+            need(x.run(3) == "watchdog" and x.time - began < 2.1e6, f"reset cause {x.reset_cause}")
+        return run
+    return each_forked(m, [(n, starve(n)) for n in ("sensors", "control", "main")])
+
+
+# Heater and sensors
+
+def heater_overrun():
+    """Over-temperature, frozen, missing and hung sensors all end with the heater off."""
+    m = machine("path")
+    m.boot(power_loss=True)
+    seen = []
+    m.at("sensors_init", lambda x: seen.append(x.heater_on()))
+    need(m.run(1.0) is None and m.heater_on() == 1200, f"heater {m.heater_on()} at 30 degC")
+    need(seen == [0], "heater on during startup")
+
+    def hot(x):
+        x.temperature = 62.5
+        x.run(0.1)
+        need(x.heater_on() == 0 and not x.get("killed") & 0xFF, "regulation")
+        x.temperature = 63.5
+        x.run(0.1)
+        x.temperature = 20.0
+        x.run(0.5)
+        need(x.heater_on() == 0, "cut-off did not latch")
+
+    def ramp(x):
+        for t in range(30, 90, 5):
+            x.temperature = float(t)
+            x.run(0.05)
+            need(t < 55 or x.heater_on() < 1200, f"full power at {t}")
+            need(t < 64 or x.heater_on() == 0, f"on at {t}")
+
+    def frozen(x):
+        x.imu_noise = False
+        x.run(0.9)
+        need(x.heater_on() == 1200, "cut too early")
+        x.run(0.3)
+        need(x.heater_on() == 0, "frozen reading ignored")
+
+    def stuck(x):
+        x.at("uarts_poll", hang)
+        need(x.run(0.4) == "software" and x.heater_on() == 0, "main loop hang")
+
+    return each_forked(m, [("hot", hot), ("ramp", ramp), ("frozen", frozen), ("stuck", stuck)])
+
+
+def imu_faults():
+    """No IMU or no valid record keeps the heater off and the unit alive. A sensor that
+    drops its power setting is switched on again, and its data is refused until then."""
+    for imu, records in (({0x75: 0xFF}, None), ({0x75: 0x3D}, b"\0" * 0x2000), ({0x75: 0x3D}, b"\xff" * 0x2000)):
+        m = machine("path", records=records)
+        m.imu = dict(imu)
+        m.boot(power_loss=True)
+        for _ in range(15):
+            need(m.run(0.1) is None and m.heater_on() == 0, "heater on without valid data")
+        need(len(m.feeds) > 20, "not running")
+        clean(m)
+    m = machine("path")
+    m.boot(power_loss=True)
+    need(m.run(1.0) is None and m.imu[0x4E] == 0x0F, "setup")
+
+    def valid():
+        return m.uc.mem_read(m.call("sensors_latest") + 32, 1)[0]
+    m.imu[0x4E] = 0
+    state = m.uc.context_save()
+    m.run(0.0003)
+    state = m.uc.context_save()
+    need(not valid(), "data used from a sensor that is off")
+    m.uc.context_restore(state)
+    m.run(0.002)
+    need(m.imu[0x4E] == 0x0F, "not repaired")
+    need(valid(), "not valid after the repair")
+    clean(m)
+
+
+def no_crystal():
+    """Without the crystal the board stays alive on 8 MHz with heater and motors inhibited."""
+    for variant in ("path", "unlocked"):
+        m = machine(variant)
+        m.crystal = False
+        m.boot(power_loss=True)
+        need(m.run(1.0) is None, "reset")
+        if variant == "unlocked":
+            m.put("motor_bench_permits", 15)
+            request(m)
+            need(m.get("motor_trip_reasons") & 2, "clock not among the trips")
+        need(m.run(0.5) is None and len(m.feeds) > 20, "not running")
+        need(m.motors() != "driven" and m.heater_on() == 0, "outputs active")
+        need(m.r32(0x40004808) == 69 and m.r32(0x40005008) == 35, "baud divisors")
+        clean(m)
+
+
+def serial_and_adc():
+    m = machine("path")
+    m.boot(power_loss=True)
+    need(m.run(1.0) is None, "reset")
+    need(m.r32(0x40004808) in (312, 313) and m.r32(0x40005008) in (156, 157), "baud divisors")
+    data = bytes(range(256)) * 3
+    buffer = 0x2000E000
+    for index, port in ((0, 3), (1, 5)):
+        m.receive(port, data)
+        need(m.call("uart_read", index, buffer, 2000) == len(data), "receive length")
+        need(bytes(m.uc.mem_read(buffer, len(data))) == data, "receive data")
+        need(m.call("uart_write", index, buffer, len(data)) == len(data), "transmit refused")
+        need(m.call("uart_write", index, buffer, 300) == 0, "overfull queue accepted data")
+        for _ in range(8):
+            m.call("uarts_poll")
+        need(m.transmitted[port] == data, "transmit data")
+        m.time += 400000  # longer than a whole receive ring
+        m.next_tick = None
+        m.uc.mem_write(m.names["base_us"], struct.pack("<Q", int(m.time)))
+        m.receive(port, data)
+        m.call("uarts_poll")
+        need(m.call("uart_read", index, buffer, 2000) == 0, "data after a gap was not dropped")
+        counters = struct.unpack("<3I", m.uc.mem_read(m.call("uart_counters", index), 12))
+        need(counters[1:] == (1, 0) and counters[0] >= 1, f"counters {counters}")
+    frame = m.call("adc_latest")
+    raw = struct.unpack("<10H", m.uc.mem_read(frame + 8, 20))
+    volts, = struct.unpack("<f", m.uc.mem_read(frame + 28, 4))
+    need(raw == (2048,) * 9 + (1400,) and abs(volts - 1400 * 3.3 / 4096 * 11) < 0.01, f"{raw} {volts}")
+    need(m.call("record_read", 1, 0x30, buffer, 5) & 0xFF == 0, "record read past its end")
+    need(m.call("record_read", 1, 0x30, buffer, 4) & 0xFF == 1, "record read")
+    clean(m)
+
+
+def image_contract():
+    """Marker, vectors, size, and no motor code in the default build."""
+    app, names = files("locked")
+    need(app[0x200:0x202] == b"\x2e\x73" and 516 <= len(app) <= 0x7A000, "marker or size")
+    stack, *vectors = struct.unpack("<128I", app[:0x200])
+    need(stack == names["_stack_top"], "stack")
+    need(vectors[0] == names["reset_handler"] | 1, "reset vector")
+    need(all(v & 1 and APP <= v < APP + len(app) for v in vectors), "vector outside image")
+    need(names["_image_end"] == APP + len(app), "image end")
+    banned = [n for n in names if n in ("commutate", "motor_write_compares", "connect_pins", "timer_setup")
+              or n.startswith("motor_bench")]
+    need(not banned, f"motor code in the locked build: {banned}")
+    need(struct.pack("<I", 0x40000400) not in app, "locked build refers to TIM3")
+    for variant in ("path", "unlocked", "sleep"):
+        need(files(variant)[0][0x200:0x202] == b"\0\0", f"{variant} build is installable")
+    flash_users = [p.name for p in (SOURCE / "boards/siyi_a8").glob("*.cpp") if "FLASH_CTRL" in p.read_text()]
+    need(flash_users == ["boot_guard.cpp"], f"flash writers {flash_users}")
+    return f"{len(app)} bytes"
+
+
+# Motor drive
+
+def stock_machine():
+    """The captured application after its own section initializers, outputs enabled."""
+    dump = DUMP.read_bytes()
+    m = Machine(dump, {"delay_us": 0x080037F0, "main_loop": APP})
+    m._wfi_cache = []
+    m.reset()
+    for table in (0x415A8, 0x415B8):
+        source, target, size, function = struct.unpack_from("<4I", dump, table)
+        m.call(function, source, target, size)
+    m.uc.mem_write(0x20001C08, b"\1")
+    return m
+
+
+def motor_config():
+    """Timer and GPIO registers match the state left by the stock initializers."""
+    stock = stock_machine()
+    for function in (0x0801E1E8, 0x0801232C, 0x0801E860):
+        stock.call(function)
+    m = active()
+    for base in (0x40000000, 0x40000400, 0x40000800):
+        for offset in (0, 4, 8, 0xC, 0x18, 0x1C, 0x20, 0x28, 0x2C):
+            a, b = stock.r32(base + offset), m.r32(base + offset)
+            need(a == b, f"timer {base + offset:#x}: stock {a:#x}, port {b:#x}")
+    need(stock.r32(0x40000440) == m.r32(0x40000440) == 9, "PC9 compare")
+    for port, pin in [(p, n) for _, p, n in PHASES] + [("A", 9), ("C", 9)]:
+        need(stock.pin(port, pin)[0] == m.pin(port, pin)[0], f"P{port}{pin} mode")
+    need(m.pin("A", 9) == stock.pin("A", 9) == (3, 1), "NSLEEP")
+    a, b = stock.r32(0x40010004), m.r32(0x40010004)
+    need(a & 0xF0FFFFFF == b & 0xF0FFFFFF and b & 0x0F000000 == 0x02000000, f"AFIO stock {a:#x}, port {b:#x}")
+    return f"intended differences: start compare 600 for 36, AFIO {b:#x} for {a:#x}"
+
+
+DEMANDS = sorted({i / 2 for i in range(-20, 21)} | {
+    s * v for s in (1, -1) for v in (5.04, 5.0402675, 5.0402679443359375, 5.0402684, 5.05, 4.9999995, 0.001,
+                                     1e-6, 0.0375, 1.2345, 3.3333333, 9.999)})
+SPLIT = 10
+
+
+def motor_equal(part):
+    """Original 0x0800E0F8 against this driver: every count, all axes, exact compares."""
+    stock = stock_machine()
+    m = active()
+    m.next_tick = None
+    frame = 0x2000E000
+    compared = 0
+    for demand in DEMANDS[part::SPLIT]:
+        for axis, word in enumerate((0x20001C14, 0x20001C10, 0x20001C0C)):
+            stock.uc.mem_write(word, struct.pack("<f", demand))
+            m.put("motor_bench_demand_v", float(demand), axis)
+        for count in range(4096):
+            raw = struct.pack("<3H", count, count + 1365 & 4095, count + 2730 & 4095)
+            stock.uc.mem_write(0x20002770, raw)
+            stock.compare_log.clear()
+            stock.call(0x0800E0F8)
+            m.uc.mem_write(frame + 8, raw + b"\1\1\1")
+            m.compare_log.clear()
+            m.call("motor_tick", frame, 1)
+            a, b = [x[1:] for x in stock.compare_log], [x[1:] for x in m.compare_log]
+            need(len(b) == 9, f"{len(b)} writes, trips {m.get('motor_trip_reasons'):#x}")
+            need(a == b, f"demand {demand} count {count}: stock {a}, port {b}")
+            need([m.r32(c) & 0xFFFF for c in COMPARES] == [x[1] for x in b], "register contents")
+            compared += 9
+    return f"{compared} compares identical in value, order and width"
+
+
+def motor_one_writer():
+    """Exactly one function writes motor compares, through start, drive, stop and fault."""
+    m = active()
+    m.put("motor_bench_request", 0)
+    m.run(0.01)
+    need(m.motors() == "off", "stop")
+    request(m)
+    need(m.motors() == "driven", "restart")
+    m.raise_exception(5)
+    need(m.run(0.1) == "software", "fault")
+    table = subprocess.run([ARM + "nm", "-CS", BUILD / (PREFIX + "unlocked") / "app.elf"], capture_output=True,
+                           text=True, check=True).stdout
+    size = int(next(x.split()[1] for x in table.splitlines() if "motor_write_compares" in x), 16)
+    start = m.names["motor_write_compares"]
+    writers = {pc for pc, *_ in m.compare_log}
+    need(writers and all(start <= pc < start + size for pc in writers), f"writers {[hex(w) for w in writers]}")
+    clean(m)
+
+
+def motor_trips():
+    """Each inhibit stops the motors, holds them off, and needs a new request."""
+    def trip(reason, change, undo=None, seconds=0.4):
+        def run(x):
+            change(x)
+            x.run(seconds)
+            need(x.motors() == "off", f"motors {x.motors()}")
+            need(x.get("motor_trip_reasons") & reason, f"reasons {x.get('motor_trip_reasons'):#x}")
+            if undo:
+                undo(x)
+                x.run(0.4)
+                need(x.motors() == "off", "restarted without a request")
+                request(x)
+                need(x.motors() == "driven", f"no restart, {x.get('motor_trip_reasons'):#x}")
+        return run
+
+    def adc(bank, channel, value):
+        return lambda x: x.adc.__setitem__((bank, channel), value)
+
+    def encoders(value):
+        return lambda x: setattr(x, "encoders", value)
+    good = [1000, 1200, 1400]
+    def update(x):
+        x.put("test_update_request", 1)
+        need(x.run(0.05) is None and x.motors() == "driven", "loader request accepted while driving")
+        need(x.get("test_update_answer") == 2, "no refusal")
+        x.put("motor_bench_request", 0)
+        x.run(0.01)
+        x.put("test_update_request", 1)
+        need(x.run(0.5) == "software" and x.r32(STATE) == FF, "refused with motors off")
+
+    return each_forked(active(), [
+        ("loader request", update),
+        ("supply 9.99 V", trip(16, adc(2, 13, 1127), adc(2, 13, 1400), 0.9)),
+        ("supply zero", trip(16, adc(2, 13, 0), adc(2, 13, 1400))),
+        ("supply saturated", trip(16, adc(2, 13, 4095), adc(2, 13, 1400))),
+        ("supply readings stop", trip(16, lambda x: x.uc.mem_write(x.names["usable"], b"\0"))),
+        ("current", trip(32, adc(1, 7, 2823), adc(1, 7, 2822), 0.3)),
+        ("encoder line low", trip(8, encoders([0, 0, 0]), encoders(good))),
+        ("encoder line high", trip(8, encoders(None), encoders(good))),
+        ("not a number", trip(64, lambda x: x.put("motor_bench_demand_v", float("nan"), 1),
+                              lambda x: x.put("motor_bench_demand_v", 1.0, 1))),
+        ("demand over 10 V", trip(64, lambda x: x.put("motor_bench_demand_v", 10.5, 2))),
+        ("permit withdrawn", trip(1, lambda x: x.put("motor_bench_permits", 7),
+                                  lambda x: x.put("motor_bench_permits", 15))),
+        ("demand expired", trip(128, lambda x: None, None, 1.1))])
+
+
+def motor_sleep_option():
+    """PA9 stays high when motors go off, unless the documented option is built."""
+    for variant, level in (("unlocked", 1), ("sleep", 0)):
+        m = active(variant)
+        m.raise_exception(5)
+        faulted(m, 5)
+        need(m.pin("A", 9) == (3, level), f"{variant} PA9 {m.pin('A', 9)}")
+
+
+def with_controller():
+    """Link the portable controller, if this tree or A8_CORE has it. Its board profile is
+    incomplete on purpose, so it must run on time, report a fault and enable nothing."""
+    core = Path(os.environ.get("A8_CORE", SOURCE))
+    if not (core / "core/controller.h").is_file():
+        return "NOT RUN: no gimbal_mcu/core here. Set A8_CORE to a gimbal_mcu directory that has it"
+    result = build("controller", SOURCE, "locked", f"CORE={core}")
+    need(result.returncode == 0, result.stderr)
+    m = machine("controller")
+    m.boot(power_loss=True)
+    need(m.run(1.5) is None and len(m.feeds) > 30, f"reset {m.reset_cause}")
+    need(m.get("config_error") & 0xFF != 0, "incomplete profile accepted")
+    need(m.get("output") & 0xFF == 0 and m.motors() == "released", "output enabled")
+    clean(m)
+    return f"{len(files('controller')[0])} bytes"
+
+
+def host_logic():
+    binary = BUILD / f"test_drivers_{os.getpid()}"
+    subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined", "-o", binary,
+                    SOURCE / "boards/siyi_a8/tests/test_drivers.cpp", "-I", CHECKED, CHECKED / "drivers/heater_control.cpp",
+                    CHECKED / "drivers/supervisor.cpp"], check=True)
+    try:
+        need(subprocess.run([binary]).returncode == 0, "driver logic")
+    finally:
+        binary.unlink()
+
+
+CASES = {f.__name__.replace("_", "-"): (f,) for f in (
+    loader_ignores_marks, stack_margin, good_image_after_failures, no_update_path, healthy_boot, power_dips,
+    page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
+    serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, with_controller, host_logic)}
+for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
+    for _how in ("crash", "hang"):
+        CASES[f"early-{_how}-{_place}"] = (early_crash, _place, _how)
+for _history in HISTORIES:
+    for _step in ("boot", "crash-boot", "healthy"):
+        CASES[f"power-cuts-{_step}-{_history}"] = (power_cuts, _history, _step)
+for _part in range(SPLIT):
+    CASES[f"motor-equal-{_part}"] = (motor_equal, _part)
+
+B, D = "boards/siyi_a8/", "drivers/"
+OFF = "    motor_off();\n    heater_output_kill();"
+PHASE_BC = "+ 4) = compares.axis[i].{};\n        reg16(FIRST[i] + 8) = compares.axis[i].{};"
+# name: (check that must fail, its variant, file, original text, defect)
+MUTANTS = {
+    "no-crash-limit": ("early-crash-startup", "path", B + "boot_guard.h", "CRASH_LIMIT = 3", "CRASH_LIMIT = 300"),
+    "foreign-marks-count": ("good-image-after-failures", "path", B + "boot_guard.cpp",
+                            "        if (!scan.own) {\n            continue;\n        }\n", ""),
+    "every-dip-counts": ("power-dips", "path", B + "boot_guard.h", "UNFINISHED_LIMIT = 8", "UNFINISHED_LIMIT = 3"),
+    "boot-not-recorded": ("power-cuts-boot-healthy", "path", B + "boot_guard.cpp",
+                          "(scan.own || append(next, identity_word())) && append(next, mark)", "true"),
+    "erase-loses-ready": ("page-wear", "path", B + "boot_guard.cpp",
+                          "ok = program(0, READY_WORD) || program(0, READY_WORD);", "ok = true;"),
+    "loader-from-serial": ("healthy-boot", "path", B + "integration.cpp", "link != Request_Link::USB", "link == static_cast<Request_Link>(99)"),
+    "loader-while-driving": ("motor-trips", "unlocked", B + "integration.cpp", "    if (motor_active()) {", "    if (false) {"),
+    "trusted-without-update": ("no-update-path", "locked", B + "main.cpp",
+                               "verdict.became_healthy && integration_can_enter_loader()", "verdict.became_healthy"),
+    "fault-keeps-vector": ("injected-faults", "unlocked", B + "startup.cpp", OFF, "    heater_output_kill();"),
+    "fault-keeps-heater": ("injected-faults", "unlocked", B + "startup.cpp", OFF, "    motor_off();"),
+    "fault-loops": ("injected-faults", "unlocked", B + "startup.cpp", "    reg32(SCB_AIRCR) = AIRCR_RESET;", ""),
+    "bus-timeout-ignored": ("stalls", "unlocked", B + "main.cpp", "if (!sensors_start())", "if (sensors_start(), false)"),
+    "no-stall-check": ("stalls", "unlocked", B + "main.cpp", "CONTROL_STALL_US = 10000", "CONTROL_STALL_US = 900000000"),
+    "always-feed": ("watchdog-alone", "path", B + "main.cpp", "if (verdict.feed)", "if (true)"),
+    "stock-heater-cut-off": ("heater-overrun", "path", D + "heater_control.cpp",
+                             "degc < limits_.absolute_degc &&\n                  degc < limits_.setpoint_degc + limits_.over_setpoint_degc",
+                             "degc < limits_.setpoint_degc * 100.0f + 10.0f"),
+    "heater-ignores-frozen": ("host-logic", "path", D + "heater_control.cpp",
+                              "now_us - changed_us_ <= limits_.unchanged_us", "true"),
+    "no-supply-check": ("motor-trips", "unlocked", B + "motor.cpp", "trips |= TRIP_SUPPLY;", ""),
+    "pwm-mode-1": ("motor-config", "unlocked", B + "motor.cpp", "timer_setup(TIM3, 0, 0x7878", "timer_setup(TIM3, 0, 0x6868"),
+    "swapped-phase": ("motor-equal-0", "unlocked", B + "motor.cpp", PHASE_BC.format("b", "c"), PHASE_BC.format("c", "b")),
+    "rounded-compare": ("motor-equal-0", "unlocked", D + "commutation.cpp", "four_counts / 4.0f)", "four_counts / 4.0f + 0.5f)"),
+    "second-writer": ("motor-one-writer", "unlocked", B + "motor.cpp", "    reg32(TIM3 + TIM_CC4) = 9;",
+                      "    reg32(TIM3 + TIM_CC4) = 9;\n    reg32(TIM3 + TIM_CC1) = PHASE_OFF;"),
+}
+
+
+def mutate(folder, path, old, new):
+    """A copy of the board sources with one deliberate defect."""
+    shutil.rmtree(folder, ignore_errors=True)
+    source = folder / "source"
+    for part in ("boards/siyi_a8", "drivers"):
+        shutil.copytree(SOURCE / part, source / part, ignore=shutil.ignore_patterns("tests"))
+    text = (source / path).read_text()
+    need(text.count(old) == 1, f"defect no longer applies to {path}")
+    (source / path).write_text(text.replace(old, new))
+    return source
+
+
+def negative(name):
+    global PREFIX, CHECKED
+    check, variant, path, old, new = MUTANTS[name]
+    source = mutate(BUILD / f"mutant-{name}", path, old, new)
+    result = build(f"mutant-{name}/{variant}", source, variant)
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    for other in VARIANTS:  # a check may also use unchanged builds
+        target = BUILD / f"mutant-{name}" / other
+        if not target.exists():
+            target.symlink_to(BUILD / other)
+    PREFIX = f"mutant-{name}/"
+    CHECKED = source
+    sys.stderr = open(os.devnull, "w")
+    function, *arguments = CASES[check]
+    try:
+        function(*arguments)
+    except AssertionError as error:
+        return f"{check} fails: {str(error)[:100]}"
+    raise RuntimeError(f"{check} did not notice the defect")
+
+
+def run(name):
+    began = time.time()
+    try:
+        if name.startswith("not-"):
+            detail = negative(name[4:])
+        else:
+            function, *arguments = CASES[name]
+            detail = function(*arguments)
+        return name, True, detail or "", time.time() - began
+    except BaseException:
+        return name, False, traceback.format_exc(limit=-3), time.time() - began
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("names", nargs="*", help="substrings of the cases to run")
+    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
+    parser.add_argument("--list", action="store_true")
+    options = parser.parse_args()
+    names = [*("not-" + n for n in MUTANTS), *CASES]
+    if options.names:
+        names = [n for n in names if any(s in n for s in options.names)]
+    if options.list:
+        print("\n".join(names))
+        return 0
+    need(names, "no such case")
+    need(DUMP.is_file(), f"factory image not found: {DUMP}. Set A8_DUMP.")
+    for variant in VARIANTS:
+        result = build(variant)
+        need(result.returncode == 0, result.stderr)
+    results = []
+    with ProcessPoolExecutor(options.jobs, max_tasks_per_child=1) as pool:
+        for future in as_completed([pool.submit(run, n) for n in names]):
+            name, ok, detail, seconds = future.result()
+            results.append(dict(case=name, passed=ok, detail=detail, seconds=round(seconds, 1)))
+            print(f"{'ok  ' if ok else 'FAIL'} {name} {seconds:.1f}s {detail}", flush=True)
+    failed = [r["case"] for r in results if not r["passed"]]
+    (BUILD / "results.json").write_text(json.dumps(sorted(results, key=lambda r: r["case"]), indent=1) + "\n")
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed {failed}")
+    return bool(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

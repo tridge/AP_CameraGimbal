@@ -16,6 +16,8 @@ SECTIONS
     .vectors : { KEEP(*(.vectors)) } > FLASH
     .marker (ORIGIN(FLASH) + 0x200) : { KEEP(*(.marker)) } > FLASH
     .guard : { *(.guard*) } > FLASH
+    /* Identity of this exact image, for the boot guard. */
+    .identity : { _build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > FLASH
     .text : { *(.text*) *(.rodata*) . = ALIGN(8); } > FLASH
     .init_array : { KEEP(*(.preinit_array*)) KEEP(*(.init_array*)) } > FLASH
     .ARM.exidx : { *(.ARM.exidx* .ARM.extab*) } > FLASH
@@ -27,8 +29,13 @@ SECTIONS
     .bss (NOLOAD) : ALIGN(8) { _bss_start = .; *(.bss*) *(COMMON) . = ALIGN(8); _bss_end = .; } > RAM
     .retained (NOLOAD) : { KEEP(*(.retained)) } > RETAINED
     _image_end = LOADADDR(.data) + SIZEOF(.data);
-    /DISCARD/ : { *(.comment) *(.ARM.attributes) *(.note*) }
+    /DISCARD/ : { *(.comment) *(.ARM.attributes) }
 }
 ASSERT(SIZEOF(.vectors) == 0x200, "vector table must fill 0x200 bytes")
 ASSERT(SIZEOF(.marker) == 4, "marker missing")
 ASSERT(SIZEOF(.init_array) == 0, "static constructors are not run")
+ASSERT(SIZEOF(.identity) == 36, "SHA-1 build ID missing")
+/* The loader pops 16 bytes upward from the vector's stack pointer before the jump. If that
+   leaves RAM it faults on every boot and only SWD recovers the unit. Stock proves RAM up to
+   0x200107C7 only. */
+ASSERT(_stack_top + 16 <= 0x200107C8 - 0x400, "initial stack pointer too close to the end of RAM")

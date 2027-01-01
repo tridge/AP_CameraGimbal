@@ -90,14 +90,15 @@ using namespace Siyi_A8;
 
 extern "C" {
 
-// The loader arrives with interrupts masked, on the 8 MHz internal oscillator, with
-// every APB clock off. The guard runs before anything else can go wrong.
+// The loader arrives with the stack pointer 16 bytes above its vector, interrupts masked,
+// the PLL running but not selected, every APB clock off and its 5 s watchdog running.
+// The stack pointer comes first. The guard runs before anything else can go wrong.
 __attribute__((naked, section(".guard"))) void reset_handler()
 {
     __asm volatile(
-        "cpsid i\n"
         "ldr r0, =_stack_top\n"
         "mov sp, r0\n"
+        "cpsid i\n"
         "bl boot_guard\n"
         "b startup\n");
 }
@@ -170,6 +171,10 @@ void fault_finish(uint32_t *frame, uint32_t exc_return, uint32_t cause)
 __attribute__((noinline)) void startup()
 {
     watchdog_start();
+    // The loader clears the cause bits after a watchdog reset and leaves all others.
+    retained.reset_flags = reg32(RCC_RESET_FLAGS);
+    reg32(RCC_RESET_FLAGS) = reg32(RCC_RESET_FLAGS) | RESET_FLAGS_CLEAR;
+    reg32(RCC_RESET_FLAGS) = reg32(RCC_RESET_FLAGS) & ~RESET_FLAGS_CLEAR;
     if (retained.warm_boot == 0) {
         retained.fault_count = 0;
         retained.fault.cause = 0;

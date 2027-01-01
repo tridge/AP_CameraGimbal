@@ -1,5 +1,5 @@
 // RAM that survives a reset without power loss. Never initialized by startup.
-// The loader uses RAM below 0x200026C0 only, its initial stack pointer.
+// The loader was seen to change no RAM above 0x200026BF.
 #pragma once
 
 #include <stdint.h>
@@ -27,6 +27,7 @@ struct Retained {
     uint32_t cookie, cookie_check;
     uint32_t guard_status;
     uint32_t warm_boot;      // set by the guard: the fields below kept their contents
+    uint32_t reset_flags;    // hint only: no cause bits probably means a watchdog reset
     uint32_t fault_count;
     Fault_Record fault;
 };

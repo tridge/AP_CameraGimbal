@@ -46,6 +46,7 @@ constexpr uint32_t AIRCR_RESET = 0x05FA0504;     // [loader.request]
 // Clock control [clock.*] [sysclk] [log]
 constexpr uint32_t RCC_CTRL = 0x40021000, RCC_CFG = 0x40021004, RCC_AHB_EN = 0x40021014;
 constexpr uint32_t RCC_APB2_EN = 0x40021018, RCC_APB1_EN = 0x4002101C, RCC_CFG2 = 0x4002102C;
+constexpr uint32_t RCC_RESET_FLAGS = 0x40021024, RESET_FLAGS_CLEAR = 1U << 24;  // loader 0x08000B58
 constexpr uint32_t HSE_ON = 1U << 16, HSE_READY = 1U << 17, PLL_ON = 1U << 24, PLL_READY = 1U << 25;
 constexpr uint32_t CFG_144MHZ = 0x08052500;      // HSE x18, APB1 /4, APB2 /2
 constexpr uint32_t CFG2_ADC = 0x00023804;

@@ -61,7 +61,7 @@ struct Sensor_Frame {
     bool imu_valid;
 };
 void sensors_init();
-// Tick interrupt. Starts a read of all four devices. Returns false if the previous read
+// Tick interrupt. Starts a read of the IMU and all encoders. Returns false if the previous read
 // had not finished, after aborting it.
 bool sensors_start();
 bool sensors_running();
@@ -127,8 +127,16 @@ void motor_tick(const Sensor_Frame &frame, bool healthy);  // control tick
 void integration_init(const Calibration &calibration);
 void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control tick, 1 kHz
 void integration_poll(uint64_t now_us);
-// True only when a linked protocol can call enter_loader(). Without it a boot is never
-// marked healthy, so the guard returns the unit to the loader after a few boots.
+// True only when a request can arrive over USB and reach request_loader(). Without it a
+// boot is never marked healthy, so the guard returns the unit to the loader after a few
+// boots. There is no USB driver yet, so this is false in the default build.
 bool integration_can_enter_loader();
+
+// The only way for a protocol to enter the factory loader. The loader was proven to
+// listen on USB alone: entered for a request from a serial link, it would strand the
+// gimbal until someone connects USB. So only USB requests pass, with motors inactive.
+enum class Request_Link : uint32_t { USB, EXTERNAL_UART, CAMERA_UART };
+enum class Loader_Refusal : uint32_t { LINK, MOTORS_ACTIVE, FLASH };
+Loader_Refusal request_loader(Request_Link link);  // returns only when refused
 
 }  // namespace Siyi_A8

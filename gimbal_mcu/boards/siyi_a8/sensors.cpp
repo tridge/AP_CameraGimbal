@@ -16,9 +16,13 @@ struct Device {
     uint32_t length;
 };
 
-// [imu.chip_select] [angle.chip_select]. Order after the IMU follows enum Encoder.
-constexpr Device DEVICES[] = {{GPIOC, 10, 15}, {GPIOB, 3, 2}, {GPIOB, 4, 2}, {GPIOB, 5, 2}};
-constexpr uint8_t DEVICE_COUNT = 4;
+// [imu.chip_select] [angle.chip_select]. First the IMU power register, which stock also
+// checks before each sample (board-check item 8), then the sample, then enum Encoder.
+constexpr Device DEVICES[] = {
+    {GPIOC, 10, 2}, {GPIOC, 10, 15}, {GPIOB, 3, 2}, {GPIOB, 4, 2}, {GPIOB, 5, 2}};
+constexpr uint8_t DEVICE_COUNT = 5;
+constexpr uint8_t SAMPLE = 1, FIRST_ENCODER = 2;
+constexpr uint8_t IMU_POWER = 0x4E, IMU_POWER_ON = 0x0F;
 constexpr uint8_t IDLE = 0xFF;
 constexpr uint8_t STUCK_LIMIT = 20;
 constexpr uint32_t IMU_STALE_US = 1000000;
@@ -28,6 +32,8 @@ constexpr uint32_t RX = dma1_channel(4), TX = dma1_channel(5);
 // Command bytes are constant: IMU read from 0x1D [imu.sample_read], encoder 0x0000.
 const uint8_t IMU_COMMAND[15] = {0x80 | 0x1D};
 const uint8_t ENCODER_COMMAND[2] = {0, 0};
+const uint8_t POWER_CHECK[2] = {0x80 | IMU_POWER, 0};
+const uint8_t POWER_REPAIR[2] = {IMU_POWER, IMU_POWER_ON};
 
 volatile uint8_t active = IDLE;
 uint8_t receive[DEVICE_COUNT][16];
@@ -39,6 +45,7 @@ uint8_t stuck[ENCODER_COUNT];
 uint8_t last_imu[14];
 uint64_t imu_changed_us;
 bool imu_ok;
+bool repairing;       // this round writes the power register instead of checking it
 
 void select(const Device &device, bool on)
 {
@@ -59,8 +66,11 @@ void transfer(uint8_t index)
     reg32(RX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_DONE_IRQ;
     reg32(TX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_TO_PERIPHERAL;
     reg32(RX + DMA_MEMORY) = reinterpret_cast<uint32_t>(receive[index]);
-    reg32(TX + DMA_MEMORY) =
-        reinterpret_cast<uint32_t>(index == 0 ? IMU_COMMAND : ENCODER_COMMAND);
+    const uint8_t *command = index >= FIRST_ENCODER ? ENCODER_COMMAND
+                             : index == SAMPLE      ? IMU_COMMAND
+                             : repairing            ? POWER_REPAIR
+                                                    : POWER_CHECK;
+    reg32(TX + DMA_MEMORY) = reinterpret_cast<uint32_t>(command);
     reg32(RX + DMA_COUNT) = device.length;
     reg32(TX + DMA_COUNT) = device.length;
     select(device, true);
@@ -80,12 +90,16 @@ void finish()
     Sensor_Frame &frame = frames[newest ^ 1];
     frame.time_us = now;
 
-    const uint8_t *imu = &receive[0][1];
+    // A sensor that lost its setup is switched on again, and its data waits for a good check.
+    const bool powered = !repairing && (receive[0][1] & IMU_POWER_ON) == IMU_POWER_ON;
+    repairing = imu_ok && !repairing && !powered;
+
+    const uint8_t *imu = &receive[SAMPLE][1];
     if (memcmp(imu, last_imu, sizeof(last_imu)) != 0) {
         memcpy(last_imu, imu, sizeof(last_imu));
         imu_changed_us = now;
     }
-    frame.imu_valid = imu_ok && now - imu_changed_us < IMU_STALE_US;
+    frame.imu_valid = imu_ok && powered && now - imu_changed_us < IMU_STALE_US;
     frame.temperature_raw = big_endian(imu);
     for (uint8_t i = 0; i < 3; i++) {
         frame.accel_raw[i] = big_endian(imu + 2 + 2 * i);
@@ -94,7 +108,8 @@ void finish()
 
     uint16_t word[ENCODER_COUNT];
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        word[i] = static_cast<uint16_t>(receive[1 + i][0] << 8 | receive[1 + i][1]);
+        word[i] = static_cast<uint16_t>(receive[FIRST_ENCODER + i][0] << 8 |
+                                        receive[FIRST_ENCODER + i][1]);
     }
     // One encoder may rest at zero. All three at once means the data line is held low.
     const bool line_low = (word[0] | word[1] | word[2]) == 0;

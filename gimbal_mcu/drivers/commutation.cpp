@@ -2,7 +2,6 @@
 // the stock firmware was observed to use, because compares are truncated.
 #include "commutation.h"
 
-#include <math.h>
 #include <string.h>
 
 namespace Gimbal {
@@ -14,6 +13,45 @@ constexpr float VECTOR_MAX = 5.0402679443359375f;
 constexpr float HALF_SQRT3 = 0.8660253882408142f;
 constexpr float COUNTS_PER_VOLT = 461.8802185058594f;  // times 4
 constexpr float FOUR_CENTRES = 2400.0f;
+
+struct Sine_Cosine {
+    float sine;
+    float cosine;
+};
+
+// Newlib rounds about a third of the 1024 angles differently, which moves some compares
+// by one count. This is the textbook method, with the constants and operation order read
+// from stock at 0x08019B90 and 0x08019778: subtract a multiple of a quarter turn in four
+// parts, then use a short polynomial for each of sine and cosine. Valid from 0 to 2 pi.
+Sine_Cosine sine_cosine(float angle)
+{
+    uint32_t quarter = 0;
+    if (angle >= 0.7853981852531433f) {  // pi / 4
+        constexpr float ROUND = 8388608.0f;      // 2^23 leaves no fraction bits
+        const volatile float shifted = angle * 0.6366197466850281f + ROUND;
+        const float turns = shifted - ROUND;
+        quarter = static_cast<uint32_t>(turns);
+        angle -= turns * 1.5703125f;
+        angle -= turns * 0.0004837512969970703f;
+        angle -= turns * 7.549533620476723e-08f;
+        angle -= turns * 2.5633440682570896e-12f;
+    }
+    const float square = angle * angle;
+    const float near_one =
+        1.0f + square * (-0.49999895691871643f + square * (0.04165629297494888f + square * -0.0013597822980955243f));
+    const float near_zero =
+        angle + angle * ((-0.16666650772094727f + square * (0.00833197869360447f - square * 0.000194956359337084f)) * square);
+    switch (quarter & 3) {
+    case 0:
+        return {near_zero, near_one};
+    case 1:
+        return {near_one, -near_zero};
+    case 2:
+        return {-near_zero, -near_one};
+    default:
+        return {-near_one, near_zero};
+    }
+}
 
 // Two refinements of the well-known reciprocal square root estimate.
 float magnitude(float square)
@@ -41,8 +79,9 @@ Phase_Compares commutate(uint16_t encoder, float demand_v)
     // Four electrical turns per encoder turn, falling as the count rises.
     const uint32_t electrical = (4U * (4095U - (encoder & 4095U))) & 4095U;
     const float angle = static_cast<float>(electrical) * COUNT_TO_RAD;
-    float alpha = 0.0f - demand_v * sinf(angle);
-    float beta = demand_v * cosf(angle);
+    const Sine_Cosine trig = sine_cosine(angle);
+    float alpha = 0.0f - demand_v * trig.sine;
+    float beta = demand_v * trig.cosine;
     const float size = magnitude(alpha * alpha + beta * beta);
     if (size > VECTOR_MAX) {
         alpha = alpha * VECTOR_MAX / size;

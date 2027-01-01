@@ -194,7 +194,9 @@ void motor_init()
 {
     reg32(RCC_APB1_EN) = reg32(RCC_APB1_EN) | APB1_TIM2_3_4;
     reg_touch(RCC_APB1_EN);
-    reg32(AFIO_MAP) = 0x0F000000 | AFIO_TIM3_FULL;  // the stock write, after pins_init()
+    // Stock writes 0x0F000C00. Its debug-pin field is not understood on this part, and SWD
+    // is the last way to recover a unit, so that field keeps the known SWD-only value.
+    reg32(AFIO_MAP) = AFIO_SWD_ONLY | AFIO_TIM3_FULL;
     timer_setup(TIM2, 0x26, 0x7800, 0x1110);
     timer_setup(TIM3, 0, 0x7878, 0x1111);
     timer_setup(TIM4, 0x26, 0x7878, 0x1111);

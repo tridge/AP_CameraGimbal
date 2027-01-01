@@ -79,6 +79,7 @@ class Machine:
         self.ram = self.random.randbytes(0x24000)
         self.violations = []
         self.flash_ops = 0
+        self.flash_log = []      # "program" or "erase", one per operation
         self.cut = None          # (operation index, "before" | "torn" | "after")
         self.flash_refuses = False
         self.crystal = True
@@ -113,8 +114,9 @@ class Machine:
     def at(self, name, action):
         """Run action(machine) whenever the named function is entered."""
         address = name if isinstance(name, int) else self.names[name]
+        known = address in self.hooks_at
         self.hooks_at[address] = action
-        if self.uc:
+        if self.uc and not known:
             self._hook_code(address)
 
     # Reset and power
@@ -194,7 +196,8 @@ class Machine:
         u.emu_stop()
 
     # Flash: a store lands at once and is corrected as soon as the code looks at it.
-    def _operation(self):
+    def _operation(self, kind):
+        self.flash_log.append(kind)
         self.flash_ops += 1
         if self.cut and self.cut[0] == self.flash_ops:
             self.cutting = True
@@ -209,7 +212,7 @@ class Machine:
             self.violations.append(("flash store outside state page", hex(a)))
         if old != FF and value != 0:
             self.violations.append(("programmed twice", hex(a), hex(old), hex(value)))
-        mode = self._operation()
+        mode = self._operation("program")
         new = old & value & FF
         if mode == "before" or self.flash_refuses:
             new = old
@@ -230,7 +233,7 @@ class Machine:
             self.violations.append(("erase outside state page", hex(page)))
             return
         self.time += 20000
-        mode = self._operation()
+        mode = self._operation("erase")
         if mode != "before" and not self.flash_refuses:
             new = b"\xff" * 2048
             if mode == "torn":
@@ -261,7 +264,7 @@ class Machine:
             x = self.r32(a)
             self.w32(a, x & ~0xC | (x & 3) << 2)
         elif a == 0x40021024:
-            self.w32(a, self.r32(a) | 2)
+            self.w32(a, self.r32(a) | 2)  # low-speed oscillator ready
         elif a == 0x4002200C:
             self.w32(a, 0)
         elif a == 0x40003808:
@@ -489,8 +492,10 @@ class Machine:
         """The state in which loader 0.2.1 was observed to enter an application."""
         u = self.uc
         self.w32(0xE000ED08, APP)
+        self.w32(0x40021000, 0x03030083)  # crystal and PLL still running
+        self.w32(0x40022000, 0x94)
         u.reg_write(UC_ARM_REG_PRIMASK, 1)
-        u.reg_write(UC_ARM_REG_SP, self.r32(APP))
+        u.reg_write(UC_ARM_REG_SP, self.r32(APP) + 16)
         u.reg_write(UC_ARM_REG_PC, self.r32(APP + 4))
 
     def run_loader(self):
@@ -508,7 +513,6 @@ class Machine:
             u.hook_del(h)
         assert hit, f"loader reached neither end, pc {u.reg_read(UC_ARM_REG_PC):#x}"
         if hit[0] == target:
-            self.w32(0xE000ED08, self.r32(0xE000ED08))
             u.reg_write(UC_ARM_REG_PC, target | 1)
             return "application"
         return "loader"

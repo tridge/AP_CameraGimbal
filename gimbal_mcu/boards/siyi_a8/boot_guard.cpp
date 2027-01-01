@@ -3,6 +3,8 @@
 #include "registers.h"
 #include "retained.h"
 
+extern "C" const uint8_t _build_id[20];
+
 namespace Siyi_A8 {
 
 #define GUARD_CODE __attribute__((section(".guard"), noinline))
@@ -50,32 +52,51 @@ GUARD_CODE void erase_state_page()
     reg32(FLASH_CTRL) = 0;
 }
 
-// A word that fails to verify is left behind and the next one is tried.
-GUARD_CODE bool append(uint32_t index, uint32_t mark)
+// A word that fails to verify is left behind and the next one is tried. Moves index past
+// the word written.
+GUARD_CODE bool append(uint32_t &index, uint32_t mark)
 {
     for (uint32_t tries = 0; tries < 4 && index < STATE_WORDS; tries++, index++) {
         if (program(index, mark)) {
+            index++;
             return true;
         }
     }
     return false;
 }
 
+GUARD_CODE uint32_t identity_word()
+{
+    return IDENTITY_TAG | static_cast<uint32_t>(_build_id[0]) << 16 |
+           static_cast<uint32_t>(_build_id[1]) << 8 | _build_id[2];
+}
+
 struct Scan {
     uint32_t next;        // first word after the last used one
     uint32_t crashes;
     uint32_t unfinished;
+    bool own;             // the last section belongs to this image
 };
 
 GUARD_CODE Scan scan_marks()
 {
-    Scan scan{1, 0, 0};
+    Scan scan{1, 0, 0, false};
+    const uint32_t identity = identity_word();
     for (uint32_t i = 1; i < STATE_WORDS; i++) {
         const uint32_t mark = state_word(i);
         if (mark == 0xFFFFFFFF) {
             continue;
         }
         scan.next = i + 1;
+        if ((mark & IDENTITY_TAG_MASK) == IDENTITY_TAG) {
+            scan.own = mark == identity;
+            scan.crashes = 0;
+            scan.unfinished = 0;
+            continue;
+        }
+        if (!scan.own) {
+            continue;
+        }
         if (mark == MARK_HEALTHY) {
             scan.crashes = 0;
             scan.unfinished = 0;
@@ -123,7 +144,7 @@ extern "C" GUARD_CODE void boot_guard()
     // Once per reset, as stock does. Repeating the keys is not covered by the evidence.
     reg32(FLASH_KEY) = 0x45670123;
     reg32(FLASH_KEY) = 0xCDEF89AB;
-    Scan scan = scan_marks();
+    const Scan scan = scan_marks();
     Guard_Status status = Guard_Status::RECORDED;
     const bool crashed = warm && scan.unfinished != 0;
     if (scan.crashes + (crashed ? 1U : 0U) >= CRASH_LIMIT || scan.unfinished >= UNFINISHED_LIMIT) {
@@ -131,12 +152,15 @@ extern "C" GUARD_CODE void boot_guard()
         status = Guard_Status::LOADER_ENTRY_FAILED;
     }
     const uint32_t mark = warm ? MARK_WARM : MARK_COLD;
-    bool recorded = append(scan.next, mark);
-    if (!recorded && scan.next >= STATE_WORDS) {
-        // Normally unreachable: a healthy unit reclaims the page long before this. The
-        // mark goes first, so an interruption ends in the loader and never unguarded.
+    uint32_t next = scan.next;
+    bool recorded = (scan.own || append(next, identity_word())) && append(next, mark);
+    if (!recorded && next >= STATE_WORDS) {
+        // Reached only with foreign words in the page: a healthy unit reclaims it long
+        // before this. The ready word goes last, so an interruption ends in the loader
+        // and never unguarded.
         erase_state_page();
-        recorded = append(1, mark);
+        next = 1;
+        recorded = append(next, identity_word()) && append(next, mark);
         program(0, READY_WORD);
     }
     if (!recorded && status == Guard_Status::RECORDED) {
@@ -152,8 +176,9 @@ bool boot_guard_mark_healthy(bool erase_allowed)
     bool ok = true;
     if (state_word(0) == READY_WORD) {
         const Scan scan = scan_marks();
+        uint32_t next = scan.next;
         if (scan.unfinished != 0) {
-            ok = append(scan.next, MARK_HEALTHY);
+            ok = append(next, MARK_HEALTHY);
         }
         if (erase_allowed && STATE_WORDS - scan.next < RECLAIM_BELOW) {
             erase_state_page();

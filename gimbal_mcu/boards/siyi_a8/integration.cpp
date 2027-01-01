@@ -24,13 +24,13 @@ constexpr float RAD_PER_DEG = 0.017453292519943295f;
 Gimbal::Controller controller;
 Gimbal::Output output;
 Calibration joints;
-Gimbal::Config_Error config_error;
+volatile Gimbal::Config_Error config_error;  // for a debugger
 float last_angle[Gimbal::AXIS_COUNT];
 uint64_t last_time_us;
 
-// Travel for yaw and pitch is from [angle.limits_normal]. Roll travel, torque scale,
-// speed, acceleration and gains are unknown and stay zero. The controller rejects such
-// a profile, so its output is inhibited until someone measures them.
+// Travel for yaw and pitch is from [angle.limits_normal]. Roll travel, safe voltage, speed,
+// acceleration, protection thresholds and gains are unknown and stay zero. The controller
+// rejects such a profile, so its output stays inhibited until someone measures them.
 Gimbal::Profile board_profile()
 {
     Gimbal::Profile p{};
@@ -44,7 +44,7 @@ Gimbal::Profile board_profile()
     p.lease_us = 1000000;
     for (Gimbal::Axis_Profile &axis : p.axis) {
         axis.present = true;
-        axis.drive = Gimbal::Drive_Kind::TORQUE;
+        axis.drive = Gimbal::Drive_Kind::VOLTAGE;
         axis.inputs = Gimbal::INPUT_ANGLE | Gimbal::INPUT_RATE;
     }
     p.axis[Gimbal::PITCH].min_rad = -90.0f * RAD_PER_DEG;
@@ -91,7 +91,8 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     }
     last_time_us = frame.time_us;
     controller.step(now_us, sample, nullptr, output);
-    // Torque has no known conversion to phase voltage, so the demand ends here.
+    // The demand ends here. Connecting it to motor_tick() needs the bench facts that
+    // motor.cpp lists as permits, and a profile that the controller accepts.
 }
 
 #else
@@ -106,18 +107,34 @@ void integration_tick(uint64_t, const Sensor_Frame &)
 
 #endif
 
+Loader_Refusal request_loader(Request_Link link)
+{
+    if (link != Request_Link::USB) {
+        return Loader_Refusal::LINK;
+    }
+    if (motor_active()) {
+        return Loader_Refusal::MOTORS_ACTIVE;
+    }
+    heater_output_kill();
+    enter_loader();
+    return Loader_Refusal::FLASH;
+}
+
 #if SIYI_A8_TEST_UPDATE_ENTRY
 
-// Test builds stand in for the update command of the missing protocol.
+// Test builds stand in for the update command of the missing USB protocol.
 extern "C" {
-volatile uint32_t test_update_request;
+volatile uint32_t test_update_request;  // 1 + Request_Link
+volatile uint32_t test_update_answer;   // 1 + Loader_Refusal
 }
 
 void integration_poll(uint64_t)
 {
-    if (test_update_request != 0) {
-        motor_off();
-        enter_loader();
+    const uint32_t request = test_update_request;
+    if (request != 0) {
+        test_update_request = 0;
+        test_update_answer =
+            1 + static_cast<uint32_t>(request_loader(static_cast<Request_Link>(request - 1)));
     }
 }
 

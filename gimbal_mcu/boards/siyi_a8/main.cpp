@@ -90,7 +90,7 @@ void tick_irq()
     }
 }
 
-// Lowest priority, pended when all four devices have been read.
+// Lowest priority, pended when all devices have been read.
 void control_irq()
 {
     const Sensor_Frame frame = copy_frame();
