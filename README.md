@@ -195,6 +195,20 @@ Output defaults to short progress messages such as `Compiling main.cpp` and
 The output is `release/<version>/`, where `<version>` is the latest reachable
 `vX.y` or `vX.y.z` tag (for example, `v1.0.1`). Checkpoint tags such as
 `post-refactor` are ignored.
+
+### Release version
+
+The version is an input to packaging: a release tag on the commit, or `MT11_VERSION=vX.Y.Z` on the
+command line (`make a8 MT11_VERSION=vX.Y.Z`), which wins. Whoever makes the release chooses it: raise
+it for every published package, and never reuse a number for other contents. The build does not make one up.
+
+- It must be `vX.Y` or `vX.Y.Z`, each part 0 to 255 and not all zero, as the SIYI reply has one byte each.
+  The camera targets and `make release` stop otherwise.
+- ArduPilot's SIYI driver ignores a camera version of 0.0.0 and the mount then never becomes healthy, which
+  fails its pre-arm check. Any other version is accepted. For an A8 (hardware ID starting `73`) it warns below 0.2.1.
+- Builds without a version still work for development (`make -C camera_app`, `make sitl`). They say that they
+  report 0.0.0. Give `MT11_VERSION` to test one with ArduPilot.
+
 Camera folders include the vendor: `SIYI_A8`, `SIYI_MT11`, `SIYI_ZR10`, `SIYI_ZT30` and
 `XFRobot_Z1-Mini` (for example, `release/v1.0/SIYI_A8/`).
 
@@ -225,10 +239,10 @@ reverse-engineering notes.
 
 ## MT11 firmware packages
 
-Create a version tag of the form `vX.y` or `vX.y.z`, then run:
+Choose a [release version](#release-version), then run:
 
 ```sh
-make mt11
+make mt11 MT11_VERSION=vX.Y.Z
 ```
 
 New packages default both the web and root passwords to `ardupilot`. Override
