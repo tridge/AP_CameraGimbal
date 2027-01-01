@@ -36,8 +36,8 @@ void Axis_Monitor::configure(const Axis_Profile &axis)
 void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
 {
     // Member by member: clearing the record through memset costs 8 us per axis in the arming tick.
-    static_assert(sizeof(Axis_Monitor_State) == 144, "clear the added member here");
-    smooth_demand_ = demand_ = opposed_from_rad_ = opposed_speed_rads_ = farthest_rad_ = probe_speed_rads_ = 0.0f;
+    static_assert(sizeof(Axis_Monitor_State) == 136, "clear the added member here");
+    demand_ = opposed_from_rad_ = opposed_speed_rads_ = farthest_rad_ = probe_speed_rads_ = 0.0f;
     limit_test_rad_ = mismatch_rad_ = prove_from_rad_ = 0.0f;
     probe_since_us_ = recover_since_us_ = limit_test_us_ = held_us_ = sustained_us_ = 0;
     opposed_direction_ = prove_direction_ = 0;
@@ -99,15 +99,14 @@ bool Axis_Monitor::opposed(uint64_t now_us, float angle_rad, float rate_rads)
     if (probing_) {
         return probe(now_us, angle_rad, speed);
     }
-    // A reversed motor with a high gain runs away on a small demand that ripples through zero.
-    // Until the wiring is proven, judge the smoothed demand, and a small one counts too.
-    const float demand = proven_ ? demand_ : smooth_demand_;
+    // A reversed motor with a high gain runs away on a small demand. Until the wiring is proven,
+    // a small one counts too.
     const float least = proven_ ? limits_.opposed_demand : STARTUP_OPPOSED_DEMAND;
-    if (magnitude(demand) < least * undegraded_limit()) {
+    if (magnitude(demand_) < least * undegraded_limit()) {
         opposed_direction_ = 0;
         return false;
     }
-    const int8_t direction = demand > 0.0f ? 1 : -1;
+    const int8_t direction = demand_ > 0.0f ? 1 : -1;
     const float along = change(angle_rad, opposed_from_rad_) * static_cast<float>(direction);
     if (direction != opposed_direction_ || along > 0.0f ||
         speed < opposed_speed_rads_ * (1.0f - limits_.opposed_slowing)) {
@@ -287,8 +286,6 @@ uint32_t Axis_Monitor::check(uint64_t now_us, uint64_t sample_us, float angle_ra
     uint32_t faults = 0;
     // A force that wins must not throw the joint, so reduced demand may still brake fully.
     fast_ = has_rate_ && magnitude(rate_rads) > rate_max_rads_;
-    const float elapsed_us = static_cast<float>(static_cast<uint32_t>(now_us - checked_us_));
-    smooth_demand_ += (demand_ - smooth_demand_) * elapsed_us / (5000.0f + elapsed_us);
     if (has_rate_ && effort()) {
         const bool wrong_way = opposed(now_us, angle_rad, rate_rads) || wrong_way_at_limit(now_us, angle_rad);
         faults |= wrong_way ? fault_bit(Fault::OPPOSED) : 0U;
