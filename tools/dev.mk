@@ -687,7 +687,7 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 
 # Standalone, host-only controller tests. Never linked into a camera release.
 .PHONY: gimbal-mcu-test
-gimbal-mcu-test: build/gimbal_mcu/axis_pid.so
+gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m unittest -v gimbal_mcu.test_simulation
 
 # SIYI A8 Mini board port, run offline against the captured factory firmware (A8_DUMP).
@@ -704,3 +704,53 @@ gimbal-mcu-port-test:
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
+
+GIMBAL_SIM_SOURCES := $(addprefix gimbal_mcu/,core/controller.cpp core/profile.cpp core/trajectory.cpp core/monitor.cpp \
+	core/pid_min.cpp boards/sim_a8/profile.cpp sim/controller_abi.cpp)
+build/gimbal_mcu/controller_sim_a8.so: $(GIMBAL_SIM_SOURCES) gimbal_mcu/axis_pid.c $(wildcard gimbal_mcu/*.h gimbal_mcu/core/*.h gimbal_mcu/boards/sim_a8/*.h)
+	@mkdir -p $(@D)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c gimbal_mcu/axis_pid.c -o $(@D)/axis_pid.o
+	$(CXX) -std=gnu++17 -fno-exceptions -fno-rtti -fno-math-errno -DGIMBAL_ALGORITHM_PID_MIN -O2 -Wall -Wextra -Werror \
+		-fPIC -shared $(GIMBAL_SIM_SOURCES) $(@D)/axis_pid.o -lm -o $@
+
+# Each target writes build/gimbal_mcu/<run_id>/<task>/report.json. Set GIMBAL_RUN_ID to choose the run.
+.PHONY: gimbal-mcu-core-test gimbal-mcu-profiles-test gimbal-mcu-closed-loop-test
+gimbal-mcu-core-test:
+	python3 -B -m gimbal_mcu.tests.run_task core
+
+gimbal-mcu-profiles-test:
+	python3 -B -m gimbal_mcu.tests.run_task profiles
+
+gimbal-mcu-closed-loop-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
+	python3 -B -m gimbal_mcu.tests.run_task closed-loop
+
+# Simulation-only USB/MCU update study (task 9). The unit tests exercise the
+# recovered loader protocol, full image validation and disconnect recovery
+# against an in-process loader model; there is no serial or USB transport.
+.PHONY: gimbal-mcu-usb-test
+gimbal-mcu-usb-test:
+	cd gimbal_mcu/tools && python3 -B -m unittest -v test_mcu_update_sim
+
+# Release gate. A stock A8 USB install stays BLOCKED until a real transport,
+# the MCU post-commit recovery route and the camera-over-USB route are proven
+# on hardware (see gimbal_mcu/docs/usb-feasibility.md). This target always
+# reports "blocked" and exits nonzero while either route is unproven, so it
+# cannot be mistaken for a passing release check. The simulation tests above
+# still run and must pass first.
+.PHONY: gimbal-mcu-usb-capability-test
+gimbal-mcu-usb-capability-test: gimbal-mcu-usb-test
+	@echo "gimbal-mcu-usb-capability-test: BLOCKED"
+	@echo "  MCU loader protocol and image validation: simulated (pass)"
+	@echo "  real serial/USB transport: MISSING (NullTransport only)"
+	@echo "  MCU recovery after a committed app fails to start: UNPROVEN"
+	@echo "  camera image over USB: relay inference, not demonstrated"
+	@echo "  -> release blocked; see gimbal_mcu/docs/usb-feasibility.md"
+	@exit 1
+
+# microSD install study (task 9). Runs the original loader and stock application in Unicorn 2.
+# A8_MCU_IMAGE names the captured 512 KiB controller image, which is not in this repository.
+# Always exits nonzero while anything in gimbal_mcu/tests/sd_gate.py is unproven.
+GIMBAL_MCU_PYTHON ?= python3
+.PHONY: gimbal-mcu-sd-test
+gimbal-mcu-sd-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/sd_gate.py

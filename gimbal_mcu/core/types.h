@@ -1,0 +1,143 @@
+// Records exchanged with the portable controller. No vendor, OS or C++ library headers.
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace Gimbal {
+
+// Internal axis order. Bit n of every axis mask is axis n.
+enum Axis : uint8_t { ROLL = 0, PITCH = 1, YAW = 2 };
+constexpr uint8_t AXIS_COUNT = 3;
+constexpr uint8_t ALL_AXES = (1U << AXIS_COUNT) - 1U;
+
+constexpr uint8_t axis_bit(uint8_t axis)
+{
+    return static_cast<uint8_t>(1U << axis);
+}
+
+enum class State : uint8_t { BOOT, CHECKS, READY, ACTIVE, FAULT, UPDATE_PENDING };
+
+enum class Source : uint8_t { NONE, CAMERA, VEHICLE, WEB, DIAGNOSTIC };
+
+enum class Mode : uint8_t {
+    HOLD,        // stop and hold the measured pose
+    ANGLE,       // move to angle_rad
+    RATE,        // move at rate_rads until expiry
+    RECENTER,    // move to the profile's centre
+    KEEP_ALIVE,  // extend the owner's lease, never its motion
+};
+
+// Joint coordinates only. Earth frame needs aircraft attitude, see Controller::step.
+enum class Frame : uint8_t { JOINT, EARTH };
+
+enum class Drive_Kind : uint8_t { NONE, TORQUE, ANGULAR_RATE, POSITION, VOLTAGE };
+
+// Bits latched in Output::fault_bits. The lowest set bit has the highest priority.
+enum class Fault : uint8_t {
+    CONFIG,           // not initialised, or the profile was rejected
+    TIME_REVERSED,    // now_us repeated or went backwards, including a clock wrap
+    TIME_EARLY,       // tick sooner than the profile allows
+    DEADLINE_MISSED,  // tick later than the profile allows
+    SAMPLE_FUTURE,
+    SAMPLE_REVERSED,
+    SAMPLE_STALE,
+    AXIS_INVALID,     // a required axis is not marked valid
+    NON_FINITE,
+    OUT_OF_TRAVEL,
+    OVERSPEED,
+    DRIVE,            // actuator driver reported a failure
+    CONTROL,          // control algorithm rejected its inputs
+    OPPOSED,          // joint runs away from the demand, e.g. a reversed motor
+    STALLED,          // joint does not move although its error persists
+    TRACKING,         // error stays large
+    SENSOR_MISMATCH,  // measured speed contradicts the change in measured angle
+    LAST = SENSOR_MISMATCH,
+    NONE = 255,
+};
+
+constexpr uint32_t fault_bit(Fault fault)
+{
+    return fault == Fault::NONE ? 0U : uint32_t{1} << static_cast<uint8_t>(fault);
+}
+
+enum class Stop_Reason : uint8_t { NONE, DISARMED, LEASE_EXPIRED, FAULT, UPDATE };
+
+enum class Command_Result : uint8_t {
+    NONE,  // no command supplied this tick
+    ACCEPTED,
+    NOT_ACTIVE,    // motion is never queued for a later arm
+    BAD_SOURCE,
+    FUTURE,
+    EXPIRED,
+    REPLAYED,      // older than the arm or than the last accepted command
+    BAD_LIFETIME,  // expiry precedes receipt or exceeds the profile limit
+    LEASE_HELD,    // another source owns the lease and takeover was not set
+    BAD_MODE,
+    BAD_FRAME,
+    BAD_AXES,
+    BAD_TARGET,
+};
+
+struct Attitude {
+    uint64_t time_us;
+    float quaternion_wxyz[4];  // scalar first, as in MAVLink
+    bool valid;
+};
+
+struct Sample {
+    uint64_t time_us;
+    float angle_rad[AXIS_COUNT];
+    float rate_rads[AXIS_COUNT];
+    uint8_t valid_axes;
+    uint8_t drive_fault_axes;  // set from Actuator_Group or the drive's own status
+    Attitude aircraft;
+};
+
+struct Command {
+    uint64_t receipt_us;  // local monotonic time at which the request arrived
+    uint64_t expiry_us;   // motion stops when now_us reaches this
+    float angle_rad[AXIS_COUNT];
+    float rate_rads[AXIS_COUNT];
+    Source source;
+    Mode mode;
+    Frame frame;
+    uint8_t axes;   // unselected axes hold
+    bool takeover;  // replace another source's active lease
+};
+
+// Exactly one demand field is meaningful, chosen by kind. All are zero when inhibited.
+struct Axis_Output {
+    Drive_Kind kind;
+    float torque_nm;
+    float rate_rads;
+    float position_rad;
+    float voltage_v;  // signed, e.g. the q axis of a voltage-mode motor drive
+};
+
+struct Output {
+    uint8_t enabled_axes;  // the only permission to drive an axis
+    Axis_Output axis[AXIS_COUNT];
+
+    State state;
+    uint32_t fault_bits;    // every cause since the last clear
+    Fault primary_fault;    // highest priority cause in the tick that latched
+    uint64_t fault_time_us;
+    Stop_Reason stop_reason;
+    Command_Result command_result;
+    Source lease_source;
+    uint8_t saturated_axes;
+    float setpoint_rad[AXIS_COUNT];
+    float setpoint_rads[AXIS_COUNT];
+    uint8_t unproven_axes;  // still limited by the start-up check
+};
+
+// Counters stop at their maximum instead of wrapping.
+struct Counters {
+    uint32_t ticks;
+    uint32_t rejected_commands;
+    uint32_t missed_deadlines;
+    uint32_t saturated_ticks;
+};
+
+}  // namespace Gimbal
