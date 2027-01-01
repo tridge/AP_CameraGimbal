@@ -710,9 +710,16 @@ gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8
 # Needs Unicorn 2 in GIMBAL_MCU_PYTHON and the Arm GCC 10 toolchain. Independent cases run
 # in parallel. CASE="motor stalls" selects by substring.
 GIMBAL_MCU_PYTHON ?= $(HOME)/gimble/.venv/bin/python
-.PHONY: gimbal-mcu-port gimbal-mcu-port-test
+.PHONY: gimbal-mcu-port gimbal-mcu-port-test gimbal-mcu-port-bench-motors
 gimbal-mcu-port:
 	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/locked
+
+# BENCH ONLY: can drive the motors, once a debugger opens the gate. The loader refuses it.
+# Built only after its motor registers have been compared with stock again.
+gimbal-mcu-port-bench-motors:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py --results build/siyi_a8/bench-results.json \
+		motor-equal motor-one-writer
+	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/bench-motors DEFINES="-DSIYI_A8_MOTOR_UNLOCK=1"
 
 gimbal-mcu-port-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)

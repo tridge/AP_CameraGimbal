@@ -6,6 +6,7 @@ It has only run offline, in an emulator. **Do not flash it yet**: see the open p
 ```sh
 make -f tools/dev.mk gimbal-mcu-port        # build/siyi_a8/locked/app.bin
 make -f tools/dev.mk gimbal-mcu-port-test   # all offline tests, in parallel; a blocked test is not a pass
+make -f tools/dev.mk gimbal-mcu-port-bench-motors  # bench only, build/siyi_a8/bench-motors
 make -f tools/dev.mk gimbal-mcu-usbdev-test # USB, against the original loader and stock applications
 ```
 
@@ -18,18 +19,53 @@ Register values cite fact IDs such as `[heater.output]` from the evidence files
 | --- | --- | --- |
 | Default | Locked. No motor code is linked and the motor pins stay released | Valid |
 | `SIYI_A8_MOTOR_UNLOCK=1` | Bench only, behind a runtime gate that a debugger must open | Invalid, so the loader refuses it |
+| `SIYI_A8_FLIGHT_RULES=1` | With the unlock: the flight rules of `rules.h`. The bench rules are the default | Invalid |
 | `SIYI_A8_HEATER=1` | No change. Turns on the IMU heater, whose gains are unmeasured. Off by default | Valid |
 | `SIYI_A8_USB_LOADER_ENTRY=0` | No change. Leaves the USB driver out. It is in by default | Valid |
 | `SIYI_A8_TEST_UPDATE_ENTRY=1` | Emulator tests only | Invalid |
 
 With `SIYI_A8_OFF_DRIVES_PA9_LOW=1` the bench build also lowers PA9 when motors go off. It is off by
-default because the polarity of PA9 is unverified. The normal off state is 50 percent on all phases.
+default because the polarity of PA9 is unverified. The normal off state is compare 600 of
+1200, 50 percent, on all nine phases. The three phases of a motor are then always at the same level, so
+no winding sees a voltage and a moving motor brakes. Stock starts its timers at compare 36 on all nine,
+which is the same zero vector with another duty. Ours is deliberate: one off value from boot to reset.
+
+## How a sensor reading becomes a motor voltage
+
+| Priority | Runs | Does |
+| --- | --- | --- |
+| `0x00` | Tick, 4 kHz | Asks for a sensor round, counts lost frames, watches for stalls. Never masked |
+| `0x40` | Sensor interrupt | Reads IMU and encoders. Then `motor_tick()` turns the newest complete demand into nine compares |
+| `0x80` | Control, every frame | `control.cpp`: disarm, arming, the core's `Pointing`, new demand, status |
+| `0xC0` | USB | |
+| none | Main loop | `integration.cpp`: both serial links, settings, ADC, heater, watchdog |
+
+Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz motor tick.
+
+* **Control may be late.** Motors keep following the rotor with the last demand. A frame that arrives
+  while control is busy is skipped and counted. That shows as degraded for a second. If control has
+  finished nothing for 1 ms the motors go off, and after 2 ms the board resets.
+* **Shared records** are copied whole while their most urgent user is held back. The case
+  `path-shared-data` checks this on every access.
+* **A damaged sensor round gives no frame.** Encoder replies have no parity or status that the evidence
+  shows, so a round starts with an empty receiver, counts its bytes and ends with the IMU identity.
+* **Disarm** turns the motors off at once in the main loop and is passed to control, which obeys before
+  its next step. Nothing received later overtakes it.
+* **Timing is an estimate** from counted instructions, see `path-timing`. Control takes 48 us on
+  average and 95 at worst without wait states. If every fetch had to wait for flash it would take 109
+  and 211, and one tick in four would overrun. Measure it on the part.
+
+## Settings
+
+Two flash pages, `0x0807C000` and `0x0807C800`, hold numbered records with a CRC. Saving only programs
+blank words, and only with motors off and the controller at rest. Pages are erased at start alone, before
+sensors and motors run. One start has room for 15 to 55 saves, after that saving fails until the next one.
 
 ## Boot guard
 
 The factory loader starts the application whenever the ready word is set, even after a crash. The
 guard runs first after reset and records each start in its own flash page, `0x0807D000`, the last of
-the application window. An image must therefore end below that address; the linker checks it.
+the application window. Settings lie below it, so an image must end below `0x0807C000`; the linker checks it.
 
 * **Three crashes in a row** return the unit to the loader. A crash needs evidence: a fault record in
   RAM, or a watchdog reset. The loader clears the reset causes only after a watchdog reset.
@@ -142,12 +178,18 @@ These never reset, never withhold a feed and never count as a crash:
 | One late sensor transfer | The bench build stops its motors until a new request. Only the healthy mark is delayed |
 
 The red LED blinks while the board is degraded. `board_health_latest()` gives the overall, serial, ADC
-and USB health on the scale of the STATUS message `6B/60`. That message carries the overall byte only;
-reporting single links needs a new layout.
+and USB health on the scale of the STATUS message `6B/60`. Its last four
+bytes are the single links. `boot_id` differs after every reset and `version` is the build ID.
 
-**Bench rules, not flight rules.** Stopping the motors after one late sensor transfer, and after 0.2 s
-without ADC readings, protects an unproven drive on a bench. A flight build must ride through a single
-late transfer. It also needs its own decision on lost current readings. Do not copy these two rules.
+**Bench and flight rules** are named in `rules.h`. Bench is the default.
+
+| Event | `BENCH_RULES` | `FLIGHT_RULES` |
+| --- | --- | --- |
+| One sensor frame late or damaged | Motors off, new request needed | Ride through with the last vector. Two in a row stop |
+| No ADC reading for 0.2 s | Motors off | Fly on without current guard, reported as degraded |
+| After a reset | Released until a debugger opens the gate and asks | Arm when somebody commands motion |
+
+The flight rules are tested in the emulator only and still need the bench permits.
 
 **A reset in flight.** All phases go to 50 percent within about 2 ms of a control stall, so the axes
 brake. At the reset the motor pins float and the axes are free; what the drivers do with a floating
@@ -157,7 +199,7 @@ then stay released: the bench build needs a new permit and request.
 
 **Still needed for flight after such a reset.** Nothing here re-arms by itself, and none of this exists:
 
-* A rule for when motors may start again without a request, and how often, so a crash loop cannot drive.
+* A limit on how often motors may start again, so a crash loop cannot drive.
 * Proof from the retained RAM that motion was active and permitted just before the reset.
 * Measured electrical offsets and winding order from storage in place of the bench permits.
 * A check that encoders, IMU, supply and currents are good again, and that the joints are within travel.
@@ -174,7 +216,6 @@ then stay released: the bench build needs a new permit and request.
 | Feature | Missing fact |
 | --- | --- |
 | Motor drive | Electrical zero in the encoders, winding order, driver part and PA9 polarity, motor supply, safe current |
-| Controller output | Roll travel, safe voltage, speed and acceleration limits, gains |
-| Applying the factory IMU calibration | The correction formula is only partly recovered. Readings are scaled, not corrected |
+| Trusting the stabiliser's limits | Motor strength and speed, protection thresholds, gains. `board_profile.cpp` uses invented values |
 | S.Bus input | Signal inversion, function of PA8 |
 | PC9 output | Its load. The bench build drives it as stock does |

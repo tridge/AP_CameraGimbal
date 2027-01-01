@@ -186,6 +186,16 @@ static void test_parameters()
     assert(!link.known() && link.motion_error(m.now) == 0);
     status(m);
     assert(link.fresh(m.now));
+    // The first firmware sent no link health.
+    uint8_t good[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, APCAM_GMCU_ACTIVE};
+    good[APCAM_GMCU_STATUS_SHORT + APCAM_GMCU_LINK_ADC] = APCAM_GMCU_HEALTH_FAILED;
+    link.receive(APCAM_GMCU_STATUS, good, sizeof(good), m.now);
+    assert(link.status().link_health[APCAM_GMCU_LINK_ADC] == APCAM_GMCU_HEALTH_FAILED);
+    link.receive(APCAM_GMCU_STATUS, good, APCAM_GMCU_STATUS_SHORT, m.now);
+    assert(link.status().state == APCAM_GMCU_ACTIVE && link.status().link_health[APCAM_GMCU_LINK_ADC] == 0);
+    good[1] = APCAM_GMCU_FAULT;
+    link.receive(APCAM_GMCU_STATUS, good, 46, m.now);
+    assert(link.status().state == APCAM_GMCU_ACTIVE);
     uint8_t bad[APCAM_GMCU_STATUS_SIZE] = {2, APCAM_GMCU_FAULT};
     link.receive(APCAM_GMCU_STATUS, bad, sizeof(bad), m.now);
     link.receive(APCAM_GMCU_STATUS, bad, 3, m.now);
