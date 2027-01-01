@@ -60,7 +60,7 @@ public:
     // A hard knock can exceed 500 deg/s. The gyro loops must stop, but that is no fault yet.
     bool gyro_railed() const { return gyro_saturated_ >= ticks_from_ms(GYRO_RAIL_MS); }
 
-    bool gyro_on_rail() const { return gyro_saturated_ != 0; }
+    bool gyro_on_rail() const { return gyro_saturated_ != 0 && !gyro_railed(); }
 
     struct Motion {
         float camera_rad[AXIS_COUNT];   // unwrapped camera attitude per axis

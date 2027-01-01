@@ -22,6 +22,15 @@ int main(int n, char **v)
         r.plant.outside[2] = 650; r.run(.06); r.plant.outside[2] = 0; r.run(.02);
         check("the controller stops the motors", r.out.enabled_axes == 0 && r.out.fault_bits & OVERSPEED, r.out.fault_bits);
     }
+    if (want("knock-heading")) {  // a slower push that LEVEL has to catch, then back to the old heading
+        for (double at : {-120., -50., 60.}) {
+            Rig r; r.fly(4); r.fly(3, order(Mode::ANGLE, 4, 0, 0, 0, at * D)); r.fly(.5, order(Mode::HOLD, 7, 4, 0, 0, 0)); const double h = r.plant.heading(); bool left = false; double most = 0;
+            r.plant.outside[2] = 420; r.run(.035, [&] { left |= r.state() != Stabiliser_State::STABILISE; most = std::fmax(most, fabs(wrap(r.plant.heading() - h))); }); r.plant.outside[2] = 0;
+            r.fly(8, keep_alive(), [&] { left |= r.state() != Stabiliser_State::STABILISE; most = std::fmax(most, fabs(wrap(r.plant.heading() - h))); });
+            check("the push is hard enough to leave STABILISE, deg", left && !r.out.fault_bits, most / D);
+            check("and the camera comes back to its heading, error deg", fabs(wrap(r.plant.heading() - h)) < 1 * D, wrap(r.plant.heading() - h) / D);
+        }
+    }
     if (want("railed-gyro")) for (int word : {0, 1, 2}) for (int ms : {1, 5}) {
         Rig r; r.fly(4); double w = 0;
         r.tamper = [&](Rig &q) { q.in.imu.gyro[word] = int16_t(32760 + (q.tick & 3)); }; r.run(ms / 1000.0, [&] { w = std::fmax(w, fastest(r)); });
@@ -39,10 +48,19 @@ int main(int n, char **v)
         if (axis == 1 && lock) continue;
         Rig r; r.fly(4); const uint16_t count = r.in.encoder.count[axis]; const double from = r.plant.joint[axis]; double most = 0;
         r.tamper = [&](Rig &q) { q.in.encoder.count[axis] = count; };
-        r.send(axis == 1 ? order(Mode::ANGLE, 2, 2, 0, -60 * D, 0, 4) : lock ? order(Mode::RATE, 4, 4, 0, 0, 30 * D, 4) : order(Mode::ANGLE, 4, 0, 0, 0, 60 * D, 4));
+        r.send(axis == 1 ? order(Mode::ANGLE, 2, 2, 0, -60 * D, 0, 4) : lock ? order(Mode::RATE, 4, 4, 0, 0, 8 * D, 4) : order(Mode::ANGLE, 4, 0, 0, 0, 60 * D, 4));
         r.run(3, [&] { most = std::fmax(most, fabs(r.plant.joint[axis] - from)); });
         check("an encoder stuck in a move is a fault", r.pointing.status().sensor_faults == 1U << unsigned(Sensor_Fault::ENCODER_STUCK), r.pointing.status().sensor_faults);
         check("before the joint has gone far, deg", most < 25 * D, most / D);
+    }
+    if (want("held-encoder")) {  // a hand holds the pitch joint, its encoder fails, the hand lets go
+        const int axis = PITCH;  // yaw is not watched then: it may turn slowly, at a few hundredths of a volt
+        Rig r; r.fly(4); const double at = r.plant.joint[axis]; r.tamper = [&, at](Rig &q) { q.plant.joint[axis] = at; q.plant.rate[axis] = 0; };
+        r.send(order(Mode::ANGLE, 2, 2, 0, -30 * D, 0, 4)); r.fly(3, keep_alive());
+        check("a held joint is no fault", r.out.degraded_axes == 1 << axis && !r.pointing.status().sensor_faults, r.out.degraded_axes);
+        const uint16_t count = r.in.encoder.count[axis]; const double from = r.plant.joint[axis]; double most = 0;
+        r.tamper = [&](Rig &q) { q.in.encoder.count[axis] = count; }; r.fly(4, keep_alive(), [&] { most = std::fmax(most, fabs(r.plant.joint[axis] - from)); });
+        check("its failed encoder is one, after deg", r.pointing.status().sensor_faults == 1U << unsigned(Sensor_Fault::ENCODER_STUCK) && most < 60 * D, most / D);
     }
     if (want("turning-vehicle")) for (double rate : {20., 60., 120.}) {  // the joint rests while the camera turns along
         Rig r; r.vehicle = [&](double t) { return Own::Vehicle{{0, 0, wrap(rate * D * std::fmax(t - 5, 0))}, {}}; };

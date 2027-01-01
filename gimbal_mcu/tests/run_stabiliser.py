@@ -63,12 +63,12 @@ MUTATIONS = (
     ("no overload limit for one axis", "stabiliser.cpp", "yaw > 4.5f", "false", None, "regressions overload"),
     ("railed gyro used", "stabiliser.cpp", "input.imu_valid && !guard_.gyro_on_rail()", "input.imu_valid", None, "regressions railed-gyro"),
     ("rail does not end the gyro loops", "stabiliser.cpp", "if (guard_.gyro_railed() && !faults_)", "if (false)", None, "regressions attitude-loss"),
-    ("failed count taken for a held joint", "sensor_guard.cpp", "stuck = !follows && f.driven_rad", "stuck = false && f.driven_rad", None, "regressions stuck-encoder"),
+    ("failed count taken for a held joint", "sensor_guard.cpp", "stuck = !follows && f.driven_rad", "stuck = false && f.driven_rad", None, "regressions held-encoder"),
     ("stop lost behind another command", "pointing.cpp", "if (command.mode == Mode::HOLD && command.source", "if (false && command.source", None, "regressions stop-queue"),
     ("refused takeover renews the lease", "controller.cpp", "pointing_->frame_result && command.source == lease_source_", "pointing_->frame_result", None, "defects lease"),
-    ("opposed travel judged on raw demand", "monitor.cpp", "proven_ ? demand_ : smooth_demand_", "demand_", None, "reversed"),
+    ("small opposed demand ignored before proof", "monitor.cpp", "proven_ ? limits_.opposed_demand : STARTUP_OPPOSED_DEMAND", "limits_.opposed_demand", None, "reversed"),
     ("refused clear disturbs flight", "pointing.cpp", "    if (!controller_.clear_fault()) {", "    stabiliser_.clear_faults();\n    if (!controller_.clear_fault()) {", None, "defects clear"),
-    ("reference change aims at the joint", "stabiliser.cpp", "        if (config_.stock_heading) {\n            hold_heading(joint);", "        if (true) {\n            hold_heading(joint);", None, "defects reference"),
+    ("heading lost in a knock", "stabiliser.cpp", "returning_ = !config_.stock_heading;", "returning_ = false;", None, "regressions knock-heading"),
     ("heading counts turns", "stabiliser.cpp", "goal_heading_ = wrap_turns(goal.yaw_rad)", "goal_heading_ = goal.yaw_rad + 20.0f", None, "defects turns"),
 )
 
