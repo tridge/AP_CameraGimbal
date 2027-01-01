@@ -9,12 +9,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
+from unicorn import UC_HOOK_BLOCK, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_R12
 
-from machine import ARM, COMPARES, FF, FLASH, PENDSV, PRIORITY, SETTINGS, SPI, PowerCut, calibration, flash_image
+from machine import ARM, COMPARES, FF, FLASH, PENDSV, PRIORITY, SETTINGS, SPI, TICK, PowerCut, calibration, flash_image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+from gimbal_mcu.tests.count_instructions import cycles  # noqa: E402
 from sitl.gimbal_sim import A8_CAMERA_CPU, GIMBAL_MCU, a8_private_frame, parse_a8_private, parse_siyi, siyi_frame  # noqa: E402
 
 S = None  # the running suite, set by it
@@ -367,6 +368,7 @@ def shared_data():
     for name in SHARED:
         start_, size = where[name]
         m.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, access, name, begin=start_, end=start_ + size - 1)
+    m.uc.ctl_flush_tb()  # code translated earlier has no hook
     flight.siyi(0x0E, struct.pack("<2h", 100, -100))
     m.run(0.1)
     flight.private(PARAM_WRITE, parameter(1, "pitch_rate_max", 40.0))
@@ -376,7 +378,7 @@ def shared_data():
     flight.private(PARAM_WRITE, parameter(2, "pitch_rate_max", 40.0))
     m.run(0.05)
     tripped = m.get("motor_trip_reasons")
-    flight.siyi(0x22, struct.pack("<6f", 0, 0, 0, 0, 0, 0))
+    flight.siyi(0x22, struct.pack("<I6f", 1, 0, 0, 0, 0, 0, 0))
     m.put("motor_bench_request", 0)
     m.run(0.01)
     m.put("motor_bench_request", CONTROLLER)
@@ -689,7 +691,78 @@ def calibration_equal():
     return f"40 records, {checked} table entries"
 
 
+def timing():
+    """ESTIMATED time of each interrupt in the real image, with every tick active and moving.
+    Cycle counts are from the Cortex-M4 manual. The slow figure adds the flash wait states to
+    every 8 bytes fetched and every literal load, as if there were no cache or prefetch."""
+    m = board()
+    flight = start(m)
+    zero = (m.time - flight.began) / 1e6
+    flight.base = lambda t: (4 * math.sin(6 * (t - zero)), 5 * math.sin(5 * (t - zero)), 0)
+    flight.siyi(0x0E, struct.pack("<2h", 200, -300))
+    need(m.run(0.3) is None, "reset")
+    listing = subprocess.run([ARM + "objdump", "-d", "--no-show-raw-insn", S.BUILD / (S.PREFIX + "unlocked") / "app.elf"],
+                             capture_output=True, text=True, check=True).stdout
+    cost = {int(x[1], 16): (cycles(x[2]), "[pc" in x[2]) for x in re.finditer(r"^\s*([0-9a-f]+):\t(.+)$", listing, re.M)}
+    waits = m.r32(0x40022000) & 7
+    need(waits == 4, f"{waits} wait states")
+    blocks, running, done = {}, {}, {}
+
+    def each(_u, a, size, _):
+        if (a, size) not in blocks:
+            inside = [cost[x] for x in range(a, a + size, 2) if x in cost]
+            ideal = sum(c for c, _ in inside)
+            blocks[a, size] = len(inside), ideal, ideal + waits * (
+                (a + size - 1) // 8 - a // 8 + 1 + sum(p for _, p in inside))
+        instructions, *spent = blocks[a, size]
+        total[1] += spent[1]
+        if not m.stack:
+            return
+        frame = m.stack[-1]
+        if id(frame) not in running:
+            running[id(frame)] = frame, [24, 24]  # entry and return, FPU registers stacked lazily
+            done.setdefault(frame[0], []).append(running[id(frame)][1])
+            if frame[0] == TICK:
+                slots.append([0, 0])
+        for k in (0, 1):
+            running[id(frame)][1][k] += spent[k]
+            slots[-1][k] += spent[k]
+    total, slots = [0, 0], [[0, 0]]
+    m.uc.hook_add(UC_HOOK_BLOCK, each)
+    m.uc.ctl_flush_tb()  # code translated earlier has no hook
+    began, before = m.time, m.get("overruns")
+    need(m.run(1.0) is None and m.motors() == "driven", f"{m.motors()}, {trips(m):#x}, {faults(m):#x}")
+    need(m.get("overruns") == before, "overruns")
+
+    def figures(runs):
+        low, high = ([x[k] / 144 for x in runs] for k in (0, 1))
+        return f"{sum(low) / len(low):.0f} mean {max(low):.0f} worst (slow {sum(high) / len(high):.0f} and {max(high):.0f})"
+    slots = slots[1:-1]
+    need(len(slots) > 3990, f"{len(slots)} ticks")
+    need(max(x[0] for x in slots) < 0.8 * 36000, "a tick does not fit")
+    need(sum(x[1] for x in slots) / len(slots) < 0.8 * 36000, "ticks do not fit on average without a cache")
+    long = sum(x[1] > 36000 for x in slots)
+
+    text = (f"us of 250: control {figures(done[PENDSV])}, all interrupts {figures(slots)}, {long} of {len(slots)} slow "
+            "ticks too long")
+
+    # The same with time passing at the slow figure, and worse, so that interrupts pile up
+    m.chunk = 200
+    for part in (1.0, 1.3):
+        last = [total[1]]
+
+        def elapsed():
+            passed, last[0] = total[1] - last[0], total[1]
+            return part * passed / 144
+        m.elapsed = elapsed
+        before = m.get("overruns")
+        m.run(0.5)
+        need(m.reset_cause is None and m.motors() == "driven", f"slow core: {m.motors()}, {trips(m):#x}, {faults(m):#x}")
+        text += f", {m.get('overruns') - before} overruns in 0.5 s at {part} times the slow figure"
+    return text
+
+
 CASES = {"path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
          "path-overrun": overrun, "path-shared-data": shared_data, "path-settings": settings,
-         "path-settings-power-cuts": settings_power_cuts, "path-reports": reports, "path-rules": rules,
+         "path-settings-power-cuts": settings_power_cuts, "path-reports": reports, "path-rules": rules, "path-timing": timing,
          "imu-calibration-equal": calibration_equal}

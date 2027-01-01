@@ -107,6 +107,8 @@ class Machine:
         self.adc = {(1, c): 2048 for c in range(18)} | {(2, c): 2048 for c in range(18)}
         self.adc[2, 13] = 1400
         self.hooks_at = {}
+        self.chunk = 3000     # instructions between looks at the interrupts
+        self.elapsed = None   # gives the microseconds of the last instructions, else a guess
         self.time = 0.0
         self.uc = None
 
@@ -503,7 +505,7 @@ class Machine:
                         continue
             self.asleep = False
             self.stop_reason = None
-            count = 3000
+            count = self.chunk
             before = self.time
             try:
                 self.uc.emu_start(self.uc.reg_read(UC_ARM_REG_PC) | 1, 0xFFFFFFFE, count=count)
@@ -518,6 +520,11 @@ class Machine:
             self._settle()
             if self.cutting:
                 raise PowerCut
+            if self.elapsed:
+                self.time += self.elapsed()
+                if self.stop_reason == "return":
+                    self._leave()
+                continue
             if self.stop_reason == "return":
                 self._leave()
                 self.time += 1
