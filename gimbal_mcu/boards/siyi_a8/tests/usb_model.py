@@ -195,6 +195,10 @@ class HostError(Exception):
     pass
 
 
+class Interrupted(Exception):
+    """The chosen transaction was reached. The device has not reacted to it yet."""
+
+
 class Host:
     """A patient host. step() lets the device run for a moment and serves its interrupts."""
 
@@ -203,6 +207,7 @@ class Host:
     def __init__(self, usb, step):
         self.usb, self.step = usb, step
         self.address, self.in_toggle, self.out_toggle = 0, {}, {}
+        self.transactions, self.stop_at = 0, None
 
     def reset(self):
         self.usb.bus_reset()
@@ -215,6 +220,9 @@ class Host:
             if result == "stall":
                 raise HostError(f"stall: {what}")
             if result is not None and result != "nak":
+                self.transactions += 1
+                if self.transactions == self.stop_at:
+                    raise Interrupted
                 return result
             self.step()
         raise HostError(f"no answer: {what}")

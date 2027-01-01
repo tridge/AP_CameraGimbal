@@ -38,7 +38,7 @@ enum Endpoint : uint32_t { CONTROL, DATA_IN, NOTIFY, DATA_OUT, ENDPOINT_COUNT };
 constexpr uint32_t CONTROL_RX = 0x40, CONTROL_TX = 0x80, IN_BUFFER = 0xC0, NOTIFY_BUFFER = 0x100;
 constexpr uint32_t OUT_BUFFER = 0x110, ROOM_64 = 0x8800;
 
-const uint8_t DEVICE_DESCRIPTOR[] = {18, 1, 0x00, 0x02, 2, 0, 0, 64, 0x83, 0x30, 0x44, 0x40, 0, 2, 1, 2, 3, 1};
+const uint8_t DEVICE_DESCRIPTOR[] = {18, 1, 0x00, 0x02, 2, 0, 0, 64, 0x83, 0x04, 0x40, 0x57, 0, 2, 1, 2, 3, 1};
 const uint8_t CONFIGURATION[] = {
     9, 2, 67, 0, 2, 1, 0, 0xC0, 50,        // self powered, 100 mA
     9, 4, 0, 0, 1, 2, 2, 1, 0,             // communication interface

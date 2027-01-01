@@ -48,3 +48,6 @@ class UsbMachine(machine.Machine):
     def step(self):
         if self.reset_cause is None:
             self.run(self.STEP)
+
+    def state_page(self):
+        return [self.r32(machine.STATE + 4 * i) for i in range(512)]

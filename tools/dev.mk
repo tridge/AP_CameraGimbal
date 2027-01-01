@@ -701,6 +701,12 @@ gimbal-mcu-port:
 gimbal-mcu-port-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)
 
+# USB port of the A8 image against the original loader and stock application. Also needs the
+# vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
+.PHONY: gimbal-mcu-usbdev-test
+gimbal-mcu-usbdev-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
+
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
