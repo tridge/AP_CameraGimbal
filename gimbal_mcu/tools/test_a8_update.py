@@ -124,6 +124,8 @@ class Case(unittest.TestCase):
 
 
 def frame_command(data):
+    if data.startswith(proto.finish_frame(0, 0)):
+        return "question"       # Link.session_open() asks with an empty finish, which changes nothing
     return data[10] if len(data) > 11 and data[0] == 0xAA and data[2] == 2 else None
 
 
@@ -389,7 +391,8 @@ class PowerCut(Case):
         self.bus.on_write = on_write
         self.assertEqual(self.install(), up.IN_LOADER)
         self.assert_told(up.IN_LOADER, "three times")
-        self.assertEqual(sum(c == proto.CMD_BEGIN for c in self.sent), 4)
+        # One request, three transfers, and a mark before each of the two restarts between them
+        self.assertEqual(sum(c == proto.CMD_BEGIN for c in self.sent), 6)
         self.assert_safe()
 
     def test_silent_loader_ends(self):
@@ -822,7 +825,7 @@ class Packages(Case):
     def test_session_never_sends_past_the_image(self):
         self.unit(loader_flash())
         link = up.Link(self.bus, self.bus.open(self.bus.list()[0]))
-        session = up.Session(self.image, link, lambda *_: None)
+        session = up.Session(self.image, link, lambda *_: None, link)
         session.run()
         count = self.sent.count(proto.CMD_DATA)
         with self.assertRaises(proto.TransferError):

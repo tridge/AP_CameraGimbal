@@ -204,7 +204,7 @@ def run(args, bus, ui):
         for text in found:
             ui.say("PROBLEM: " + text)
         return up.NOT_CONFIRMED if found else up.OK
-    except (up.Stop, up.LinkLost) as error:
+    except (up.Stop, up.LinkLost, up.PortUnavailable) as error:
         ui.say(f"STOPPED: {str(error).rstrip('.') or 'the USB connection was lost'}. Nothing was changed.")
         return up.REFUSED
     except OSError as error:
@@ -232,7 +232,12 @@ def main(argv=None):
         return 2
     import a8_update
     from a8_usb_serial import SystemBus     # the only use of the real serial code
-    return run(args, SystemBus(), a8_update.Console())
+    try:
+        bus = SystemBus()
+    except a8_update.PortUnavailable as error:
+        print(f"STOPPED: {error} No gimbal was contacted.")
+        return 2
+    return run(args, bus, a8_update.Console())
 
 
 if __name__ == "__main__":

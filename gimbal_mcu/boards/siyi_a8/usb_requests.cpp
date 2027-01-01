@@ -50,7 +50,7 @@ __attribute__((section(".fwid"), used)) const Identity_Block identity_block = {
     1,
     SIYI_A8_TEST_UPDATE_ENTRY ? SIMULATION : SIYI_A8_MOTOR_UNLOCK ? BENCH : DIAGNOSTIC,
     SIYI_A8_MOTOR_UNLOCK,
-    0,
+    !SIYI_A8_USB_LOADER_ENTRY,
     FIRMWARE_VERSION,
     {},
     &identity_block};
