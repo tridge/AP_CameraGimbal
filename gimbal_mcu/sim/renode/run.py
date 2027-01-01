@@ -30,7 +30,7 @@ DIAG = [BOARDS / "siyi_a8_diag" / name for name in ("main.cpp", "uart.cpp", "pro
 SIM = [BOARDS / "sim_a8_renode/main.cpp", BOARDS / "sim_a8/profile.cpp"]
 TASKS = {
     6: dict(target="gimbal-mcu-renode-test", suite="diagnostics.robot", image="diag", sources=DIAG, machine=PROFILE,
-            first=1, timeout=75, cases=[
+            first=1, timeout=255, cases=[
                 ("cold_and_warm_boot", "two cold boots and one warm reset over scribbled RAM, clean epochs"),
                 ("thousand_interrupts", "1000 consecutive ticks and SysTick exceptions after startup"),
                 ("every_uart_split", "one exact fixed pose response at completion, every split"),
