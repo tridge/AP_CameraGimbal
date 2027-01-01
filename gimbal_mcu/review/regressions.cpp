@@ -53,14 +53,22 @@ int main(int n, char **v)
         check("an encoder stuck in a move is a fault", r.pointing.status().sensor_faults == 1U << unsigned(Sensor_Fault::ENCODER_STUCK), r.pointing.status().sensor_faults);
         check("before the joint has gone far, deg", most < 25 * D, most / D);
     }
-    if (want("held-encoder")) {  // a hand holds the pitch joint, its encoder fails, the hand lets go
-        const int axis = PITCH;  // yaw is not watched then: it may turn slowly, at a few hundredths of a volt
-        Rig r; r.fly(4); const double at = r.plant.joint[axis]; r.tamper = [&, at](Rig &q) { q.plant.joint[axis] = at; q.plant.rate[axis] = 0; };
-        r.send(order(Mode::ANGLE, 2, 2, 0, -30 * D, 0, 4)); r.fly(3, keep_alive());
-        check("a held joint is no fault", r.out.degraded_axes == 1 << axis && !r.pointing.status().sensor_faults, r.out.degraded_axes);
-        const uint16_t count = r.in.encoder.count[axis]; const double from = r.plant.joint[axis]; double most = 0;
-        r.tamper = [&](Rig &q) { q.in.encoder.count[axis] = count; }; r.fly(4, keep_alive(), [&] { most = std::fmax(most, fabs(r.plant.joint[axis] - from)); });
-        check("its failed encoder is one, after deg", r.pointing.status().sensor_faults == 1U << unsigned(Sensor_Fault::ENCODER_STUCK) && most < 60 * D, most / D);
+    if (want("held-encoder")) {  // pitch only. A held yaw joint is not watched: it may then turn slowly, at a few hundredths of a volt
+        const auto hold = [](Rig &r, double at) { r.tamper = [at](Rig &q) { q.plant.joint[PITCH] = at; q.plant.rate[PITCH] = 0; }; };
+        {  // a hand holds the joint while the vehicle carries it round
+            Rig r; r.fly(4); hold(r, r.plant.joint[PITCH]); r.fly(3, order(Mode::ANGLE, 2, 2, 0, -30 * D, 0));
+            check("a held joint is reported", r.out.degraded_axes == 1 << PITCH, r.out.degraded_axes);
+            const double since = r.t(); r.vehicle = [since](double t) { return Own::Vehicle{{0, 25 * D * std::fmin(t - since, 1), 0}, {}}; };
+            r.fly(1.5, order(Mode::ANGLE, 2, 2, 0, -30 * D, 0)); check("and is no fault", !r.pointing.status().sensor_faults && !r.out.fault_bits, r.pointing.status().sensor_faults);
+        }
+        for (double target : {-30., -60., -85.}) {  // its encoder fails, then the hand lets go
+            Rig r; r.fly(4); const double at = r.plant.joint[PITCH]; double most = 0; const Command c = order(Mode::ANGLE, 2, 2, 0, target * D, 0);
+            hold(r, at); r.fly(2, c); const bool held = r.out.degraded_axes == 1 << PITCH;
+            const uint16_t count = r.in.encoder.count[PITCH]; r.tamper = [&](Rig &q) { q.in.encoder.count[PITCH] = count; };
+            r.fly(4, c, [&] { most = std::fmax(most, fabs(r.plant.joint[PITCH] - at)); });
+            check("a dead encoder on a held joint is a fault", held && r.pointing.status().sensor_faults == 1U << unsigned(Sensor_Fault::ENCODER_STUCK), r.pointing.status().sensor_faults);
+            check("before the joint has gone far, deg", most < 25 * D, most / D);
+        }
     }
     if (want("turning-vehicle")) for (double rate : {20., 60., 120.}) {  // the joint rests while the camera turns along
         Rig r; r.vehicle = [&](double t) { return Own::Vehicle{{0, 0, wrap(rate * D * std::fmax(t - 5, 0))}, {}}; };

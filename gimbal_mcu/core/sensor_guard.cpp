@@ -119,8 +119,6 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     constexpr float TURNED_RAD = 0.1745329f;  // 10 degrees
     constexpr float FOLLOWED_RAD = 0.2617994f;
     constexpr float DRIVEN_RAD = 0.0523599f;
-    constexpr float HELD_TURNED_RAD = 0.2617994f;  // 15 degrees
-    constexpr float HELD_DEMAND_V = 0.1f;
     // Positive voltage lowers every count. The roll joint angle is minus its count.
     constexpr float JOINT_PER_VOLT[AXIS_COUNT] = {1.0f, -1.0f, -1.0f};
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
@@ -145,21 +143,15 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             // A fixed joint means that the vehicle turned exactly with the camera. That is
             // normal in follow mode, so yaw then needs much longer evidence.
             const float turned = fabsf(m.camera_rad[i] - f.camera_rad);
-            const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
-            // To the controller a failed count looks like a joint that something holds. But a
-            // held joint does not turn along its demand, and the demand opposes the vehicle.
-            if (fabsf(direction) >= HELD_DEMAND_V) {
-                f.driven_rad += copysignf(m.joint_rads[i], m.joint_rads[i] * direction) * 0.001f;
-                f.driven_rad = f.driven_rad > 0.0f ? f.driven_rad : 0.0f;
-            }
             // In follow the demand turns the camera with the vehicle while the joint rests. Not if
             // its target has moved since the count last did.
             const bool follows = i == YAW && m.following && fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f;
-            stuck = !follows && f.driven_rad > HELD_TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
-            if (!(m.held_axes & axis_bit(i))) {
-                stuck = stuck || (follows
-                                       ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
-                                       : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS);
+            stuck = follows ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
+                            : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
+            // A joint that something holds looks the same. Judge it once the controller sees it at
+            // its target again: then it was the count that stood still.
+            if (m.held_axes & axis_bit(i)) {
+                stuck = false;
             }
         } else {
             const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
