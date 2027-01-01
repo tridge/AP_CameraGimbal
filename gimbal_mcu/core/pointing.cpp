@@ -29,6 +29,7 @@ bool Pointing::init(const Profile &profile, const Gain_Set &gains, Stabiliser_Co
         config.joint_min_rad[i] = i == YAW ? -axis.max_rad : axis.min_rad;
         config.joint_max_rad[i] = i == YAW ? -axis.min_rad : axis.max_rad;
     }
+    config.timing = profile.timing;
     if (controller_.init(profile, gains) != Config_Error::NONE || !stabiliser_.init(config)) {
         return false;
     }
@@ -180,7 +181,7 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     input_.enable = active;
     input_.held_axes = output.degraded_axes;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        input_.voltage_limit_v[i] = active ? controller_.demand_limit(i) : 0.0f;
+        input_.voltage_limit_v[i] = active && !controller_.pausing() ? controller_.demand_limit(i) : 0.0f;
     }
 }
 
@@ -193,6 +194,7 @@ void Pointing::report(const Output &output)
     status_.mount = stabilised_.mount;
     status_.aligned = output.state == State::ACTIVE && known && stabilised_.mount != Mount::UNKNOWN &&
                       (stabilised_.state == Stabiliser_State::STABILISE || stabilised_.state == Stabiliser_State::LEVEL);
+    status_.horizon_degraded = known && stabilised_.attitude_degraded;
     status_.angle_rad[ROLL] = stabilised_.attitude.roll_rad;
     status_.angle_rad[PITCH] = side * stabilised_.attitude.pitch_rad;
     status_.angle_rad[YAW] = -side * stabilised_.joint_rad[YAW];

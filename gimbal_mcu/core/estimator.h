@@ -12,7 +12,7 @@ namespace Gimbal {
 enum class Attitude_Status : uint8_t {
     CONVERGING,  // not usable: no agreement with gravity yet
     VALID,
-    COASTING,    // usable: gravity rejected for now, integrating the gyro
+    COASTING,    // usable: no trusted gravity for now, integrating the gyro
     LOST,        // not usable: coasted too long, or estimate contradicts gravity
 };
 
@@ -22,8 +22,15 @@ public:
     static constexpr uint16_t CONVERGE_MS = 200;
     static constexpr uint32_t COAST_MAX_MS = 60000;
     static constexpr uint16_t CONTRADICT_MS = 2000;
+    static constexpr uint16_t UNSURE_MS = 3000;     // wait for 1 g at power-up, then start unsure
+    static constexpr uint16_t WRONG_MS = 1500;      // 1 g from another direction, before believing it
+    static constexpr uint16_t DEGRADED_MS = 2000;   // without trusted gravity, before reporting it
+    static constexpr uint16_t STILL_MS = 30000;     // no vehicle accelerates along a line for so long
 
     void reset();
+
+    // For the comparison with stock only: its law without the additions below.
+    void set_stock(bool stock) { stock_ = stock; }
 
     // The gyro was wrong for a while. Forget the attitude but keep the bias and heading.
     void reacquire();
@@ -37,6 +44,8 @@ public:
 
     const Euler &attitude() const { return attitude_; }
     Attitude_Status status() const { return status_; }
+    // Usable, but the horizon may be off: long without trusted gravity, or never sure of it.
+    bool degraded() const { return status_ == Attitude_Status::COASTING && (unsure_ || coast_ms_ >= DEGRADED_MS); }
     bool valid() const { return status_ == Attitude_Status::VALID || status_ == Attitude_Status::COASTING; }
     Vector3 bias_rads() const { return {bias_[0].value, bias_[1].value, bias_[2].value}; }
     float noise() const { return noise_; }
@@ -64,6 +73,7 @@ private:
     void schedule_noise(const Vector3 &measured, const Vector3 &gyro_rads, bool aided);
     void average(const Vector3 &accel_g);
     void judge(const Vector3 &measured_unit, const float gravity[3], float dt_s);
+    void weigh(const Vector3 &rate, uint32_t elapsed_ms, bool aided);
 
     float q_[4]{};
     float covariance_[6]{};  // xx xy xz yy yz zz
@@ -78,7 +88,10 @@ private:
     uint16_t startup_left_{}, boost_left_{}, disagreement_{};
     uint16_t agree_ms_{}, contradict_ms_{};
     uint8_t window_index_{};
-    bool reject_{}, boost_request_{};
+    float reference_g_{0.99f};  // mean_norm_ at rest. The window sums 99 of its 100 samples.
+    uint32_t still_ms_{};
+    uint16_t wrong_ms_{}, realign_ms_{}, gate_ms_{}, unsure_ms_{};
+    bool reject_{}, boost_request_{}, accelerating_{}, unsure_{}, stock_{};
     Attitude_Status status_{};
 };
 

@@ -38,10 +38,23 @@
 //      off. Stock drives on and recentres, possibly facing the other way.
 //  17. hold() gives up what a joint limit kept from being reached, so a stopped camera does
 //      not move when the vehicle turns away from that limit.
+//  18. Without the vehicle's attitude, a force that is not 1 g, or that points more than 3.7
+//      degrees from estimated down, is not taken for gravity while the vehicle accelerates.
+//      Stock accepts up to 5 % too much, which is a 17 degree turn or 0.3 g along a line, and
+//      tilts by 17 to 19 degrees. Here the gyro carries the horizon, which then drifts with the
+//      gyro's remaining bias. After 2 s attitude_degraded says so. A start during an
+//      acceleration cannot be told from a tilt: it is used, but degraded until the force is 1 g.
+//  19. A vehicle heading older than 80 ms is carried on by the gyro. Stock joins it to newer
+//      joint angles, so that a heading link that comes and goes throws the camera.
+//  20. Timing_Rule::FLIGHT (profile.h) recovers from a short pause. Bench and stock's limits
+//      are faults.
+//  21. Yaw whose count stands still in LEVEL while the gyro says it turned 5 degrees is held by
+//      the gyro. Otherwise a joint with a dead encoder, let go by a hand, turns without end.
 #pragma once
 
 #include "estimator.h"
 #include "imu.h"
+#include "profile.h"
 #include "sensor_guard.h"
 #include "stock_pid.h"
 #include "vehicle_aid.h"
@@ -67,6 +80,7 @@ struct Stabiliser_Config {
     // For the comparison with stock only: lock onto the joint when the heading reference
     // changes or after a knock, and use the vehicle heading before its filter has settled.
     bool stock_heading = false;
+    Timing_Rule timing = Timing_Rule::BENCH;
     // Travel in joint_rad signs. The default stays just inside the stops stock assumes.
     float joint_min_rad[AXIS_COUNT] = {-0.4141748f, -2.2549521f, -2.8685445f};
     float joint_max_rad[AXIS_COUNT] = {0.4141748f, 0.7286410f, 2.8685445f};
@@ -101,6 +115,7 @@ struct Stabiliser_Output {
     Stabiliser_State state;
     Mount mount;
     Attitude_Status attitude_status;
+    bool attitude_degraded;        // usable, but the horizon may be off
     Euler attitude;              // relative to the detected mounting
     float joint_rad[AXIS_COUNT];
     float target_rad[AXIS_COUNT];  // yaw is a joint angle
@@ -158,6 +173,7 @@ private:
     void slew_angles(Yaw_Mode mode);
     void slew_to_point(Yaw_Mode mode);
     float heading_goal() const;
+    uint32_t pause_max_us() const { return config_.timing == Timing_Rule::FLIGHT ? FLIGHT_PAUSE_MAX_US : 10000U; }
     void turn_back();
     float reachable(uint8_t axis, float target_rad, float feedback_rad);
     void hold_heading(float joint_yaw_rad);

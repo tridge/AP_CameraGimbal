@@ -63,7 +63,7 @@ void Vehicle_Aid::project(const Joint_Trig &joints, bool inverted)
     vehicle_yaw_ = atan2f(north, east);
 }
 
-void Vehicle_Aid::update_yaw(bool aided, float camera_yaw_rad, float dt_s)
+void Vehicle_Aid::update_yaw(bool aided, bool current, float camera_yaw_rad, float dt_s)
 {
     constexpr float LIMIT_RADS = 0.06108652f;
     constexpr uint16_t SETTLE = 5000;
@@ -78,6 +78,11 @@ void Vehicle_Aid::update_yaw(bool aided, float camera_yaw_rad, float dt_s)
         if (settle_ > 4000) {
             settle_ = 3999;
         }
+    }
+    if (!current) {
+        yaw_ = wrap_pi(yaw_ + yaw_rads * dt_s);
+        yaw_out_ = wrap_pi(yaw_out_ + yaw_rads * dt_s);
+        return;
     }
     const float last = yaw_;
     float gain = 1.0f;
