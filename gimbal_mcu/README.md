@@ -84,7 +84,7 @@ packages are unchanged.
 
 `protocols/link.h` is the whole interface: bytes in, normalised motion requests and
 paced bytes out, for the camera link and the external connector. `protocols/adapter.h`
-is the only file that knows the controller's records. The layer checks the form of a
+and `protocols/core_settings.h` are the only files that know the controller's records. The layer checks the form of a
 request and its address, never arming, ownership or limits.
 
 ```sh
@@ -101,4 +101,6 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
 - Roll, pitch or yaw lock makes a request earth-frame, which the controller may refuse.
 - No serial request can enter the loader, which listens on USB only.
 - The heartbeat's `custom_mode` carries the controller's fault bits.
+- `6B/60`, `61` and `62` follow `include/apcam/gimbal_mcu_link.h`. Only the speed and acceleration
+  limits can be written, downwards from the profile. Writes are refused while armed, in fault or updating.
 - A 16-bit checksum accepts about one damaged frame in 65,536. Nothing above it can tell.
