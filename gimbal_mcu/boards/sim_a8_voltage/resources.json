@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "board": "sim_a8_voltage",
+  "algorithm": "pid_voltage",
+  "provenance": "synthetic: invented limits for exercising the checker, not a real MCU",
+  "fpu_abi": "cortex-m4 fpv4-sp-d16 hard",
+  "flash": {"origin": 134217728, "length": 65536, "reserved": 16384},
+  "ram": {"origin": 536870912, "length": 16384, "reserved": 2048},
+  "stack": {"thread_limit": 2048, "interrupt_reserve": 512},
+  "external_stack_bytes": {"memcpy": 32, "memset": 32},
+  "timing": {"clock_hz": 100000000, "period_us": 1000, "reserved_us": 400}
+}
