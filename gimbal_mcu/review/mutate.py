@@ -56,7 +56,7 @@ def main(shard, shards):
             r = sh([str(O / c[0]), *c[1:]], 150)
             if r is None or r.returncode or '"fail"' in r.stdout: return label
     assert not link(), "link"
-    if shard == 0: assert test("controller.cpp") is None and test("stabiliser.cpp") is None and test("trajectory.cpp") is None, "baseline fails"
+    assert test("controller.cpp") is None and test("stabiliser.cpp") is None and test("trajectory.cpp") is None, "baseline fails"
     for name, i, old, new in mine:
         path = M / "core" / name; text = path.read_text(); lines = text.split("\n"); lines[i] = new; path.write_text("\n".join(lines))
         units = ["stabiliser", "pointing"] if name.endswith(".h") else [name[:-4]]
