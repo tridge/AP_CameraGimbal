@@ -9,6 +9,7 @@ struct Progress {
     uint32_t control_ticks;   // free-running counters
     uint32_t sensor_reads;
     uint32_t main_steps;      // one bit per main-loop service since the last check
+    bool disturbed;           // running, but not well enough to call the boot healthy
 };
 
 struct Supervisor_Limits {

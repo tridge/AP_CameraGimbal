@@ -37,7 +37,7 @@ CRASH_LIMIT, UNFINISHED_LIMIT, UNFINISHED_LIMIT_NO_USB = 3, 32, 8
 # Driver functions that nothing calls until a protocol is linked
 KEEP = " ".join("-Wl,-u," + n for n in (
     "_ZN7Siyi_A89uart_readENS_4PortEPhj", "_ZN7Siyi_A810uart_writeENS_4PortEPKhj",
-    "_ZN7Siyi_A813uart_countersENS_4PortE", "_ZN7Siyi_A810adc_latestEv"))
+    "_ZN7Siyi_A813uart_countersENS_4PortE", "_ZN7Siyi_A811uart_healthENS_4PortE", "_ZN7Siyi_A810adc_latestEv"))
 TEST = "-DSIYI_A8_TEST_UPDATE_ENTRY=1 -DSIYI_A8_USB_LOADER_ENTRY=1"  # stands in for the USB driver
 VARIANTS = {
     "locked": "-DSIYI_A8_USB_LOADER_ENTRY=0",
@@ -45,6 +45,7 @@ VARIANTS = {
     "usb": TEST,
     "path": f"{TEST} -DSIYI_A8_HEATER=1 {KEEP}",
     "unlocked": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1",
+    "flight": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1 {KEEP}",
     "sleep": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1 -DSIYI_A8_OFF_DRIVES_PA9_LOW=1",
 }
 PREFIX = ""  # a mutant's directory while its check runs
@@ -257,13 +258,23 @@ def usb_build_healthy():
     for _ in range(3 * UNFINISHED_LIMIT):
         need(guard_boot(m, True), "drifted into the loader")
         m.call("boot_guard_mark_healthy", 1)
-    for fault in (1, 2):  # not initialized, or no longer serviced
-        m = machine("usb")
-        m.boot(power_loss=True)
-        need(m.run(1) is None, "reset")
-        m.put("test_usb_fault", fault)
-        need(m.run(6) is None and m.marks()[1:] == [COLD], "marked healthy without a working USB path")
-        need(len(m.feeds) > 250, "a USB fault must not stop a flying unit")
+
+
+def usb_faults():
+    """A dead USB path blocks trust in an image that never proved it, and nothing else. Once
+    an image has proved its USB path, a later USB fault no longer counts against it."""
+    m = machine("usb")
+    m.boot(power_loss=True)
+    need(m.run(1) is None, "reset")
+    m.put("test_usb_fault", 1)
+    need(m.run(6) is None and m.marks()[1:] == [COLD], "marked healthy without a working USB path")
+    need(len(m.feeds) > 250, "a USB fault must not stop a flying unit")
+    m = machine("usb", marks=[identity("usb"), COLD, HEALTHY, COLD])
+    m.boot(power_loss=True)
+    need(m.run(1) is None, "reset")
+    m.put("test_usb_fault", 1)
+    need(m.run(6) is None and m.marks()[-1] == HEALTHY, "a USB fault counts against a proven image")
+    clean(m)
 
 
 def usb_capability():
@@ -285,23 +296,219 @@ def usb_capability():
         shutil.rmtree(BUILD / folder, ignore_errors=True)
 
 
-def links_supervised():
-    """A serial port whose receive DMA stopped or whose transmit never ends is not healthy."""
+WORKING, RECOVERING, FAILED = 0, 1, 2
+
+
+def same_flight(faults, seconds):
+    """Fly the same motion with and without each fault. Control ticks and every motor output
+    must stay identical, with no reset, no crash mark and no gap in watchdog feeding."""
+    m = active("flight")
+
+    def fly(x, duration):
+        def turn(y):
+            t = y.get("ticks")
+            y.encoders = [(1000 + 7 * t) % 4096, (1200 + 3 * t) % 4096, (1400 + 5 * t) % 4096]
+        x.at("tick_irq", turn)
+        x.put("motor_bench_deadline", x.get("ticks") + 400000)
+        x.compare_log, x.feeds, x.began = [], [], x.time
+        first = x.get("control_ticks")
+        end = x.time + duration * 1e6
+        while x.time < end and x.reset_cause is None:
+            x.run(min(0.05, (end - x.time) / 1e6))
+            for port in getattr(x, "keep_writing", ()):
+                service(x, "uart_write", port, 0x2000E000, 40)
+        need(x.reset_cause is None, f"reset: {x.reset_cause}, fault {x.r32(FAULT):#x}")
+        need(x.motors() == "driven", f"{x.motors()}, trips {x.get('motor_trip_reasons'):#x}")
+        need(max(b - a for a, b in zip(x.feeds, x.feeds[1:])) < 30000, "gap in watchdog feeding")
+        need(WARM not in x.marks(), "crash mark")
+        return x.get("control_ticks") - first, [e[1:] for e in x.compare_log]
+    baseline = BUILD / f"flight-{os.getpid()}.json"
+
+    def record(x):
+        ticks, log = fly(x, seconds)
+        need(len(log) > 8 * ticks and len(set(log)) > 500, "motion too simple to compare")
+        baseline.write_text(json.dumps([ticks, log]))
+
+    def faulty(change, check, duration):
+        def run(x):
+            change(x)
+            ticks, log = fly(x, duration)
+            reference_ticks, reference_log = json.loads(baseline.read_text())
+            expected = duration / seconds * reference_ticks
+            need(abs(ticks - expected) <= 2, f"{ticks} control ticks, not {expected}")
+            shared = min(len(log), len(reference_log))
+            need(shared >= 9 * (min(ticks, reference_ticks) - 2), "motor writes missing")
+            need([list(e) for e in log[:shared]] == reference_log[:shared], "motor output changed")
+            check(x)
+        return run
+    try:
+        return each_forked(m, [("no fault", record)] + [(n, faulty(*f)) for n, f in faults.items()])
+    finally:
+        baseline.unlink(missing_ok=True)
+
+
+def service(x, name, *args):
+    """Call a driver function from main-loop context."""
+    need(x.run(0.01, until=lambda y: not y.stack) is None and not x.stack, "no main-loop context")
+    state = x.uc.context_save()
+    result = x.call(name, *args)
+    x.uc.context_restore(state)
+    return result
+
+
+def serial_faults(ports):
+    """Any fault of one or both serial links stays in that link."""
+    index = {3: 0, 5: 1}
+    chatter = random.Random(4)
+
+    def health(states):
+        def check(x):
+            for port in (3, 5):
+                want = states if port in ports else (WORKING,)
+                got = service(x, "uart_health", index[port])
+                need(got in want, f"port {port}: health {got}, not {want}")
+                x.transmit_hang, sent = set(), len(x.transmitted[port])
+                accepted = service(x, "uart_write", index[port], 0x2000E000, 40)
+                need(accepted == (0 if FAILED in want else 40), f"port {port} took {accepted} bytes")
+                x.run(0.02)
+                need(len(x.transmitted[port]) - sent == accepted, f"port {port} did not send")
+        return check
+
+    def busy(x, lines):
+        """Bytes at full rate on the given ports, drained by the main loop."""
+        x.at("uarts_poll", lambda y: [y.receive(p, data()) for p, data in lines.items()
+                                      if y.r32({3: 0x40020030, 5: 0x40020094}[p]) & 1])
+
+    def traffic(data, flags):
+        def change(x):
+            busy(x, {p: data for p in ports})
+            x.serial_error = {p: flags for p in ports}
+        return change
+
+    def dma_off(x):
+        for p in ports:
+            x.w32({3: 0x40020030, 5: 0x40020094}[p], 0)
+
+    def dma_dead(x):
+        x.receive_dead = set(ports)
+        dma_off(x)
+
+    def receive_stuck(x):
+        x.serial_error = {p: 8 for p in ports}
+
+    def transmit_stuck(seconds):
+        def change(x):
+            x.transmit_hang = set(ports)
+            began = x.time
+
+            def send(y):  # keep the queue filled, as a protocol would
+                if y.time - began > seconds * 1e6:
+                    y.transmit_hang = set()
+            x.at("adc_poll", send)
+            for p in ports:
+                need(service(x, "uart_write", index[p], 0x2000E000, 900) == 900, "write refused")
+        return change
+
+    def refill(x):
+        """Transmission hangs for good while a protocol keeps writing."""
+        x.transmit_hang = set(ports)
+        x.keep_writing = [index[p] for p in ports]
+    zeros, noise = (lambda: bytes(6)), (lambda: chatter.randbytes(6))
+    return same_flight({
+        "receive DMA off once": (dma_off, health((WORKING,)), 1.2),
+        "transmit stuck once": (transmit_stuck(0.15), health((WORKING,)), 1.6),
+        "overrun storm": (traffic(noise, 8), health((WORKING,)), 0.4),
+        "line held low, one break": (lambda x: [x.receive(p, b"\0") for p in ports]
+                                     and x.__setattr__("serial_error", {p: 2 for p in ports}), health((WORKING,)), 0.4),
+        "line held low, stream of breaks": (traffic(zeros, 2), health((WORKING,)), 0.4),
+        "noise": (traffic(noise, 6), health((WORKING,)), 0.4),
+        "receive DMA cannot be enabled": (dma_dead, health((FAILED,)), 2.5),
+        "receiver stuck in overrun": (receive_stuck, health((FAILED,)), 2.5),
+        "transmitter stuck": (refill, health((FAILED,)), 2.5)}, 2.5)
+
+
+def service_faults():
+    """ADC, heater and USB faults do not reach the axes either. Supply and current readings
+    that stay away do stop the motors, without a reset, because nothing guards them then."""
+    def adc_pause(x):
+        """The converters hang until they are set up again."""
+        x.adc_hang = True
+        x.at("start_bank", lambda y: setattr(y, "adc_hang", False))
+
+    def readings(x):
+        need(x.get("frame") and x.call("adc_health") == WORKING, "converter not back")
+
+    def adc_dead(x):
+        x.adc_hang = True
+        began = x.time
+        need(x.run(1, until=lambda y: y.motors() == "off") is None and x.motors() == "off", "no inhibit")
+        need(0.15e6 < x.time - began < 0.25e6 and x.get("motor_trip_reasons") == 16, "inhibit timing")
+        need(x.run(2.5) is None and x.call("adc_health") == FAILED and WARM not in x.marks(), "reset")
+    each_forked(active("flight"), [("ADC dead", adc_dead)])
+    return same_flight({
+        "ADC hangs once": (adc_pause, readings, 1.3),
+        "heater over temperature": (lambda x: setattr(x, "temperature", 75.0),
+                                    lambda x: need(x.heater_on() == 0, "heater on"), 0.5),
+        "USB dead": (lambda x: x.put("test_usb_fault", 1), lambda x: None, 0.5)}, 1.3)
+
+
+def late_transfers():
+    """Single late sensor transfers, however often, are no reason for a reset."""
     m = machine("path")
     m.boot(power_loss=True)
     need(m.run(1.0) is None and m.feeds, "not running")
+    m.at("tick_irq", lambda x: setattr(x, "spi_hang", x.get("ticks") % 60 == 0))
+    need(m.run(1.0) is None and m.get("timeouts") > 50, f"reset: {m.reset_cause}")
+    clean(m)
 
-    def receiver(x):
-        x.w32(0x40020000 + 0x08 + 0x14 * 7, 0)  # DMA1 channel 8, UART5 receive
-        need(x.run(1) in ("watchdog", "software"), "dead receiver accepted")
 
-    def transmitter(x):
-        x.transmit_hang = True
-        state = x.uc.context_save()
-        need(x.call("uart_write", 1, 0x2000E000, 100) == 100, "write refused")
-        x.uc.context_restore(state)
-        need(x.run(2) in ("watchdog", "software"), "stuck transmitter accepted")
-    return each_forked(m, [("receiver", receiver), ("transmitter", transmitter)])
+def reset_in_flight():
+    """What the axes do through a reset, with the factory loader in the path."""
+    def reset(cause, fail):
+        def run(x):
+            fail(x)
+            began = x.time
+            x.run(1, until=lambda y: y.motors() == "off")
+            off = x.time - began
+            need(cause == "watchdog" or x.motors() == "off", "no braking before the reset")
+            need(x.run(1) == cause, f"reset cause {x.reset_cause}")
+            down = x.time
+            x.hooks_at.clear()
+            need(x.boot(loader=True) == "application" and x.motors() == "released", "axes not free")
+            started = []
+            x.at("control_irq", lambda y: started.append(y.time))
+            need(x.run(2, until=lambda _: started) is None and started, "control did not start")
+            ready = (started[0] - down) / 1000
+            need(ready < 800, f"control back after {ready:.0f} ms")
+            need(x.run(0.5) is None and x.motors() == "released", "motors on without a new request")
+            need(x.marks()[-1] == WARM, "not counted")
+            x.put("motor_bench_permits", 15)  # the bench gate also forgets everything
+            x.put("motor_bench_demand_v", 2.0)
+            request(x)
+            need(x.motors() == "driven", f"no restart, trips {x.get('motor_trip_reasons'):#x}")
+            print(f"reset in flight, {cause}: off after {off / 1000:.2f} ms, control runs again "
+                  f"{ready:.0f} ms after the reset", file=sys.stderr)
+        return run
+
+    def masked(x):
+        x.uc.reg_write(UC_ARM_REG_PRIMASK, 1)
+        hang(x)
+    return each_forked(active("flight", loader=True), [
+        ("stall", reset("software", lambda x: x.at("motor_tick", hang))), ("masked hang", reset("watchdog", masked))])
+
+
+def command_expiry():
+    """With both links dead the last command still expires on time, without a reset."""
+    def run(x):
+        x.transmit_hang = x.receive_dead = {3, 5}
+        for a in (0x40020030, 0x40020094):
+            x.w32(a, 0)
+        left = (x.get("motor_bench_deadline") - x.get("ticks")) * 250
+        began = x.time
+        need(x.run(2, until=lambda y: y.motors() == "off") is None and x.motors() == "off", "not expired")
+        need(abs(x.time - began - left) < 1000 and x.get("motor_trip_reasons") == 128, "expiry moved")
+        need(x.run(3) is None and WARM not in x.marks(), "reset")
+    return each_forked(active("flight"), [("both links dead", run)])
 
 
 def update_request():
@@ -469,6 +676,7 @@ def page_wear():
         need(m.r32(STATE) == READY, "ready word lost")
     clean(m)
     need("erase-ready" not in m.flash_log, "ready page erased in normal use")
+    need(m.marks()[:2] == [identity("path"), HEALTHY], "proof of the USB path lost with the old marks")
     need(m.flash_log.count("erase-marks") == 2, f"{m.flash_log.count('erase-marks')} erases")
 
 
@@ -535,10 +743,10 @@ def guard_minimal():
 
 # Faults, stalls and watchdog
 
-def active(variant="unlocked", demand=(2.0, -1.5, 1.0)):
+def active(variant="unlocked", demand=(2.0, -1.5, 1.0), loader=False):
     """A bench build with its gate opened and motors commanded."""
-    m = machine(variant)
-    m.boot(power_loss=True)
+    m = machine(variant, loader)
+    m.boot(loader=loader, power_loss=True)
     need(m.run(1.3) is None, f"reset while starting: {m.reset_cause}")
     need(m.motors() == "released", "motors connected before the gate opened")
     m.put("motor_bench_permits", 15)
@@ -972,7 +1180,7 @@ def motor_trips():
         ("supply 9.99 V", trip(16, adc(2, 13, 1127), adc(2, 13, 1400), 0.9)),
         ("supply zero", trip(16, adc(2, 13, 0), adc(2, 13, 1400))),
         ("supply saturated", trip(16, adc(2, 13, 4095), adc(2, 13, 1400))),
-        ("supply readings stop", trip(16, lambda x: x.uc.mem_write(x.names["usable"], b"\0"))),
+        ("supply readings stop", trip(16, lambda x: setattr(x, "adc_hang", True))),
         ("current", trip(32, adc(1, 7, 2823), adc(1, 7, 2822), 0.3)),
         ("encoder line low", trip(8, encoders([0, 0, 0]), encoders(good))),
         ("encoder line high", trip(8, encoders(None), encoders(good))),
@@ -1027,8 +1235,8 @@ def host_logic():
 
 
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
-    loader_ignores_marks, stack_margin, good_image_after_failures, no_usb_fallback,
-    usb_build_healthy, usb_capability, links_supervised, update_request, brownouts, guard_minimal, masked_sections,
+    loader_ignores_marks, stack_margin, good_image_after_failures, no_usb_fallback, command_expiry,
+    usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
     serial_and_adc, image_contract, motor_config, motor_one_writer, motor_trips, motor_sleep_option, with_controller, host_logic)}
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
@@ -1037,6 +1245,8 @@ for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq
 for _history in HISTORIES:
     for _step in ("boot", "crash-boot", "healthy"):
         CASES[f"power-cuts-{_step}-{_history}"] = (power_cuts, _history, _step)
+for _name, _ports in {"external": (3,), "camera": (5,), "both": (3, 5)}.items():
+    CASES[f"serial-faults-{_name}"] = (serial_faults, _ports)
 for _part in range(8):
     CASES[f"dips-and-crashes-{_part}"] = (dips_and_crashes, _part, "path" if _part < 6 else "locked")
 for _part in range(SPLIT):
@@ -1060,10 +1270,16 @@ MUTANTS = {
                               "if (!append(next, identity_word())) {  // ends this section", "if (next > PAGE_WORDS) {"),
     "loader-from-serial": ("update-request", "path", B + "integration.cpp", "link != Request_Link::USB", "link == static_cast<Request_Link>(99)"),
     "loader-while-driving": ("motor-trips", "unlocked", B + "integration.cpp", "    if (motor_active()) {", "    if (false) {"),
-    "usb-fault-ignored": ("usb-build-healthy", "usb", B + "main.cpp", "const bool recoverable = usb_entry_alive();",
-                          "const bool recoverable = usb_entry_alive() || true;"),
+    "usb-fault-ignored": ("usb-faults", "usb", B + "main.cpp", "const bool recoverable = usb_entry_alive() ||",
+                          "const bool recoverable = usb_entry_alive() || true ||"),
+    "usb-fault-counts": ("usb-faults", "usb", B + "boot_guard.cpp", "            proven = true;\n", ""),
+    "proof-lost": ("page-wear", "path", B + "boot_guard.cpp", "append(next, identity_word()) && append(next, MARK_HEALTHY);", "append(next, identity_word());"),
+    "late-transfer-resets": ("late-transfers", "path", B + "main.cpp", "seen.disturbed = true;", "seen.main_steps = 0;"),
+    "adc-not-restarted": ("service-faults", "flight", B + "adc.cpp", "usable = start_banks();  // again", "usable = false;"),
     "trusted-without-usb": ("usb-capability", "locked", B + "main.cpp", "#if SIYI_A8_USB_LOADER_ENTRY", "#if 1"),
-    "link-not-checked": ("links-supervised", "path", B + "main.cpp", "if (uarts_poll())", "if (uarts_poll() || true)"),
+    "link-fault-resets": ("serial-faults-camera", "flight", B + "main.cpp", "        steps |= STEP_UARTS;\n",
+                          "        steps |= uart_health(PORT_CAMERA) == Link_Health::WORKING ? uint32_t{STEP_UARTS} : 0U;\n"),
+    "link-not-restarted": ("serial-faults-camera", "flight", B + "uart.cpp", "            start(i);  // again\n", ""),
     "tick-masked": ("masked-sections", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();",
                     "const uint32_t mask = mask_shared();\n    __asm volatile(\"cpsid i\\n cpsie i\");"),
     "slow-watchdog": ("stalls", "unlocked", B + "main.cpp", "    watchdog_tighten();\n", ""),
@@ -1140,7 +1356,7 @@ def run(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="substrings of the cases to run")
-    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
+    parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--results", type=Path, default=BUILD / "results.json")
     parser.add_argument("--list", action="store_true")
     options = parser.parse_args()

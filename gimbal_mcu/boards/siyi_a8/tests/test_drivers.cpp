@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "../../../drivers/recovery.h"
 #include "../../../drivers/byte_queue.h"
 #include "../../../drivers/heater_control.h"
 #include "../../../drivers/supervisor.h"
@@ -79,7 +80,7 @@ static void supervisor_checks()
 {
     for (int missing = 0; missing < 8; missing++) {
         Supervisor s;
-        Progress p{0xFFFFFFF0U, 0xFFFFFFF0U, 0};  // counters wrap during the run
+        Progress p{0xFFFFFFF0U, 0xFFFFFFF0U, 0, false};  // counters wrap during the run
         s.init({40, 40, 7, 1000000}, p, 0);
         int feeds = 0, healthy = 0;
         for (uint64_t now = 20000; now <= 2000000; now += 20000) {
@@ -92,6 +93,31 @@ static void supervisor_checks()
         }
         CHECK(feeds == (missing ? 0 : 100));
         CHECK(healthy == (missing ? 0 : 1));
+    }
+}
+
+static void recovery_checks()
+{
+    Recovery r{};
+    int restarts = 0;
+    for (uint64_t now = 1000; now < 10000000; now += 1000) {  // never comes back
+        restarts += r.step(true, now);
+    }
+    CHECK(restarts == 6 && r.restarts() == 6 && r.health() == Link_Health::FAILED);
+    CHECK(!r.step(false, 20000000) && r.health() == Link_Health::FAILED);
+    Recovery one{};
+    CHECK(one.step(true, 1000) && !one.step(true, 2000) && !one.step(false, 3000));
+    CHECK(one.health() == Link_Health::RECOVERING);
+    CHECK(!one.step(false, 1002000) && one.health() == Link_Health::WORKING);
+}
+
+static void disturbed_checks()
+{
+    Supervisor s;
+    s.init({1, 1, 1, 100}, {0, 0, 0, false}, 0);
+    for (uint32_t i = 1; i < 50; i++) {
+        const Verdict v = s.check({i, i, 1, true}, i * 20);
+        CHECK(v.feed && !v.became_healthy);
     }
 }
 
@@ -114,5 +140,7 @@ int main()
 {
     heater_checks();
     supervisor_checks();
+    recovery_checks();
+    disturbed_checks();
     queue_checks();
 }

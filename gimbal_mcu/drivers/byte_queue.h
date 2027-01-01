@@ -38,6 +38,8 @@ public:
         return count;
     }
 
+    void clear() { tail_ = head_; }  // consumer side
+
 private:
     uint8_t data_[SIZE];
     volatile size_t head_;

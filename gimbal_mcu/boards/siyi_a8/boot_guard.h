@@ -51,6 +51,9 @@ extern "C" void boot_guard();
 // mark page, which stalls the CPU for a page erase. The ready word is not involved.
 bool boot_guard_mark_healthy(bool erase_allowed);
 
+// This image was marked healthy before, so its USB loader entry has worked on this unit.
+bool boot_guard_usb_proven();
+
 // Ends this image's count, erases the loader's page and resets into the loader, which then
 // waits for USB. Protocols must go through request_loader(), not through this function.
 // Returns only if flash refused both the erase and an overwrite.

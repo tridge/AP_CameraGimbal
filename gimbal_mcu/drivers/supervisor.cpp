@@ -22,6 +22,9 @@ Verdict Supervisor::check(const Progress &progress, uint64_t now_us)
         good_since_us_ = now_us;
         return {false, false};
     }
+    if (progress.disturbed) {
+        good_since_us_ = now_us;
+    }
     const bool became = !healthy_ && now_us - good_since_us_ >= limits_.healthy_us;
     healthy_ = healthy_ || became;
     return {true, became};
