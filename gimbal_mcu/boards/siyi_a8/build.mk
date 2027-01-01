@@ -11,7 +11,7 @@ HAVE_CORE = $(wildcard $(CORE)/core/controller.h)
 FLAGS = -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -Os -g \
 	-ffunction-sections -fdata-sections -fno-common -ffp-contract=off -fno-math-errno \
 	-Wall -Wextra -Werror -Wdouble-promotion -I$(CORE) -I$(CORE)/../include \
-	$(if $(HAVE_CORE),-DGIMBAL_ALGORITHM_PID_VOLTAGE) -ffile-prefix-map=$(CURDIR)/= $(DEFINES)
+	$(if $(HAVE_CORE),-DGIMBAL_ALGORITHM_PID_VOLTAGE) -ffile-prefix-map=$(CURDIR)=. $(DEFINES)
 CXXFLAGS = $(FLAGS) -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics \
 	-fno-tree-loop-distribute-patterns
 LINK = -nostartfiles -Wl,--gc-sections -Wl,--fatal-warnings -Wl,--build-id=sha1 -T $(SRC)/boards/siyi_a8/siyi_a8.ld
