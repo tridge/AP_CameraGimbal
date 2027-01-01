@@ -10,6 +10,7 @@ namespace Gimbal {
 
 // Everything that a new arm forgets.
 struct Axis_Monitor_State {
+    float smooth_demand_{};  // over 5 ms
     float demand_{};         // signed, drive unit
     float opposed_from_rad_{};
     float opposed_speed_rads_{};
