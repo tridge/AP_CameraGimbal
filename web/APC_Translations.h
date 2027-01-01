@@ -638,6 +638,14 @@ enum string_id {
     S_GIMBAL_E_OWNED,
     S_GIMBAL_E_INACTIVE,
     S_GIMBAL_E_MOTION_STALE,
+    S_GIMBAL_OFF,
+    S_GIMBAL_OFF_HELP,
+    S_GIMBAL_OFF_SENDING,
+    S_GIMBAL_OFF_DONE,
+    S_GIMBAL_OFF_OLD,
+    S_GIMBAL_OFF_LOST,
+    S_GIMBAL_OFF_NO_ANSWER,
+    S_GIMBAL_OFF_PENDING,
     S_JS_LIVE_ATTITUDE,
     S_JS_ATTITUDE_FAILED,
     S_TITLE_USERS,
@@ -1557,6 +1565,14 @@ static constexpr Translations translations = [] {
     result[S_GIMBAL_E_OWNED] = {"Another controller is moving the gimbal. Try again once it lets go.", "其他控制方正在控制云台，请在其释放后重试。", "別の制御元がジンバルを操作中です。解放後に再試行してください。"};
     result[S_GIMBAL_E_INACTIVE] = {"The gimbal is not active, so it was not moved. See the Status page.", "云台未激活，因此没有移动。请查看状态页面。", "ジンバルが有効でないため動かしていません。ステータスページを確認してください。"};
     result[S_GIMBAL_E_MOTION_STALE] = {"The gimbal stopped reporting, so it was not moved.", "云台已停止报告，因此没有移动。", "ジンバルからの通知が止まっているため動かしていません。"};
+    result[S_GIMBAL_OFF] = {"Motors off", "关闭电机", "モーターを切る"};
+    result[S_GIMBAL_OFF_HELP] = {"Releases the gimbal motors at once, whoever is in control. The camera may drop. This page cannot switch them on again.", "立即释放云台电机，无论由谁控制。相机可能会下垂。本页面无法重新启动电机。", "制御元にかかわらず、ジンバルのモーターを直ちに解放します。カメラが垂れ下がることがあります。このページから再び入れることはできません。"};
+    result[S_GIMBAL_OFF_SENDING] = {"Waiting for the gimbal to confirm…", "正在等待云台确认…", "ジンバルの確認応答を待っています…"};
+    result[S_GIMBAL_OFF_DONE] = {"The gimbal confirmed that its motors are off:", "云台已确认电机关闭：", "ジンバルがモーターの停止を確認しました:"};
+    result[S_GIMBAL_OFF_OLD] = {"This gimbal firmware is too old to switch its motors off from here.", "此云台固件版本过旧，无法在此关闭电机。", "このジンバルのファームウェアは古いため、ここからモーターを切れません。"};
+    result[S_GIMBAL_OFF_LOST] = {"The link to the gimbal is lost. Its motors may still be on.", "与云台的连接已断开，电机可能仍在运行。", "ジンバルとの接続が切れています。モーターはまだ動作している可能性があります。"};
+    result[S_GIMBAL_OFF_NO_ANSWER] = {"The gimbal did not confirm. Its motors may still be on. Press again.", "云台未确认，电机可能仍在运行。请再按一次。", "ジンバルが確認応答を返しませんでした。モーターはまだ動作している可能性があります。もう一度押してください。"};
+    result[S_GIMBAL_OFF_PENDING] = {"Another request to switch the motors off is still waiting for the gimbal.", "另一个关闭电机的请求仍在等待云台确认。", "別のモーター停止要求がジンバルの応答を待っています。"};
     result[S_JS_LIVE_ATTITUDE] = {"Live attitude · 4 Hz", "实时姿态 · 4 Hz", "姿勢のリアルタイム表示 · 4 Hz"};
     result[S_JS_ATTITUDE_FAILED] = {"Attitude update failed: ", "姿态更新失败：", "姿勢の更新に失敗しました: "};
     result[S_TITLE_USERS] = {"%s users", "%s 用户", "%s ユーザー"};

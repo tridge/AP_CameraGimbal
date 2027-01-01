@@ -4,10 +4,11 @@ import argparse
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,8 +64,11 @@ def publish(staging, destination):
 
 
 def build_release(repo, output, version, targets, make='make'):
-    if not re.fullmatch(r'v[0-9]+\.[0-9]+(\.[0-9]+)?', version):
-        raise ValueError('Release requires a reachable version tag of the form vX.y or vX.y.z (or an MT11_VERSION override)')
+    check = subprocess.run([sys.executable, ROOT / 'tools/write_build_version.py', '--check-package'],
+                           env=dict(os.environ, MT11_VERSION=version), stderr=subprocess.PIPE, text=True)
+    if check.returncode:
+        raise ValueError(check.stderr.strip())
+    print(check.stderr, end='', file=sys.stderr)
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
     dirty = subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--'], cwd=repo).returncode != 0
     identity = dict(version=version, revision=revision, short_revision=revision[:6], dirty=dirty)

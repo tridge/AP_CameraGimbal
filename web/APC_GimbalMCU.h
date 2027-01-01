@@ -155,6 +155,9 @@ static void send_gimbal_status(int fd)
     json_name(json, "refusal", refusals, 15, status.flags >> APCAM_GMCU_REFUSAL_SHIFT, known);
     json.appendf(",\"yielding\":%s", !known ? "null" : status.flags & APCAM_GMCU_REDUCED ? "true" : "false");
     json_name(json, "stop_reason", stops, 5, status.stop_reason, known);
+    // False for firmware without the message. Stock firmware sends a pose but no status. Else null.
+    json.appendf(",\"motors_off_supported\":%s", known ? (status.flags & APCAM_GMCU_HAS_DISARM ? "true" : "false") :
+                 running && reply.pose_age_ms <= APCAM_GMCU_FRESH_MS ? "false" : "null");
     json.append(",\"faults\":");
     if (known) {
         const char *separator = "";
@@ -248,6 +251,42 @@ static void send_gimbal_failure(int fd, int result, const apcam_gmcu_param *para
         append_gimbal_parameter(json, *param);
     }
     send_gimbal_json(fd, error.status, error.reason, json);
+}
+
+// Releases the motors, whoever is in control. Success means that the MCU said they are off.
+// It is never retried here or by the page beyond the camera app's attempts for this one request.
+static void switch_gimbal_motors_off(int fd, const char *peer)
+{
+    static const gimbal_error errors[] = {
+        {-ENODEV, 503, "Service Unavailable", "unsupported", S_GIMBAL_OFF_OLD},
+        {-EOPNOTSUPP, 503, "Service Unavailable", "unsupported", S_GIMBAL_OFF_OLD},
+        {-ENOTCONN, 503, "Service Unavailable", "stale", S_GIMBAL_OFF_LOST},
+        {-EBUSY, 409, "Conflict", "busy", S_GIMBAL_OFF_PENDING},
+        {-EHOSTDOWN, 503, "Service Unavailable", "camera_unavailable", S_E_CAMERA_NOT_RUNNING},
+    };
+    static const gimbal_error unconfirmed = {-ETIMEDOUT, 504, "Gateway Timeout", "no_answer", S_GIMBAL_OFF_NO_ANSWER};
+    apcam_gmcu_ipc packet{};
+    packet.action = APCAM_GMCU_IPC_DISARM;
+    int result = gimbal_exchange(packet);
+    if (result == -ENODEV) {  // no status was ever received: old firmware, or no gimbal at all
+        apcam_gmcu_ipc status{};
+        status.action = APCAM_GMCU_IPC_STATUS;
+        if (gimbal_exchange(status) || status.pose_age_ms > APCAM_GMCU_FRESH_MS) result = -ENOTCONN;
+    }
+    APC_StringBuffer json;
+    if (!result) {
+        log_message("gimbal motors switched off by %s", peer);
+        json.append("{\"ok\":true,\"confirmed\":true");
+        send_gimbal_json(fd, 200, "OK", json);
+        return;
+    }
+    const gimbal_error *error = &unconfirmed;
+    for (const gimbal_error &item : errors)
+        if (item.result == result) error = &item;
+    log_message("gimbal motors were not confirmed off for %s: %s", peer, error->code);
+    json.append("{\"ok\":false,");
+    append_gimbal_error(json, *error);
+    send_gimbal_json(fd, error->status, error->reason, json);
 }
 
 static void save_gimbal_parameter(int fd, const APC_HTTPRequest *request, const char *peer)

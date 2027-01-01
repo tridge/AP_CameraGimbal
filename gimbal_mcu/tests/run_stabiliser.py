@@ -29,7 +29,7 @@ SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", 
 # Control is a 4 kHz task that the 10 kHz motor tick interrupts. With up to 40 us in each motor tick
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
-REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05")
+REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start")
 REVIEW_PROGRAMS = {program.split()[0] for program in REVIEW}
 # Declared plant range: joint acceleration per volt, rad/s^2 per V. SYNTHETIC, see sweep_stabiliser.cpp.
 DECLARED = {"pitch": (50, 400), "roll": (20, 200), "yaw": (20, 200)}
@@ -63,10 +63,13 @@ MUTATIONS = (
     ("no overload limit for one axis", "stabiliser.cpp", "yaw > 4.5f", "false", None, "regressions overload"),
     ("railed gyro used", "stabiliser.cpp", "input.imu_valid && !guard_.gyro_on_rail()", "input.imu_valid", None, "regressions railed-gyro"),
     ("rail does not end the gyro loops", "stabiliser.cpp", "if (guard_.gyro_railed() && !faults_)", "if (false)", None, "regressions attitude-loss"),
-    ("failed count taken for a held joint", "sensor_guard.cpp", "stuck = !follows && f.driven_rad", "stuck = false && f.driven_rad", None, "regressions held-encoder"),
+    ("braking taken for a reversed motor", "monitor.cpp", "STARTUP_OPPOSED_SLOWING = 0.05f", "STARTUP_OPPOSED_SLOWING = 0.5f", None, "healthy_start"),
+    ("held joint taken for a dead encoder", "sensor_guard.cpp", "if (m.held_axes & axis_bit(i)) {", "if (false) {", None, "regressions held-encoder"),
+    ("dead encoder taken for a held joint", "sensor_guard.cpp", "!(m.near_stop_axes & axis_bit(i)) &&", "!((m.near_stop_axes | m.held_axes) & axis_bit(i)) &&", None, "regressions held-encoder"),
+    ("follow excuses a stuck count in a move", "sensor_guard.cpp", "fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f", "true", None, "regressions stuck-encoder"),
     ("stop lost behind another command", "pointing.cpp", "if (command.mode == Mode::HOLD && command.source", "if (false && command.source", None, "regressions stop-queue"),
     ("refused takeover renews the lease", "controller.cpp", "pointing_->frame_result && command.source == lease_source_", "pointing_->frame_result", None, "defects lease"),
-    ("small opposed demand ignored before proof", "monitor.cpp", "proven_ ? limits_.opposed_demand : STARTUP_OPPOSED_DEMAND", "limits_.opposed_demand", None, "reversed"),
+    ("small opposed demand ignored before proof", "monitor.cpp", "load < STARTUP_OPPOSED_DEMAND || (small && proven_)", "small", None, "reversed"),
     ("refused clear disturbs flight", "pointing.cpp", "    if (!controller_.clear_fault()) {", "    stabiliser_.clear_faults();\n    if (!controller_.clear_fault()) {", None, "defects clear"),
     ("heading lost in a knock", "stabiliser.cpp", "returning_ = !config_.stock_heading;", "returning_ = false;", None, "regressions knock-heading"),
     ("heading counts turns", "stabiliser.cpp", "goal_heading_ = wrap_turns(goal.yaw_rad)", "goal_heading_ = goal.yaw_rad + 20.0f", None, "defects turns"),

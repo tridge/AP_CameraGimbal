@@ -309,6 +309,9 @@ are defined in [`gimbal_mcu_link.h`](../include/apcam/gimbal_mcu_link.h).
 - **Status** shows both firmware versions, mode, control owner, measured pose,
   health, faults and the age of the readings. Readings older than one second
   are marked stale.
+- **Status** also has *Motors off*. It releases the gimbal motors whoever is in control, including
+  the vehicle, and the camera may drop. The page says they are off only once the gimbal has confirmed
+  it. Nothing in the web interface switches them on again.
 - **Parameters** has *Gimbal controller settings*, with units and limits. A
   saved value is read back from the gimbal before it is shown as saved.
 - **Live** shows the control owner. Manual control is refused while another
@@ -322,6 +325,7 @@ Scripts use the same routes as the pages, with HTTP Basic authentication:
 | `GET /gimbal/status.json` | All status fields, and the `csrf` token which every POST needs |
 | `GET /gimbal/parameters.json` | `available`, `error`, `message` (on error) and `parameters` |
 | `POST /gimbal/parameters` | Form fields `csrf`, `request`, `name`, `value`. Saves one setting |
+| `POST /gimbal/motors-off` | Form field `csrf`. `confirmed` is true once the gimbal says its motors are off. Errors: `unsupported` (gimbal firmware too old), `stale` (link lost), `no_answer`, `busy`, `csrf`, `camera_unavailable` |
 | `POST /live/control` | Form fields `csrf`, `action`, `lease`, `seq`, `value`. Send `Accept: application/json` for JSON |
 
 ```sh
@@ -346,6 +350,7 @@ Status fields:
   `no_sender`, `fault`, `update`.
 - `control_owner` is who the gimbal says is moving it: `none`, `camera`, `vehicle`, `web`,
   `diagnostic`. `camera_control` is who holds control inside the camera: `none`, `web`, `survey`.
+- `motors_off_supported`: whether the gimbal firmware has *Motors off*, `null` while there is no link.
 - `camera_running`, `camera_version`, `camera_git_hash`.
 
 Saving a setting:

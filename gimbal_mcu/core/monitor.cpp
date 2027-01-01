@@ -12,6 +12,7 @@ constexpr float JOIN_DEMAND = 0.05f;
 constexpr float JOIN_SPEED_RADS = 0.1f;
 
 constexpr uint8_t PUSHES_MAX = 3;
+constexpr float STARTUP_OPPOSED_SLOWING = 0.05f;
 constexpr float STARTUP_OPPOSED_DEMAND = 0.03f;  // of the start-up limit
 
 float magnitude(float value)
@@ -100,16 +101,18 @@ bool Axis_Monitor::opposed(uint64_t now_us, float angle_rad, float rate_rads)
         return probe(now_us, angle_rad, speed);
     }
     // A reversed motor with a high gain runs away on a small demand. Until the wiring is proven,
-    // a small one counts too.
-    const float least = proven_ ? limits_.opposed_demand : STARTUP_OPPOSED_DEMAND;
-    if (magnitude(demand_) < least * undegraded_limit()) {
+    // a small one counts too, but only while the joint gains speed. Braking takes speed away.
+    const float load = magnitude(demand_) / undegraded_limit();
+    const bool small = load < limits_.opposed_demand;
+    if (load < STARTUP_OPPOSED_DEMAND || (small && proven_)) {
         opposed_direction_ = 0;
         return false;
     }
+    const float slowing = small ? STARTUP_OPPOSED_SLOWING : limits_.opposed_slowing;
     const int8_t direction = demand_ > 0.0f ? 1 : -1;
     const float along = change(angle_rad, opposed_from_rad_) * static_cast<float>(direction);
     if (direction != opposed_direction_ || along > 0.0f ||
-        speed < opposed_speed_rads_ * (1.0f - limits_.opposed_slowing)) {
+        speed < opposed_speed_rads_ * (1.0f - slowing)) {
         opposed_direction_ = direction;
         opposed_from_rad_ = angle_rad;
         opposed_speed_rads_ = speed;

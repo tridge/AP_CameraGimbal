@@ -39,6 +39,49 @@ class BuildVersionTest(unittest.TestCase):
                 with self.subTest(version=version):
                     self.assertEqual(self.generate(directory, version)[1], (0, 0, 0))
 
+    def check(self, version):
+        env = dict(os.environ, MT11_VERSION=version)
+        return subprocess.run([sys.executable, str(ROOT/'tools/write_build_version.py'), '--check-package'],
+                              env=env, capture_output=True, text=True)
+
+    def test_package_needs_a_version_ardupilot_accepts(self):
+        for version in ('', 'unknown', 'v0.0', 'v0.0.0', 'v256.0', 'v1.2.3-rc1', '1.0.1', 'dev'):
+            with self.subTest(version=version):
+                result = self.check(version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('MT11_VERSION=vX.Y.Z', result.stderr)
+        for version, warns in (('v1.0', False), ('v0.2.1', False), ('v0.2.0', True), ('v0.0.1', True), ('v255.255.255', False)):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                result = self.check(version)
+                self.assertEqual((result.returncode, 'old' in result.stderr), (0, warns))
+                # AP_Mount_Siyi::process_packet: patch, minor and major byte. All zero is "not known yet".
+                major, minor, patch = self.generate(directory, version)[1]
+                reply = bytes((patch, minor, major, 0))
+                self.assertTrue(reply[2] or reply[1] or reply[0])
+                self.assertEqual((reply[2] << 16 | reply[1] << 8 | reply[0]) < (0 << 16 | 2 << 8 | 1), warns)
+
+    def test_developer_build_says_what_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for version, warns in (('', True), ('v1.2.3', False)):
+                result = subprocess.run([sys.executable, str(ROOT/'tools/write_build_version.py'), directory + '/v.h'],
+                                        env=dict(os.environ, MT11_VERSION=version), capture_output=True, text=True)
+                self.assertEqual((result.returncode, 'will not become healthy' in result.stderr), (0, warns))
+
+    def test_every_camera_package_checks_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            for name in ('Makefile', 'tools', 'include/apcam/targets.mk'):
+                (repo/name).parent.mkdir(parents=True, exist_ok=True)
+                (repo/name).symlink_to(ROOT/name)
+            (repo/'build').mkdir()
+            (repo/'build/environment.mk').touch()
+            for target in ('a8', 'mt11', 'zr10', 'zt30', 'z1mini', 'release'):
+                with self.subTest(target=target):
+                    result = subprocess.run(['make', '-C', directory, target, 'MT11_VERSION='], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Cannot package a camera build', result.stderr)
+                    self.assertEqual([p.name for p in (repo/'build').iterdir()], ['environment.mk'])
+
     def test_same_identity_preserves_header_mtime(self):
         with tempfile.TemporaryDirectory() as directory:
             output, _ = self.generate(directory, 'v1.0.1')

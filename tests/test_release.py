@@ -147,7 +147,7 @@ if Path('fail').exists():
         self.assertEqual(release.target_name('zt30'), 'ZT30')
         with self.assertRaises(argparse.ArgumentTypeError):
             release.target_name('unknown')
-        for version in ('post-refactor', 'v1', 'v1.0.', 'v1.0.1.2', 'v1.0.1-rc1', '1.0.1'):
+        for version in ('post-refactor', 'v1', 'v1.0.', 'v1.0.1.2', 'v1.0.1-rc1', '1.0.1', 'v0.0.0', 'v256.0'):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 release.build_release(self.repo, self.output, version, ['A8'], str(self.make))
         self.assertFalse(self.output.exists())
