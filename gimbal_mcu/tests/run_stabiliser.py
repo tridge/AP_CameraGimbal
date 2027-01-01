@@ -30,7 +30,7 @@ SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", 
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
 REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start",
-          "estimator_cases", "pointing_cases")
+          "estimator_cases", "pointing_cases", "status")
 REVIEW_PROGRAMS = {program.split()[0] for program in REVIEW}
 # Everything else in review/. A file in neither list fails the run.
 REVIEW_OTHERS = {"abi.cpp", "stock_random.py", "stock_signs.py", "timing.py",  # run below
