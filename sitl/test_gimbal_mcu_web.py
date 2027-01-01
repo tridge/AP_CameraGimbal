@@ -319,8 +319,13 @@ def browser_page(rig):
         chrome = os.environ.get("CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
         browser = playwright.chromium.launch(executable_path=chrome)
         try:
-            context = browser.new_context(http_credentials={"username": "admin", "password": "ardupilot"})
+            context = browser.new_context()
             page = context.new_page()
+            page.goto(f"http://127.0.0.1:{rig.port}/login")
+            page.fill("input[name=username]", "admin")
+            page.fill("input[type=password]", "ardupilot")
+            with page.expect_navigation():
+                page.press("input[type=password]", "Enter")
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             yield context, page, f"http://127.0.0.1:{rig.port}"
@@ -330,11 +335,12 @@ def browser_page(rig):
 
 
 def expect_text(page, selector, text, timeout=6000):
-    page.wait_for_function("([s, t]) => document.querySelector(s)?.textContent.includes(t)",
-                           arg=[selector, text], timeout=timeout)
+    from playwright.sync_api import expect
+    expect(page.locator(selector)).to_contain_text(text, timeout=timeout)
 
 
 def test_browser(rig):
+    from playwright.sync_api import expect
     with browser_page(rig) as (context, page, url):
         page.goto(url + "/")
         for selector, text in (("#gimbal-version", "sitl-mcu 1.0"), ("#gimbal-mode", "active / hold"),
@@ -380,7 +386,7 @@ def test_browser(rig):
         assert rig.save("pitch_rate_max", 45)[0] == 200
         page.reload()
         page.click("#gimbal-parameters summary")
-        page.wait_for_function("document.querySelector('#gimbal-param-pitch_rate_max')?.value === '45'")
+        expect(page.locator("#gimbal-param-pitch_rate_max")).to_have_value("45")
 
         page.goto(url + "/live", wait_until="domcontentloaded")
         expect_text(page, "#gimbal-control", "Control owner: none")
@@ -388,7 +394,9 @@ def test_browser(rig):
         expect_text(page, "#control-status", "enabled")
         moves = len(rig.moves())
         def hold():
-            box = page.locator("[data-direction=right]").bounding_box()
+            button = page.locator("[data-direction=right]")
+            button.scroll_into_view_if_needed()
+            box = button.bounding_box()
             page.mouse.move(box["x"] + 5, box["y"] + 5)
             page.mouse.down()
         hold()
@@ -397,13 +405,13 @@ def test_browser(rig):
         wait_for(lambda: rig.journal("motion")[-1]["payload"] == "0000", "release did not stop the gimbal", 1)
         rig.control(owner="vehicle")
         expect_text(page, "#gimbal-control", "vehicle")
-        page.wait_for_function("!document.querySelector('#manual-enable').checked")
-        page.evaluate("document.querySelector('#manual-enable').click()")
+        expect(page.locator("#manual-enable")).not_to_be_checked()
+        page.locator("#manual-enable").click()
         expect_text(page, "#control-status", "Another controller")
         rig.control()
         expect_text(page, "#gimbal-control", "Control owner: none")
         page.check("#manual-enable")
-        page.wait_for_function("document.querySelector('#manual-enable').checked && !document.querySelector('#live-center').disabled")
+        expect(page.locator("#live-center")).to_be_enabled()
         moves = len(rig.moves())
         hold()
         wait_for(lambda: len(rig.moves()) > moves, "holding the button did not move the gimbal")

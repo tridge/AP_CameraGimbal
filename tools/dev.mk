@@ -136,6 +136,14 @@ ardupilot-siyi-test:
 ardupilot-mavlink-test:
 	+tests/run_ardupilot_mavlink_test.sh
 
+# Web status, settings and motion with a simulated MCU which speaks the replacement
+# firmware's messages, and with the stock simulator. Not the replacement controller.
+.PHONY: gimbal-mcu-web-test
+gimbal-mcu-web-test:
+	$(MAKE) -C camera_app gimbal-mcu-link-test
+	$(MAKE) sitl CAMERA=a8
+	python3 sitl/test_gimbal_mcu_web.py build/a8-sitl
+
 ardupilot-optical-flow-test:
 	+tests/run_ardupilot_optical_flow_test.sh
 

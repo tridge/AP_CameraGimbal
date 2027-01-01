@@ -162,9 +162,10 @@ static void send_gimbal_status(int fd)
     json.appendf(",\"pose\":{\"freshness\":\"%s\",", freshness(reply.pose_age_ms));
     json_age(json, "age_ms", reply.pose_age_ms);
     if (reply.pose_age_ms != UINT32_MAX) {
-        constexpr double degrees = 180.0 / M_PI;
+        constexpr double tenths = 1800.0 / M_PI;
         json.appendf(",\"roll_deg\":%.1f,\"pitch_deg\":%.1f,\"yaw_deg\":%.1f}",
-                     reply.roll * degrees, reply.pitch * degrees, reply.yaw * degrees);
+                     lround(reply.roll * tenths) / 10.0, lround(reply.pitch * tenths) / 10.0,
+                     lround(reply.yaw * tenths) / 10.0);
     } else {
         json.append(",\"roll_deg\":null,\"pitch_deg\":null,\"yaw_deg\":null}");
     }
