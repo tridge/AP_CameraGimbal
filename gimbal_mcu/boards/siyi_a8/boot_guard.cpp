@@ -85,13 +85,14 @@ struct Scan {
     uint32_t crashes;
     uint32_t unfinished;
     bool own;             // the last section belongs to this image
+    bool proven;          // and has a healthy mark
 };
 
 // Fills its argument field by field, so that no library function runs in the guard.
 GUARD_CODE void scan_marks(Scan &result)
 {
     uint32_t next = 0, crashes = 0, unfinished = 0;
-    bool own = false;
+    bool own = false, proven = false;
     const uint32_t identity = identity_word();
     for (uint32_t i = 0; i < PAGE_WORDS; i++) {
         const uint32_t mark = word(MARK_PAGE, i);
@@ -103,11 +104,13 @@ GUARD_CODE void scan_marks(Scan &result)
             crashes = 0;
             unfinished = 0;
             own = false;
+            proven = false;
             break;
         }
         next = i + 1;
         if ((mark & IDENTITY_TAG_MASK) == IDENTITY_TAG) {
             own = mark == identity;
+            proven = false;
             crashes = 0;
             unfinished = 0;
             continue;
@@ -116,6 +119,7 @@ GUARD_CODE void scan_marks(Scan &result)
             continue;
         }
         if (mark == MARK_HEALTHY) {
+            proven = true;
             crashes = 0;
             unfinished = 0;
         } else if (mark == MARK_CRASHED || mark == MARK_STARTED) {
@@ -129,6 +133,7 @@ GUARD_CODE void scan_marks(Scan &result)
     result.crashes = crashes;
     result.unfinished = unfinished;
     result.own = own;
+    result.proven = proven;
 }
 
 GUARD_CODE Guard_Status record_start(bool crashed)
@@ -144,7 +149,7 @@ GUARD_CODE Guard_Status record_start(bool crashed)
     scan_marks(scan);
     Guard_Status status = Guard_Status::RECORDED;
     const uint32_t crashes = scan.crashes + (crashed && scan.unfinished != 0 ? 1U : 0U);
-    if (crashes >= CRASH_LIMIT || scan.unfinished >= UNFINISHED_LIMIT) {
+    if (crashes >= CRASH_LIMIT || scan.unfinished >= (scan.proven ? UNFINISHED_LIMIT : UNPROVEN_LIMIT)) {
         enter_loader();
         status = Guard_Status::LOADER_ENTRY_FAILED;
     }
@@ -153,10 +158,9 @@ GUARD_CODE Guard_Status record_start(bool crashed)
     bool recorded = false;
     recorded = (scan.own || append(next, identity_word())) && append(next, mark);
     if (!recorded && next >= PAGE_WORDS) {  // full, or not in use as a mark page yet
-        const bool proven = scan.own && boot_guard_usb_proven();
         erase_page(MARK_PAGE);
         next = 0;
-        recorded = append(next, identity_word()) && (!proven || append(next, MARK_HEALTHY)) &&
+        recorded = append(next, identity_word()) && (!scan.proven || append(next, MARK_HEALTHY)) &&
                    append(next, mark);
     }
     return recorded || status != Guard_Status::RECORDED ? status : Guard_Status::WRITE_FAILED;
@@ -164,22 +168,11 @@ GUARD_CODE Guard_Status record_start(bool crashed)
 
 }  // namespace
 
-// Kept out of scan_marks(), which runs before the start is recorded.
 bool boot_guard_usb_proven()
 {
-    bool proven = false;
-    const uint32_t identity = identity_word();
-    bool own = false;
-    for (uint32_t i = 0; i < PAGE_WORDS; i++) {
-        const uint32_t mark = word(MARK_PAGE, i);
-        if ((mark & IDENTITY_TAG_MASK) == IDENTITY_TAG) {
-            own = mark == identity;
-            proven = false;
-        } else if (own && mark == MARK_HEALTHY) {
-            proven = true;
-        }
-    }
-    return proven;
+    Scan scan;
+    scan_marks(scan);
+    return scan.proven;
 }
 
 GUARD_CODE void enter_loader()
@@ -232,7 +225,7 @@ bool boot_guard_mark_healthy(bool erase_allowed)
     Scan scan;
     scan_marks(scan);
     uint32_t next = scan.next;
-    const bool ok = scan.unfinished == 0 || append(next, MARK_HEALTHY);
+    const bool ok = (scan.unfinished == 0 && scan.proven) || append(next, MARK_HEALTHY);
     if (erase_allowed && PAGE_WORDS - scan.next < RECLAIM_BELOW) {
         erase_page(MARK_PAGE);
         next = 0;  // a cut before both are written only forgets the proof

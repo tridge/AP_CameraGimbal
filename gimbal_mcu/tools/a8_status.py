@@ -25,7 +25,7 @@ import a8_loader_protocol as proto  # noqa: E402
 COMMAND, MEASURE, ENCODERS = 0x70, 0x71, 0x72
 REFUSED, FLASH_FAILED = 0xEE, 0xE1
 HEALTH = ("crystal", "imu_found", "imu_valid", "encoder_yaw", "encoder_roll", "encoder_pitch",
-          "healthy", "usb_serviced", "motors_active", "heater_cut_off")
+          "healthy", "usb_serviced", "motors_active", "heater_cut_off", "usb_proof_recorded")
 LEVELS = ("unknown", "ok", "degraded", "failed")
 LAYOUT = struct.Struct("<B20sHHHBBIIHBBIIIIIIHHH5B6H")
 FIELDS = ("layout", "build_id", "boots", "unfinished_boots", "crashes", "guard_status", "warm_boot",

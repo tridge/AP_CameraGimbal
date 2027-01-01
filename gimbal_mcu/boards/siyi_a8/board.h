@@ -191,10 +191,14 @@ uint32_t link_frames(Port port);         // valid frames received
 // USB driver interface. The driver defines usb_loader_entry(), which the main loop calls on
 // every pass. It services the device, hands an update request to request_loader(USB), and
 // calls usb_entry_report() on each pass in which the device is initialized and able to take
-// that request. A connected host is not needed. The healthy mark requires recent reports.
+// that request. A connected host is not needed for that. It calls usb_host_report() once a host
+// has received the reply to a request. The healthy mark needs that, unless this image has it already.
 extern "C" void usb_loader_entry(uint64_t now_us);
 void usb_entry_report(uint64_t now_us);
 bool usb_entry_alive();
+void usb_host_report();
+bool usb_host_served();     // since this start
+bool usb_proof_recorded();  // in flash, since this image was installed
 
 // Health for the STATUS message 6B/60 in include/apcam/gimbal_mcu_link.h, on the scale of
 // its health byte. The message has room for overall only. A lost service degrades the

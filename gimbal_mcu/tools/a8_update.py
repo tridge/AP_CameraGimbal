@@ -64,6 +64,7 @@ BLOCK = struct.Struct("<8sBBBBI16sI")
 # schema, kind, motors, health, version word, build ID, fault bits.
 BUILD_REPLY = struct.Struct("<BBBBI16sI")
 HEALTH_PENDING, HEALTH_OK = 0, 1
+HEALTH_UNPROVEN = 2     # healthy, but its boot guard has no record that USB reached it
 KINDS = {"release": 1, "diagnostic": 2, "simulation": 3, "bench": 4}
 
 NOT_RELEASES = {
@@ -498,8 +499,9 @@ STATES = {
                 "a8_update.py identify. To go back to stock, run: a8_update.py restore "
                 "STOCK_FILE --write. If no gimbal is found after two power cycles and a second USB "
                 "cable, and it was a replacement that was written: switch the power on for two "
-                "seconds and off again, 33 times. After 33 short starts its boot guard should return "
-                "it to the loader, where restore works. If identify still finds nothing, only an SWD "
+                "seconds and off again, 9 times, or 33 times if its installation was ever confirmed. After these "
+                "short starts its boot guard should return it to the loader, where restore works. If "
+                "identify still finds nothing, only an SWD "
                 "probe can recover it."),
 }
 NO_ANSWER = "no answer"
@@ -742,7 +744,7 @@ class Updater:
                 problem, pending = self.judge(firmware, info)
                 if problem:
                     raise Stop(problem)
-                last = "its self-test is not finished"
+                last = pending or NO_ANSWER
                 good = 0 if pending else good + 1
                 if good == 3:
                     return info
@@ -754,21 +756,23 @@ class Updater:
 
     @staticmethod
     def judge(firmware, info):
-        """Return (problem, still waiting)."""
+        """Return (problem, what it still waits for)."""
         if info.mode == "unknown":
-            return f"This is not the expected gimbal: {info.version}.", False
+            return f"This is not the expected gimbal: {info.version}.", None
         wanted = "stock" if firmware.stock else "replacement"
         if (info.mode, info.version) != (wanted, firmware.version):
-            return f"The gimbal runs {info.mode} {info.version}, not {firmware.name}.", False
+            return f"The gimbal runs {info.mode} {info.version}, not {firmware.name}.", None
         if firmware.stock:
-            return None, False
+            return None, None
         _, kind, motors, health, word, build, faults = info.build
         if (kind, motors, word, build) != (KINDS[firmware.kind], firmware.motors,
                                            version_word(firmware.version), firmware.build_id):
-            return "The gimbal runs a different build from the one in the package.", False
-        if health not in (HEALTH_PENDING, HEALTH_OK) or faults:
-            return f"The new firmware reports a fault (health {health}, 0x{faults:08x}).", False
-        return None, health == HEALTH_PENDING
+            return "The gimbal runs a different build from the one in the package.", None
+        if health not in (HEALTH_PENDING, HEALTH_OK, HEALTH_UNPROVEN) or faults:
+            return f"The new firmware reports a fault (health {health}, 0x{faults:08x}).", None
+        return None, {HEALTH_PENDING: "its self-test is not finished",
+                      HEALTH_UNPROVEN: "it did not record that USB can reach it, so it will return to "
+                                       "its loader after 8 starts"}.get(health)
 
 
 # --- console and log ---------------------------------------------------------------
@@ -896,7 +900,8 @@ def command_write(args, ui, updater, firmware):
     found = updater.verify(firmware)
     ui.hide(found.unit_id)
     ui.say(f"SUCCESS. The gimbal runs {firmware.name}" +
-           ("." if firmware.stock else f", build {firmware.build_id.hex()}, and reports healthy."))
+           ("." if firmware.stock else f", build {firmware.build_id.hex()}, and reports healthy. "
+            "It has recorded that USB can reach it."))
     if not known:
         ui.say("The gimbal could not be identified while it was in its loader. This result is for the "
                "one that is connected now. Check that it is the same one.")

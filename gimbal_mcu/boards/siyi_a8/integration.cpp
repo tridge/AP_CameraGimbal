@@ -247,6 +247,7 @@ Loader_Refusal request_loader(Request_Link link)
 
 namespace {
 uint64_t usb_reported_us;
+bool host_served;
 }
 
 void usb_entry_report(uint64_t now_us)
@@ -257,6 +258,16 @@ void usb_entry_report(uint64_t now_us)
 bool usb_entry_alive()
 {
     return usb_reported_us != 0 && time_us() - usb_reported_us < 100000;
+}
+
+void usb_host_report()
+{
+    host_served = true;
+}
+
+bool usb_host_served()
+{
+    return host_served;
 }
 
 void integration_poll(uint64_t now_us)
@@ -273,6 +284,7 @@ extern "C" {
 volatile uint32_t test_update_request;  // 1 + Request_Link
 volatile uint32_t test_update_answer;   // 1 + Loader_Refusal
 volatile uint32_t test_usb_fault;       // not zero: the device is not initialized or not serviced
+volatile uint32_t test_usb_no_host;     // not zero: no host ever gets a reply
 
 void usb_loader_entry(uint64_t now_us)
 {
@@ -280,6 +292,9 @@ void usb_loader_entry(uint64_t now_us)
         return;
     }
     usb_entry_report(now_us);
+    if (test_usb_no_host == 0) {
+        usb_host_report();
+    }
     const uint32_t request = test_update_request;
     if (request != 0) {
         test_update_request = 0;

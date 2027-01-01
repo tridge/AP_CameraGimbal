@@ -66,7 +66,12 @@ leaves out the unit's identifier.
    If it says that the gimbal kept its power, one of the two cables was still connected. Repeat.
 
 7. **Wait for `SUCCESS`** *(untried)*. The gimbal has then reported the right version and build three
-   times in a row, and no faults. Any other ending is not a success. Follow the `NEXT` line.
+   times in a row, no faults, and that it recorded that USB can reach it. Any other ending is not a
+   success. Follow the `NEXT` line.
+
+**If USB never works with the new firmware** *(untried)*, the gimbal goes back to its factory loader by
+itself: switch it on nine times, for two seconds or longer. Once `SUCCESS` was shown, normal use without a
+cable does not count, and 33 starts of about two seconds in a row do the same.
 
 **Diagnostic packages.** A package whose motors are locked is refused without `--allow-diagnostic`. The
 gimbal stays limp with it until you restore stock. Use [first-bench-test.md](first-bench-test.md) for it.
@@ -106,5 +111,5 @@ Every failure prints three lines: `STOPPED` (why), `STATE` (how the gimbal is no
 * **`Another run of this tool is active`.** Only one run is allowed at a time on a computer.
 * **`The new firmware did not start`.** Do not install that package again. Restore stock.
 * **Nothing is found after two restarts and a second cable.** If a replacement was installed, switch the
-  power on for two seconds and off again, 33 times *(untried)*. It should then wait in its loader, and
-  `restore` works. If not, recovery needs an SWD probe on the gimbal board.
+  power on for two seconds and off again, 9 times, or 33 times if `SUCCESS` was ever shown *(untried)*.
+  It should then wait in its loader, and `restore` works. If not, recovery needs an SWD probe on the gimbal board.

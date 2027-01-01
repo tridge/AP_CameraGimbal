@@ -79,6 +79,8 @@ MUTATIONS = (
     (UPDATE, "if health not in (HEALTH_PENDING, HEALTH_OK) or faults:", "if False:",
      "Confirmation.test_reported_fault"),
     (UPDATE, "if (kind, motors, word, build) !=", "if () and () !=", "Confirmation.test_wrong_build"),
+    (UPDATE, "HEALTH_PENDING, HEALTH_OK = 0, 1\nHEALTH_UNPROVEN = 2", "HEALTH_PENDING, HEALTH_OK = 0, 2\nHEALTH_UNPROVEN = 1",
+     "Confirmation.test_usb_proof_is_never_recorded"),
     (UPDATE, "if good == 3:", "if good == 1:", "Confirmation.test_firmware_that_keeps_restarting"),
     (UPDATE, "text = text.replace(secret, \"[not recorded]\")", "pass",
      "Output.test_log_leaves_out_the_unit_id"),

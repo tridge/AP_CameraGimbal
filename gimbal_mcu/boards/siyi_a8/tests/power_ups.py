@@ -7,13 +7,15 @@ A chain of 1,000 takes hours, so it is cut into parts that run at the same time:
 
 The plan only predicts: it lets each start run to the main loop and then calls the function that
 marks it healthy. Every part must end on exactly the pages where the next one began. So the parts
-together are one unbroken chain, whatever the plan assumed.
+together are one unbroken chain, whatever the plan assumed. It begins as the installer leaves the
+unit: one start in which USB was proven. No cable is connected after that.
 
 INPUT also holds app.bin, names.json and loader.bin. Calibration is synthetic.
 """
 import hashlib
 import json
 import random
+import struct
 import sys
 from pathlib import Path
 
@@ -22,7 +24,7 @@ from machine import MARKS, READY, STATE, flash_image
 from usb_machine import UsbMachine
 
 PAGES = (MARKS, STATE)
-STARTED = 0xA5C3965A
+STARTED, HEALTHY = 0xA5C3965A, 0x3C5A69C3
 
 
 def load(folder, seed):
@@ -37,6 +39,10 @@ def pages(m):
     return b"".join(bytes(m.uc.mem_read(p, 2048)) for p in PAGES)
 
 
+def names_offset(m):
+    return m.names["_build_id"] - machine.APP
+
+
 def start(m):
     decision = m.boot(loader=True, power_loss=True)
     if decision != "application":
@@ -46,6 +52,9 @@ def start(m):
 def plan(folder, count, parts):
     m = load(folder, 1)
     m.reset(True)
+    identity = 0x69000000 | int.from_bytes((folder / "app.bin").read_bytes()[names_offset(m):][:3], "big")
+    m.uc.mem_write(MARKS, struct.pack("<3I", identity, STARTED, HEALTHY))
+    m.flash = bytes(m.uc.mem_read(machine.FLASH, 0x80000))
     for index in range(count):
         if index * parts % count == 0:
             (folder / f"part-{index * parts // count}.bin").write_bytes(pages(m))

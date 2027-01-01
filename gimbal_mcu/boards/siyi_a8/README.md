@@ -36,14 +36,17 @@ the application window. An image must therefore end below that address; the link
 * **Three crashes in a row** return the unit to the loader. A crash needs evidence: a fault record in
   RAM, or a watchdog reset. The loader clears the reset causes only after a watchdog reset.
 * **Starts that merely ended**, by power loss or by a crash without evidence, are neutral up to a
-  limit: 32 in a row with USB loader entry, 8 without.
+  limit: 32 in a row once USB is proven, 8 before that.
+* **USB is proven by a reply.** A computer must have taken the reply to one request since this image was
+  installed. Register checks cannot show that, so a cable without a request is not enough. The healthy mark
+  is the record of it in flash, under this build's identity. Without the record no start is ever marked
+  healthy, so **every** start counts, however long, and the ninth ends in the loader. With it, the unit
+  works without a cable, and a USB fault no longer counts against the image.
 * **Healthy** means five seconds in which control, sensors and main loop all kept running. Armed
   motors are not needed, and serial, ADC and heater faults do not matter. It clears both counts.
 * **The healthy mark needs a USB driver.** Only a build with `SIYI_A8_USB_LOADER_ENTRY=1` contains it,
-  and that build does not link without the driver's `usb_loader_entry()`. The driver must also have
-  called `usb_entry_report()` within the last 0.1 s. No host needs to be connected. Once an image has
-  been marked healthy, a later USB fault no longer counts against it. Without the driver
-  the fallback after eight starts is the only way to install another image, so it stays.
+  and that build does not link without the driver's `usb_loader_entry()`. Until USB is proven the driver
+  must also have called `usb_entry_report()` within the last 0.1 s.
 * **Recovery needs USB.** The loader does not listen on the serial links. `request_loader()` therefore
   refuses requests from them, and any request while motors run.
 * **New image, new count.** Marks follow an identity word made from the linker's build ID.
@@ -53,14 +56,16 @@ the application window. An image must therefore end below that address; the link
 A higher limit tolerates more short starts on a weak battery, but lets a crash that leaves no evidence
 repeat more often. Such a crash needs RAM loss as well, because every fault path and the watchdog leave
 evidence. 32 costs at most 32 manual power cycles in that rare case. One start that stays up for about
-six seconds clears the count. A build without USB loader entry can still be stranded by eight dips;
-that is the price of its only way back.
+six seconds clears the count. Before USB is proven, the limit is the only way to install another image if
+USB does not work, so it is small: eight starts cost a few minutes. The installer's own check supplies the
+proof, so an owner who sees `SUCCESS` never meets this limit.
 
 ### Flash writes and power loss
 
 Normal running never erases the loader's page, so a power cut cannot lose the ready word. The guard
 erases its own page about once in 240 healthy starts: after the healthy mark, with motors off and a
-fresh supply reading above 10 V. A cut there loses the count and nothing else. The loader's page is
+fresh supply reading above 10 V. A cut there, within some milliseconds, loses the count and the USB proof.
+The next reply over USB restores the proof. Without one the unit waits in its loader after eight starts. The loader's page is
 erased only when entering the loader on purpose, and a cut there also ends in the loader.
 
 ### Before the start is recorded
@@ -98,7 +103,8 @@ frames. `usb.cpp` is the driver, `usb_requests.cpp` the requests.
   loader. But the loader sets the word when a transfer *finishes* and keeps running. Starting another
   transfer in that same session and then losing power leaves a broken image that only SWD can repair.
   This image cannot prevent that; `a8_update.py` does, by requiring a restart in between.
-* **Differences from stock:** priority `0xC0` instead of `0x80`, USB interrupt 19 off.
+* **Differences from stock:** priority `0xC0` instead of `0x80`, USB interrupt 19 off,
+  packet buffers moved so that each receive buffer has 96 bytes, and data toggles that `SET_INTERFACE` resets.
 
 The test model follows the STM32F1 USB peripheral and was checked by running the stock drivers on it.
 It cannot show signal levels, the pull-up, 48 MHz accuracy, real host timing, chip errata or how long

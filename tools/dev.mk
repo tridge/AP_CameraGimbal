@@ -722,6 +722,7 @@ gimbal-mcu-port-test:
 .PHONY: gimbal-mcu-usbdev-test
 gimbal-mcu-usbdev-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_review.py $(CASE)
 
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:

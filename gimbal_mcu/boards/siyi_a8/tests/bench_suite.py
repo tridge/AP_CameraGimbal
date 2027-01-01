@@ -166,8 +166,8 @@ def no_motor_code():
         need(m.boot(loader=True, power_loss=True) == "application", "not started")
         m.uc.hook_add(UC_HOOK_MEM_WRITE, watch, begin=0x40000000, end=0x43FFFFFF)
     boot()
-    need(m.run(6.2) is None and m.marks()[-1] == usb.HEALTHY, "not healthy")
-    m.host.enumerate()
+    m.run(0.7)
+    usb.proven(m)
     for command in (usb.IDENTIFY, usb.STATUS, usb.MEASURE, usb.ENCODERS, usb.BUILD):
         usb.ask(m, command)
     for port in (3, 5):

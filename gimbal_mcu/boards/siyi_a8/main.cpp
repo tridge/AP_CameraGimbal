@@ -25,6 +25,7 @@ Gimbal::Supervisor supervisor;
 volatile uint32_t control_ticks;
 volatile uint32_t main_passes;
 uint32_t tick_divider;
+volatile bool proof_recorded;
 Tick_Timing timing;  // each field has one writer
 
 // Tick interrupt state
@@ -82,6 +83,11 @@ Gimbal::Progress progress(uint32_t steps)
 }
 
 }  // namespace
+
+bool usb_proof_recorded()
+{
+    return proof_recorded;
+}
 
 bool board_healthy()
 {
@@ -164,6 +170,9 @@ void main_loop()
     uint32_t blink = 0;
     uint32_t last_timeouts = 0;
     bool marked = false;
+#if SIYI_A8_USB_LOADER_ENTRY
+    proof_recorded = boot_guard_usb_proven();
+#endif
     supervisor.init({ticks_per_check / 2, ticks_per_check / 2, ALL_STEPS, HEALTHY_US},
                     progress(0), time_us());
 
@@ -194,12 +203,13 @@ void main_loop()
                 watchdog_feed();
             }
 #if SIYI_A8_USB_LOADER_ENTRY
-            // An image that no update could ever reach must not be trusted. Once this image
-            // has proved its USB path, a later USB fault does not count against it.
-            const bool recoverable = usb_entry_alive() || boot_guard_usb_proven();
+            // An image that no update could ever reach must not be trusted, and only a reply that
+            // a host received proves that one can. Later a USB fault does not count against it.
+            const bool recoverable = proof_recorded || (usb_entry_alive() && usb_host_served());
             if (verdict.feed && supervisor.healthy() && recoverable && !marked) {
                 marked = true;
                 boot_guard_mark_healthy(!motor_active() && supply_good(now));
+                proof_recorded = boot_guard_usb_proven();
             }
 #else
             (void)marked;

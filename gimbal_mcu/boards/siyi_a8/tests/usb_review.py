@@ -3,7 +3,7 @@
 
     usb_review.py [substring ...]     exit 1 if a case fails
 
-A failing case is a defect found by the review. Names starting with "defect" failed when written.
+A failing case is a defect found by the review. The first and third case failed when written.
 """
 import sys
 import traceback
@@ -12,7 +12,7 @@ import usb_suite as us
 from usb_suite import HEALTHY, OK_SIZE, UPDATE, alive, ask, board, connected, need, proto
 
 
-def defect_healthy_although_no_host_ever_saw_it():
+def not_healthy_if_no_host_ever_saw_it():
     """Registers read back correctly and nothing ever works on the wire, as with a wrong pin,
     pull-up, clock or packet memory rule. The image must not count as recoverable."""
     m = board()
@@ -28,10 +28,8 @@ def defect_healthy_although_no_host_ever_saw_it():
 
 def short_starts_reach_the_loader():
     """What the owner can do in that state: 32 starts shorter than five seconds, then one more."""
-    m = board()
-    m.boot(power_loss=True)
-    m.run(6.4)
-    need(HEALTHY in m.marks(), "not healthy")
+    m = connected()
+    us.proven(m)
     short = 0
     while m.boot(power_loss=True) == "application":
         if m.run(0.05) == "software":
@@ -41,7 +39,7 @@ def short_starts_reach_the_loader():
     return f"{short} short starts"
 
 
-def defect_set_interface_keeps_the_toggles():
+def set_interface_resets_the_toggles():
     """USB 2.0 9.1.1.5: a successful SET_INTERFACE resets the data toggles of its endpoints."""
     m = connected()
     m.host.send(proto.build_frame(us.IDENTIFY))
@@ -90,6 +88,7 @@ def entry_inside_the_healthy_mark():
                                              ("program", 3)))):
         m = connected(seconds=4.9, **marks)
         need(HEALTHY not in m.marks()[-1:], "already marked")
+        alive(m)                            # the reply that allows the mark
         done.append(us.forked(m, [inject(*p) for p in places]))
     return str(done)
 

@@ -122,7 +122,8 @@ void answer_status()
     uint32_t health = 0;
     const bool flags[] = {clock_state.crystal_ok, imu_identified(), frame.imu_valid,
                           frame.encoder_valid[0], frame.encoder_valid[1], frame.encoder_valid[2],
-                          board_healthy(), usb_serviced(), motor_active(), heater_output_killed()};
+                          board_healthy(), usb_serviced(), motor_active(), heater_output_killed(),
+                          usb_proof_recorded()};
     for (uint32_t i = 0; i < sizeof(flags); i++) {
         health |= (flags[i] ? 1U : 0U) << i;
     }
@@ -258,7 +259,8 @@ void answer_build()
     out.put(1, 1);
     out.put(identity_block.kind, 1);
     out.put(identity_block.motors, 1);
-    out.put(board_healthy() && usb_serviced() ? 1 : 0, 1);  // 0 means not yet
+    // 0 means not yet. 2: healthy, but flash does not hold the proof that USB reaches this image.
+    out.put(!board_healthy() || !usb_serviced() ? 0 : usb_proof_recorded() ? 1 : 2, 1);
     out.put(FIRMWARE_VERSION, 4);
     for (uint32_t i = 0; i < 16; i++) {
         out.put(_build_id[i], 1);

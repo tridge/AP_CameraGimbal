@@ -39,6 +39,8 @@ Run the commands in the unpacked package folder. `STOCK` is your stock image.
 4. **Install.** Add `--write` and type the line it asks for. Expect a limp camera and a percentage that
    reaches 100 **(U)**. Do not touch the cables until it says `DO THIS NOW`. Then unplug USB **and** power,
    wait 5 seconds, connect power, then USB in the same socket. Expect `SUCCESS` within a minute **(U)**.
+   It also means that the gimbal recorded that USB reaches it. Without that record, every start counts, and after
+   8 starts the gimbal waits in its loader **(U)**.
 
 5. **Look and feel.** Expect limp motors, no sound, no heat, a blinking LED and less current than stock **(U)**.
 
@@ -56,8 +58,8 @@ Run the commands in the unpacked package folder. `STOCK` is your stock image.
    expected: it says that this image cannot move.
 
 8. **Ten restarts**, each with at least 10 seconds of power. Expect `status` to answer every time, with
-   `unfinished_boots` at 0 or 1 and `crashes` at 0 **(U)**. After 32 starts in a row of under five seconds the
-   gimbal waits in its loader. Step 9 still works then **(U)**.
+   `unfinished_boots` at 0 or 1 and `crashes` at 0 **(U)**. After 32 starts in a row of under five seconds it
+   waits in its loader. Step 9 still works then **(U)**.
 
 9. **Back to stock.** `python3 tools/a8_update.py restore STOCK --write`, then as in step 4. Expect
    `SUCCESS. The gimbal runs stock` **(U)**. Restart and compare with step 2.
@@ -68,8 +70,8 @@ Run the commands in the unpacked package folder. `STOCK` is your stock image.
   inputs float with this image, and nobody has measured what the drivers do then;
 * a command ends in `STOPPED`: do what its `NEXT` line says, and nothing else;
 * there is a `PROBLEM` line, or a check in step 6 fails: go to step 9;
-* USB finds nothing after two restarts and a second cable: switch the power on for two seconds and off, 33
-  times. Then run `identify` **(U)**. If it still finds nothing, write the whole backup back by SWD.
+* USB finds nothing after two restarts and a second cable: switch the power on for two seconds and off, 9
+  times, or 33 times if `SUCCESS` was ever shown. Then run `identify` **(U)**. If it still finds nothing, write the whole backup back by SWD.
 
 **Never start a second transfer without the restart that the tool asks for**, and do not exchange gimbals
 while it runs. A power cut during such a transfer leaves an image that only SWD can repair. The tool

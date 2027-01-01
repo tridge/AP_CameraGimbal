@@ -33,7 +33,7 @@ DUMP = Path(os.environ.get("A8_DUMP", Path.home() /
 COLD, WARM, HEALTHY = 0xA5C3965A, 0x5A3CA569, 0x3C5A69C3
 COOKIE, FAULTED = 0x6B1D0C3E, 0x0FA17ED5
 ENDING, STATUS, FAULT_COUNT, FAULT = (RETAINED + n for n in (8, 12, 24, 28))
-CRASH_LIMIT, UNFINISHED_LIMIT, UNFINISHED_LIMIT_NO_USB = 3, 32, 8
+CRASH_LIMIT, UNFINISHED_LIMIT, UNPROVEN_LIMIT = 3, 32, 8
 # Driver functions that nothing calls until a protocol is linked
 KEEP = " ".join("-Wl,-u," + n for n in (
     "_ZN7Siyi_A89uart_readENS_4PortEPhj", "_ZN7Siyi_A810uart_writeENS_4PortEPKhj",
@@ -235,7 +235,7 @@ def no_usb_fallback():
             continue
         boots += 1
         need(boots < 12, "no return to the loader")
-    need(boots == UNFINISHED_LIMIT_NO_USB, f"loader after {boots} power-ups")
+    need(boots == UNPROVEN_LIMIT, f"loader after {boots} power-ups")
     clean(m)
     m = machine("locked")
     m.boot(power_loss=True)
@@ -246,7 +246,7 @@ def no_usb_fallback():
 
 def usb_build_healthy():
     """With the USB path a normally running locked image is trusted and never drifts into
-    the loader. No host is needed. A missing IMU does not matter, a dead USB path does."""
+    the loader, once a host has reached it. A missing IMU does not matter, a dead USB path does."""
     for imu in (0x3D, 0xFF):
         m = machine("usb", loader=True)
         m.imu = {0x75: imu}
@@ -653,12 +653,12 @@ def power_cuts(history, step):
     return f"operations {log}, {in_loader} cuts end in the loader"
 
 
-def reference(events, limit):
+def reference(events):
     """Plain restatement of the guard's rule, to compare the firmware with."""
-    crashes = unfinished = 0
+    crashes, unfinished, limit = 0, 0, UNPROVEN_LIMIT
     for event in events:
         if event == "healthy":
-            crashes = unfinished = 0
+            crashes, unfinished, limit = 0, 0, UNFINISHED_LIMIT
             continue
         crashes += event == "crash" and unfinished > 0
         if crashes >= CRASH_LIMIT or unfinished >= limit:
@@ -670,7 +670,6 @@ def reference(events, limit):
 def dips_and_crashes(part, variant="path"):
     """Long random runs of supply dips, crashes and healthy flights. Only three crashes or
     the limit of unfinished starts in a row may end in the loader."""
-    limit = UNFINISHED_LIMIT if variant == "path" else UNFINISHED_LIMIT_NO_USB
     rng = random.Random(100 + part)
     starts = loader = longest = 0
     for trial in range(12):
@@ -699,7 +698,7 @@ def dips_and_crashes(part, variant="path"):
             run += 1
             longest = max(longest, run)
             running = guard_boot(m, events[-1] == "dip" and rng.random() < 0.5)
-            need(running != reference(events, limit), f"guard and rule differ after {events[-40:]}")
+            need(running != reference(events), f"guard and rule differ after {events[-40:]}")
             if not running:
                 loader += 1
                 m.flash = bytes(flash_image(files(variant)[0], marks=m.marks()))
@@ -720,9 +719,9 @@ def brownouts():
             m.run(m.random.random() * 0.02)
         m.call("boot_guard_mark_healthy", 1)
         need(m.marks()[-1] == HEALTHY, "not marked")
-    for variant, limit in (("path", UNFINISHED_LIMIT), ("locked", UNFINISHED_LIMIT_NO_USB)):
+    for variant in ("path", "locked"):
         m = machine(variant)
-        for _ in range(limit):
+        for _ in range(UNPROVEN_LIMIT):
             need(guard_boot(m, True), "early")
         need(not guard_boot(m, True), "starts without a record are not bounded")
 

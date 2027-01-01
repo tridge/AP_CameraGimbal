@@ -647,10 +647,13 @@ class Confirmation(Case):
 
     def test_reported_fault(self):
         self.refused_after_install(up.NOT_CONFIRMED, "reports a fault", faults=4)
-        self.refused_after_install(up.NOT_CONFIRMED, "reports a fault", health=2)
+        self.refused_after_install(up.NOT_CONFIRMED, "reports a fault", health=3)
 
     def test_self_test_never_ends(self):
         self.refused_after_install(up.NOT_CONFIRMED, "self-test is not finished", health=0)
+
+    def test_usb_proof_is_never_recorded(self):
+        self.refused_after_install(up.NOT_CONFIRMED, "did not record that USB can reach it", health=2)
 
     def test_old_version_still_running(self):
         self.unit()

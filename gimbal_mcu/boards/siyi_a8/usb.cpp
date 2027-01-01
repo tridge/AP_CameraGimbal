@@ -34,8 +34,9 @@ constexpr uint32_t tx(uint32_t state) { return state << 4; }
 
 constexpr uint32_t PACKET = 64;
 enum Endpoint : uint32_t { CONTROL, DATA_IN, NOTIFY, DATA_OUT, ENDPOINT_COUNT };
-constexpr uint32_t CONTROL_RX = 0x40, CONTROL_TX = 0x80, IN_BUFFER = 0xC0, NOTIFY_BUFFER = 0x100;
-constexpr uint32_t OUT_BUFFER = 0x110, ROOM_64 = 0x8800;
+constexpr uint32_t CONTROL_RX = 0x40, CONTROL_TX = 0xA0, IN_BUFFER = 0xE0, NOTIFY_BUFFER = 0x120;
+// Room as stock sets it. Under STM32F1 rules it means 96 bytes, so each receive buffer has 96.
+constexpr uint32_t OUT_BUFFER = 0x130, ROOM = 0x8800;
 
 const uint8_t DEVICE_DESCRIPTOR[] = {18, 1, 0x00, 0x02, 2, 0, 0, 64, 0x83, 0x04, 0x40, 0x57, 0, 2, 1, 2, 3, 1};
 const uint8_t CONFIGURATION[] = {
@@ -75,6 +76,7 @@ volatile bool beat_wanted;
 uint32_t seen_beats, good_checks, bad_checks;
 uint64_t next_check_us;
 bool tried, started, serviced;
+volatile bool reply_taken;  // a host acknowledged a reply to a request
 
 volatile uint32_t &endpoint(uint32_t n)
 {
@@ -354,7 +356,12 @@ bool standard_out(const Setup &setup)
         }
         return true;
     case 11:
-        return recipient == 1 && configuration != 0 && setup.index < 2 && setup.value == 0;
+        if (recipient != 1 || configuration == 0 || setup.index >= 2 || setup.value != 0) {
+            return false;
+        }
+        // The endpoints of the interface start again with an even packet. Stock forgets this.
+        return setup.index == 0 ? endpoint_halt(0x80 | NOTIFY, false)
+                                : endpoint_halt(0x80 | DATA_IN, false) && endpoint_halt(DATA_OUT, false);
     default:
         return false;
     }
@@ -445,10 +452,10 @@ void bus_reset()
     new_address = 0xFF;
     stage = Stage::IDLE;
     reg32(USB_TABLE) = 0;
-    table_set(CONTROL, CONTROL_TX, CONTROL_RX, ROOM_64);
+    table_set(CONTROL, CONTROL_TX, CONTROL_RX, ROOM);
     table_set(DATA_IN, IN_BUFFER, 0, 0);
     table_set(NOTIFY, NOTIFY_BUFFER, 0, 0);
-    table_set(DATA_OUT, 0, OUT_BUFFER, ROOM_64);
+    table_set(DATA_OUT, 0, OUT_BUFFER, ROOM);
     data_close();
     endpoint_open(CONTROL, TYPE_CONTROL, rx(VALID) | tx(STALL));
     reg32(USB_ADDR) = 0x80;
@@ -467,6 +474,8 @@ void data_transfer(uint32_t n)
     }
     endpoint_set(n, 0, 0, RX_DONE | TX_DONE);
     if (n == DATA_IN) {
+        // Only replies to requests are ever sent here.
+        reply_taken = reply_taken || (sending && (flags & TX_DONE) != 0);
         sending = false;
         send_next();
     }
@@ -587,6 +596,9 @@ extern "C" void usb_loader_entry(uint64_t now_us)
     check(now_us);
     if (serviced) {
         usb_entry_report(now_us);
+    }
+    if (reply_taken) {
+        usb_host_report();
     }
 }
 
