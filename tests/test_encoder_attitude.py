@@ -18,13 +18,19 @@ class EncoderAttitudeTest(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(work.cleanup)
         cls.binary = Path(work.name) / "encoder_attitude"
-        subprocess.run([
+        cls.delay = Path(work.name) / "encoder_attitude_delay"
+        flags = [
             "c++", "-std=gnu++17", "-O3", "-ffp-contract=off", "-fno-math-errno",
             "-fno-exceptions", "-fno-rtti", "-Wall", "-Wextra", "-Werror",
             "-Wdouble-promotion", "-I", MCU / "core",
-            MCU / "core/encoder_attitude.cpp", MCU / "tests/test_encoder_attitude.cpp",
-            "-o", cls.binary,
-        ], check=True)
+            MCU / "core/encoder_attitude.cpp",
+        ]
+        for source, output in [("test_encoder_attitude.cpp", cls.binary),
+                               ("encoder_attitude_delay.cpp", cls.delay)]:
+            subprocess.run([*flags, MCU / "tests" / source, "-o", output], check=True)
+
+    def test_estimation_and_transport_delay(self):
+        subprocess.run([self.delay], check=True)
 
     def test_geometry_timing_bias_and_trace(self):
         subprocess.run([self.binary], check=True)

@@ -1,6 +1,7 @@
 #include "encoder_attitude.h"
 
 #include <assert.h>
+#include <initializer_list>
 #include <math.h>
 #include <stdio.h>
 
@@ -193,15 +194,255 @@ static void python_trace(bool emit)
     close_to(b.z, 0.083419330f);
 }
 
+using Mode = Observer::Mode;
+constexpr Vector UP{0, 0, 1};
+
+static void standalone()
+{
+    Observer a;
+    // No valid tilt during startup in free fall or with an uninitialised IMU.
+    assert(a.integrate(0, {}, {}));
+    assert(!a.valid());
+    assert(a.integrate(1000, {}, {NAN,0,1}));
+    assert(!a.valid());
+    assert(a.integrate(2000, {}, {0,0,1.5f}));
+    assert(!a.valid());
+    const float r = 0.32f, p = -0.79f;
+    const Vector tilted{-sinf(r), cosf(r)*sinf(p), cosf(r)*cosf(p)};
+    assert(a.integrate(3000, {}, tilted));
+    assert(a.valid() && a.mode() == Mode::STANDALONE);
+    close_to(a.attitude().roll_rad, r);
+    close_to(a.attitude().pitch_rad, p);
+    close_to(a.attitude().yaw_rad, 0);
+    for (const Vector v : {Vector{1,0,0}, Vector{-1,0,0}, Vector{0,0,-1}}) {
+        a.reset();
+        assert(a.integrate(0, {}, v) && a.valid());
+        const Vector z = a.rotation().row[2];
+        close_to(z.x, v.x);
+        close_to(z.z, v.z);
+    }
+    a.reset();
+    for (unsigned i = 0; i <= 150000; i++) {
+        assert(a.integrate(i*1000ULL, {0.01f,-0.015f,0}, UP));
+        assert(a.valid() && a.mode() == Mode::STANDALONE);
+    }
+    close_to(a.bias_rad_s().x, 0.01f, 2e-5f);
+    close_to(a.bias_rad_s().y, -0.015f, 2e-5f);
+    close_to(a.attitude().roll_rad, 0, 2e-5f);
+    a.reset();
+    for (unsigned i = 0; i <= 1000; i++) {
+        assert(a.integrate(i*1000ULL, {0,0,0.15f}, UP));
+    }
+    close_to(a.attitude().yaw_rad, 0.15f, 1e-5f);
+    close_to(a.bias_rad_s().z, 0);
+    for (unsigned i = 1; i <= 301; i++) {
+        assert(a.integrate(1000000 + i*1000, {}, {2,0,1}));
+        assert(a.valid() == (i <= 300));
+    }
+}
+
+// The same vehicle stream drives both mechanisms. Interrupt each reference
+// independently and require a continuous attitude when it recovers.
+static void transitions(bool mt11)
+{
+    Observer a;
+    const unsigned hz = mt11 ? 3200 : 4000;
+    for (unsigned i = 0; i <= hz*6; i++) {
+        const uint64_t us = 1000000ULL*i/hz;
+        const Vector before = a.bias_rad_s();
+        const float yaw = a.attitude().yaw_rad;
+        assert(a.integrate(us, {0,0,0.01f}, UP));
+        if (i % (hz/20) == 0) {
+            if (us >= 1000000 && (us <= 3000000 || us >= 4000000)) {
+                const float j[] = {0,0,0.4f};
+                if (mt11) {
+                    assert(a.update_mt11(us, ZERO, {0.5181882381f,0,j[2]}, 1));
+                } else {
+                    assert(a.update_a8(us, LEVEL, j, false));
+                }
+            }
+            if (us >= 1500000 && (us <= 2000000 || us >= 2600000)) {
+                assert(a.update_velocity_ned(us, {}));
+            }
+        }
+        assert(a.valid());
+        const bool fc = us >= 1000000 && (us <= 3300000 || us >= 4000000);
+        const bool nav = (us > 1550000 && us <= 2300000) || (us > 2650000 && (us < 4000000 || us > 4050000));
+        assert(a.mode() == (!fc ? Mode::STANDALONE : nav ? Mode::NAVIGATION_AIDED : Mode::ATTITUDE_AIDED));
+        assert(fabsf(a.attitude().yaw_rad - yaw) < 0.55f/hz);
+        assert(fabsf(a.bias_rad_s().z - before.z) < 0.011f/hz);
+    }
+    close_to(a.attitude().yaw_rad, 0.4f, 0.02f);
+    a.reset();
+    assert(!a.valid() && a.mode() == Mode::STANDALONE);
+}
+
+// At a heading of +90 degrees the camera looks east. Positive north
+// acceleration is to its left. Include downward acceleration as well.
+static void navigation()
+{
+    Observer a;
+    const float q[] = {0.70710678f,0,0,0.70710678f};
+    for (unsigned i = 0; i <= 10000; i++) {
+        const uint64_t us = i*1000ULL;
+        assert(a.integrate(us, {}, {-0.3f,0.1f,0.8f}));
+        if (i % 100 == 0) {
+            assert(a.update_a8(us, q, ZERO, false));
+            const float v = 9.80665f * (0.001f*i);
+            assert(a.update_velocity_ned(us, {0.3f*v,0.1f*v,0.2f*v}));
+            assert(!a.update_velocity_ned(us, {}));
+        }
+        if (i > 100) {
+            assert(a.mode() == Mode::NAVIGATION_AIDED);
+        }
+    }
+    close_to(a.attitude().roll_rad, 0, 1e-5f);
+    close_to(a.attitude().pitch_rad, 0, 1e-5f);
+    assert(!a.update_velocity_ned(10000001, {}));
+    assert(!a.update_velocity_ned(9999999, {}));
+    assert(a.integrate(10001000, {}, {NAN,0,0}));
+    assert(a.mode() == Mode::ATTITUDE_AIDED);
+    assert(!a.update_velocity_ned(10001000, {})); // too close
+    assert(a.integrate(10050000, {}, {0,0,1}));
+    assert(a.mode() == Mode::ATTITUDE_AIDED); // incomplete history after bad IMU sample
+    assert(!a.update_velocity_ned(10050000, {NAN,0,0}));
+    assert(!a.update_velocity_ned(10050000, {100,0,0})); // velocity discontinuity
+    assert(!a.update_velocity_ned(10050000, {100,0,0})); // repeated jump
+    assert(!a.update_velocity_ned(10040000, {})); // out of order after jump
+    assert(a.integrate(10100000, {}, UP));
+    assert(a.update_velocity_ned(10100000, {}));
+    assert(a.integrate(10150000, {}, UP));
+    assert(a.mode() == Mode::ATTITUDE_AIDED);
+    assert(a.update_velocity_ned(10150000, {}));
+    assert(a.integrate(10200000, {}, UP));
+    assert(a.mode() == Mode::NAVIGATION_AIDED);
+    // A plausible velocity change implies 0.2 g horizontal acceleration
+    // while the IMU is at rest. Magnitude alone would pass this case.
+    assert(a.update_velocity_ned(10200000, {0.098f,0,0}));
+    assert(a.integrate(10201000, {}, UP));
+    assert(a.mode() == Mode::ATTITUDE_AIDED);
+}
+
+// After learning bias on all three axes, drop both feeds. The yaw
+// component is unobservable now, so preserve the previous estimate.
+static void retain_bias()
+{
+    const Vector bias{0,0,0.02f};
+    Observer a;
+    for (unsigned i = 0; i <= 160000; i++) {
+        const uint64_t t = 1000ULL*i;
+        assert(a.integrate(t, bias, UP));
+        if (i % 100 == 0 && i <= 150000) {
+            assert(a.update_a8(t, LEVEL, ZERO, false));
+            assert(a.update_velocity_ned(t, {}));
+        }
+    }
+    assert(a.valid() && a.mode() == Mode::STANDALONE);
+    close_to(a.bias_rad_s().z, bias.z, 5e-5f);
+    const float yaw = a.attitude().yaw_rad;
+    close_to(yaw, 0, 0.001f);
+    const float j[] = {0,0,1};
+    assert(a.update_a8(160000000, LEVEL, j, false));
+    close_to(a.bias_rad_s().z, bias.z, 5e-5f);
+    close_to(a.attitude().yaw_rad, yaw);
+}
+
+// Constant 0.25 g acceleration looks like a 14 degree tilt to an
+// unaided observer. Velocity aiding should also correct an attitude
+// observation with a small steady error in the joint zero.
+static void acceleration()
+{
+    Observer imu, attitude, nav;
+    const Vector force{0,0.25f,1};
+    const float j[] = {0,0.03f,0};
+    for (unsigned i = 0; i <= 8000; i++) {
+        const uint64_t t = 1000ULL*i;
+        for (auto *a : {&imu, &attitude, &nav}) {
+            assert(a->integrate(t, {}, force));
+        }
+        if (i % 100 == 0) {
+            assert(attitude.update_a8(t, LEVEL, j, false));
+            assert(nav.update_a8(t, LEVEL, j, false));
+            assert(nav.update_velocity_ned(t, {0.25f*9.80665f*(0.001f*i),0,0}));
+        }
+    }
+    close_to(imu.attitude().pitch_rad, atanf(0.25f));
+    close_to(attitude.attitude().pitch_rad, j[1]);
+    assert(nav.mode() == Mode::NAVIGATION_AIDED);
+    assert(fabsf(nav.attitude().pitch_rad) < 0.5f*j[1]);
+}
+
+static void recover_heading()
+{
+    Observer a;
+    const float j[] = {0,0,3.14159265f};
+    assert(a.integrate(0, {}, UP));
+    float prev = 0;
+    for (unsigned i = 1; i <= 15000; i++) {
+        assert(a.integrate(1000ULL*i, {}, UP));
+        if (i % 50 == 0) {
+            assert(a.update_a8(1000ULL*i, LEVEL, j, false));
+        }
+        const float yaw = a.attitude().yaw_rad;
+        assert(fabsf(remainderf(yaw-prev, 6.2831853f)) < 0.00051f);
+        prev = yaw;
+    }
+    close_to(fabsf(prev), 3.14159265f, 0.01f);
+    assert(fabsf(a.bias_rad_s().z) < 0.001f);
+}
+
+static void delay_prediction()
+{
+    Observer a;
+    const Vector omega{0.2f,0.5f,-0.7f};
+    assert(a.integrate(200000, {}, UP));
+    assert(!a.update_a8(0, LEVEL, ZERO, false, &omega));
+    Vector bad{NAN,0,0};
+    assert(!a.update_a8(100000, LEVEL, ZERO, false, &bad));
+    bad = {0,0,11};
+    assert(!a.update_a8(100000, LEVEL, ZERO, false, &bad));
+    const float j[] = {-0.2f,0.7f,1.1f};
+    assert(a.update_a8(100000, LEVEL, j, true, &omega));
+    // Exact quaternion at the joint epoch for the same body rotation.
+    Observer b;
+    const float n = sqrtf(0.78f), k = sinf(n*0.05f)/n;
+    const float q[] = {cosf(n*0.05f),0.2f*k,0.5f*k,-0.7f*k};
+    assert(b.integrate(200000, {}));
+    assert(b.update_a8(200000, q, j, true));
+    for (int i = 0; i < 3; i++) {
+        const Vector u = a.rotation().row[i], v = b.rotation().row[i];
+        close_to(u.x, v.x);
+        close_to(u.y, v.y);
+        close_to(u.z, v.z);
+    }
+    const Vector yaw_rate{0,0,1};
+    a.reset();
+    assert(a.integrate(100000, {}));
+    assert(a.update_mt11(0, ZERO, {0.5181882381f,0,0.1f}, 1, &yaw_rate));
+    close_to(a.attitude().yaw_rad, 0);
+}
+
 int main(int argc, char **)
 {
+    if (argc > 1) {
+        python_trace(true);
+        return 0;
+    }
     a8_geometry();
     mt11_geometry();
     dropout();
+    standalone();
+    transitions(false);
+    transitions(true);
+    navigation();
+    retain_bias();
+    acceleration();
+    recover_heading();
+    delay_prediction();
     bias_test(1000);
     bias_test(3200);
     bias_test(4000);
     turning(3200);
     turning(4000);
-    python_trace(argc > 1);
+    python_trace(false);
 }
